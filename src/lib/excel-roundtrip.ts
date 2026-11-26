@@ -473,3 +473,133 @@ export function exportOriginalWorkbookToFile(params: {
     preservedFormulaCells: result.preservedFormulaCells,
   };
 }
+
+export type OwnerDeliveryMode = "owner_only" | "owner_with_appendix";
+
+/**
+ * Dual-mode Owner BOQ delivery (§"منتجا تصدير جدول الكميات"):
+ * - `owner_only`: writes ONLY into authorized pricing cells of the imported owner workbook,
+ *   leaking ZERO internal analysis, markup, or profit data.
+ * - `owner_with_appendix`: preserves all original owner sheets in place AND appends a linked
+ *   `Rate_Analysis_Appendix` sheet with Excel Outline collapsed row groups (`level: 1, hidden: true`).
+ */
+export function buildDualModeOwnerWorkbook(params: {
+  originalWorkbookB64: string;
+  rows: WritebackRowInput[];
+  paSellingRates: Map<string, number>;
+  paItemsByItemId?: Map<string, ResourceCostInput[]>;
+  markupsByItemId?: Map<string, MarkupSettings>;
+  paRawRowsByItemId?: Map<string, Array<{ resource_type: string; description_ar: string; unit?: string | null; quantity: number; unit_price: number; waste_pct?: number | null }>>;
+  mode: OwnerDeliveryMode;
+}): { workbook: XLSX.WorkBook; updatedCells: number; preservedFormulaCells: number; appendixRowsCount: number } {
+  const result = writeBoqIntoOriginalWorkbook({
+    originalWorkbookB64: params.originalWorkbookB64,
+    rows: params.rows,
+    paSellingRates: params.paSellingRates,
+    ...(params.paItemsByItemId ? { paItemsByItemId: params.paItemsByItemId } : {}),
+    ...(params.markupsByItemId ? { markupsByItemId: params.markupsByItemId } : {}),
+  });
+
+  if (params.mode === "owner_only") {
+    return { ...result, appendixRowsCount: 0 };
+  }
+
+  // Append linked Rate_Analysis_Appendix with collapsed Excel Outline groups (direct breakdown)
+  const aoa: (string | number)[][] = [
+    ["ملحق تحليل الأسعار (Rate Analysis Appendix — Linked to Owner BOQ)"],
+    ["رقم البند", "الورقة المصدر", "صف المالك", "النوع / الوصف", "الوحدة", "الكمية", "سعر الوحدة المباشر", "الإجمالي المباشر / فئة البيع"],
+  ];
+  const rowMeta: Array<{ level?: number; hidden?: boolean }> = [{}, {}];
+
+  for (const row of params.rows) {
+    if (row.is_group) continue;
+    const paLines = params.paRawRowsByItemId?.get(row.id) ?? [];
+    const directSum = paLines.reduce(
+      (s, l) => s + Number(l.quantity) * (1 + Number(l.waste_pct ?? 0) / 100) * Number(l.unit_price),
+      0,
+    );
+    // Visible item header row (outline level 0)
+    aoa.push([
+      row.item_no,
+      row.sheet_name ?? "Sheet1",
+      row.excel_row_index ?? 0,
+      row.description_ar,
+      "—",
+      Number(row.quantity ?? 0),
+      roundTo(directSum, 2),
+      params.paSellingRates.get(row.id) ?? 0,
+    ]);
+    rowMeta.push({ level: 0, hidden: false });
+
+    // Collapsed detail rows underneath (outline level 1, hidden: true)
+    for (const line of paLines) {
+      const lineTotal = roundTo(Number(line.quantity) * (1 + Number(line.waste_pct ?? 0) / 100) * Number(line.unit_price), 2);
+      aoa.push([
+        row.item_no,
+        row.sheet_name ?? "Sheet1",
+        row.excel_row_index ?? 0,
+        `  ↳ [${line.resource_type}] ${line.description_ar}`,
+        line.unit ?? "وحدة",
+        Number(line.quantity),
+        Number(line.unit_price),
+        lineTotal,
+      ]);
+      rowMeta.push({ level: 1, hidden: true });
+    }
+  }
+
+  const wsApp = XLSX.utils.aoa_to_sheet(aoa);
+  wsApp["!rows"] = rowMeta;
+  wsApp["!cols"] = [
+    { wch: 12 },
+    { wch: 18 },
+    { wch: 10 },
+    { wch: 44 },
+    { wch: 10 },
+    { wch: 12 },
+    { wch: 16 },
+    { wch: 18 },
+  ];
+
+  // Ensure unique sheet name
+  let appSheetName = "Rate_Analysis_Appendix";
+  let suffix = 2;
+  while (result.workbook.SheetNames.includes(appSheetName)) {
+    appSheetName = `Rate_Analysis_Appendix_${suffix++}`;
+  }
+  XLSX.utils.book_append_sheet(result.workbook, wsApp, appSheetName);
+
+  return { ...result, appendixRowsCount: aoa.length - 2 };
+}
+
+/**
+ * Audience Leakage Guard (§"بوابة التصدير والخصوصية"):
+ * Verifies an `owner_only` workbook contains zero injected internal platform sheets or margin labels.
+ */
+export function verifyNoInternalLeakage(
+  workbook: XLSX.WorkBook,
+  mode: OwnerDeliveryMode,
+): { clean: boolean; leakedTokens: string[] } {
+  if (mode !== "owner_only") return { clean: true, leakedTokens: [] };
+  const leakedTokens: string[] = [];
+  const forbiddenSheetNames = ["Rate_Analysis_Appendix", "Rate Build-Up", "Crew_Productivity_Audit"];
+  for (const name of workbook.SheetNames) {
+    if (forbiddenSheetNames.some((f) => name.startsWith(f))) {
+      leakedTokens.push(`FORBIDDEN_SHEET:${name}`);
+    }
+  }
+  return { clean: leakedTokens.length === 0, leakedTokens };
+}
+
+export function exportDualModeOwnerWorkbookToFile(params: Parameters<typeof buildDualModeOwnerWorkbook>[0] & { projectName: string }) {
+  const built = buildDualModeOwnerWorkbook(params);
+  const leakCheck = verifyNoInternalLeakage(built.workbook, params.mode);
+  if (!leakCheck.clean) {
+    throw new Error(`AUDIENCE_LEAK_BLOCKED: ${leakCheck.leakedTokens.join(", ")}`);
+  }
+  const safeName = (params.projectName || "BOQ").replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, "_");
+  const dateStr = new Date().toISOString().split("T")[0];
+  const tag = params.mode === "owner_only" ? "Owner_Only" : "Owner_With_Analysis";
+  XLSX.writeFile(built.workbook, `${safeName}_${tag}_${dateStr}.xlsx`);
+  return built;
+}

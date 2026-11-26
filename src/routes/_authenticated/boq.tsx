@@ -30,7 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { exportBoq } from "@/lib/boq-export";
-import { exportOriginalWorkbookToFile } from "@/lib/excel-roundtrip";
+import { exportOriginalWorkbookToFile, exportDualModeOwnerWorkbookToFile } from "@/lib/excel-roundtrip";
 import { separateCategoryAndRate } from "@/lib/boq-header-mapping";
 import { PageHeader } from "./resources";
 import { fmtSAR } from "@/lib/format";
@@ -608,28 +608,55 @@ function BoqPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {latestExcelVersion?.original_workbook_b64 && (
-                  <DropdownMenuItem
-                    onClick={() => {
-                      try {
-                        const res = exportOriginalWorkbookToFile({
-                          originalWorkbookB64: latestExcelVersion.original_workbook_b64,
-                          projectName: project?.name || "BOQ",
-                          rows: rows as any[],
-                          paSellingRates: paRates.selling,
-                          paItemsByItemId: paRates.grouped,
-                          markupsByItemId: paRates.markupBy,
-                        });
-                        toast.success(
-                          `تم التصدير داخل قالب العميل الأصلي (تحديث ${res.updatedCells} خلية، وحفظ ${res.preservedFormulaCells} صيغة أصلية)`,
-                        );
-                      } catch (err: any) {
-                        toast.error(err?.message || "تعذر التصدير داخل القالب الأصلي");
-                      }
-                    }}
-                  >
-                    <FileSpreadsheet className="ml-2 h-4 w-4 text-emerald-600" />
-                    تصدير داخل قالب العميل الأصلي (.xlsx)
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        try {
+                          const res = exportDualModeOwnerWorkbookToFile({
+                            originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
+                            projectName: project?.name || "BOQ",
+                            rows: rows as any[],
+                            paSellingRates: paRates.selling,
+                            paItemsByItemId: paRates.grouped,
+                            markupsByItemId: paRates.markupBy,
+                            mode: "owner_only",
+                          });
+                          toast.success(
+                            `تم تصدير مقايسة المالك فقط (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة، صفر تسريب للتحليل)`,
+                          );
+                        } catch (err: any) {
+                          toast.error(err?.message || "تعذر التصدير داخل القالب الأصلي");
+                        }
+                      }}
+                    >
+                      <FileSpreadsheet className="ml-2 h-4 w-4 text-emerald-600" />
+                      مقايسة المالك فقط (.xlsx)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => {
+                        try {
+                          const res = exportDualModeOwnerWorkbookToFile({
+                            originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
+                            projectName: project?.name || "BOQ",
+                            rows: rows as any[],
+                            paSellingRates: paRates.selling,
+                            paItemsByItemId: paRates.grouped,
+                            markupsByItemId: paRates.markupBy,
+                            paRawRowsByItemId: paRates.grouped as any,
+                            mode: "owner_with_appendix",
+                          });
+                          toast.success(
+                            `تم تصدير مقايسة المالك + ملحق التحليل المطوي (${res.appendixRowsCount} سطر ملحق)`,
+                          );
+                        } catch (err: any) {
+                          toast.error(err?.message || "تعذر التصدير مع الملحق");
+                        }
+                      }}
+                    >
+                      <FileSpreadsheet className="ml-2 h-4 w-4 text-primary" />
+                      مقايسة المالك مع ملحق التحليل (.xlsx)
+                    </DropdownMenuItem>
+                  </>
                 )}
                 <DropdownMenuItem onClick={() => exportBoq(project?.name || "BOQ", rows, paRates.selling, project?.excel_headers, project?.excel_pre_headers, "xlsx", language === "en" ? "en" : "ar", { paItemsByItemId: paRates.grouped, markupsByItemId: paRates.markupBy })}>
                   {t("common.toExcel", "إلى إكسل (.xlsx)")}

@@ -1250,6 +1250,24 @@ export type Database = {
         Update: Record<string, any>
         Relationships: []
       }
+      analysis_import_mappings: {
+        Row: Record<string, any> & { id: string; workspace_id: string; name: string; mapping_version: number; header_fingerprint: string; header_row_index: number }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      project_cost_baselines: {
+        Row: Record<string, any> & { id: string; workspace_id: string; project_id: string; boq_item_id: string; work_unit: string }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      cost_control_measurements: {
+        Row: Record<string, any> & { id: string; workspace_id: string; baseline_id: string; project_id: string; period_label: string; completed_work_qty: number }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

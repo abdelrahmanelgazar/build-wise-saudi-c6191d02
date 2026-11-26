@@ -1,0 +1,244 @@
+import fs from "node:fs";
+import path from "node:path";
+import * as XLSX from "xlsx";
+import { describe, expect, it } from "vitest";
+import { computePricingPhase2 } from "@/lib/estimation-calc";
+import {
+  WALL_REFERENCE_FIXTURE,
+  computeCostControlVariance,
+  evaluateParameterFormula,
+  findParameterDependents,
+  normalizeImportedResourceQuantity,
+} from "@/lib/rate-analysis-engine";
+import { parseExternalAnalysisWorkbook } from "@/lib/pa-import-engine";
+import { buildStructuredRateBuildUpWorkbook } from "@/lib/pa-export";
+import { buildDualModeOwnerWorkbook, verifyNoInternalLeakage } from "@/lib/excel-roundtrip";
+import { executeUnifiedSearch } from "@/lib/unified-search";
+
+describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
+  it("1. Wall Calibration Fixture: verifies SHA-256 and exact 6-markup cascaded vs additive_v2 math", () => {
+    expect(WALL_REFERENCE_FIXTURE.sha256).toBe(
+      "ea1f822b8cfb453a96d8771034b19f886b22bf22ce04126d3923beeb6333f11d",
+    );
+
+    const cascaded = computePricingPhase2({
+      directUnitCost: WALL_REFERENCE_FIXTURE.directUnitCostF87,
+      quantity: 1,
+      markups: {
+        ...WALL_REFERENCE_FIXTURE.markups,
+        pricing_policy: "cascaded_sheet_v1",
+        round_up_rate: false,
+      },
+    });
+    expect(cascaded.rawUnitSellingPrice).toBeCloseTo(WALL_REFERENCE_FIXTURE.expectedCascadedSheetSellingF99, 6);
+    expect(cascaded.approvedUnitRate).toBe(WALL_REFERENCE_FIXTURE.expectedCascadedSheetDisplay);
+
+    const additive = computePricingPhase2({
+      directUnitCost: WALL_REFERENCE_FIXTURE.directUnitCostF87,
+      quantity: 1,
+      markups: {
+        ...WALL_REFERENCE_FIXTURE.markups,
+        pricing_policy: "additive_v2",
+        round_up_rate: true,
+      },
+    });
+    expect(additive.rawUnitSellingPrice).toBeCloseTo(WALL_REFERENCE_FIXTURE.expectedTaqdiriAdditiveRaw, 6);
+    expect(additive.approvedUnitRate).toBe(WALL_REFERENCE_FIXTURE.expectedTaqdiriApprovedRate);
+  });
+
+  it("2. Restricted Formula Evaluator: supports IF/MIN/MAX/ROUND/ROUNDUP/SUM, detects cycles/div0/missing/dependents", () => {
+    const params = {
+      thickness: { name: "thickness", value: 0.3, unit: "m" },
+      waste: { name: "waste", value: 0, unit: "%" },
+      cycA: { name: "cycA", value: null, unit: "m", formula: "cycB + 1" },
+      cycB: { name: "cycB", value: null, unit: "m", formula: "cycA + 1" },
+    };
+
+    expect(evaluateParameterFormula("IF(thickness >= 0.25, thickness * 1.05, 0.20)", params)).toBeCloseTo(0.315, 6);
+    expect(evaluateParameterFormula("ROUNDUP(SUM(1, 2, waste) / 2, 0)", params)).toBe(2);
+    expect(evaluateParameterFormula("waste", params)).toBe(0); // explicit 0 allowed
+
+    expect(() => evaluateParameterFormula("cycA", params)).toThrow("CIRCULAR_DEPENDENCY");
+    expect(() => evaluateParameterFormula("10 / waste", params)).toThrow("DIVISION_BY_ZERO");
+    expect(() => evaluateParameterFormula("missing_p * 2", params)).toThrow("MISSING_PARAMETER");
+
+    const deps = findParameterDependents("thickness", [
+      { id: "r1", description_ar: "خرسانة", formula_expression: "thickness * 1.05" },
+      { id: "r2", description_ar: "عمالة", formula_expression: "1 / 20" },
+    ]);
+    expect(deps.length).toBe(1);
+    expect(deps[0]!.id).toBe("r1");
+  });
+
+  it("3. Flexible External Excel Importer: reads header at row 34 with `Rate (SAR)`, handles batch basis & single-waste", async () => {
+    const aoa: unknown[][] = [];
+    for (let i = 0; i < 33; i++) {
+      aoa.push(i === 2 ? ["Wall Thickness", 0.3, "m"] : ["Metadata", `Row ${i + 1}`]);
+    }
+    // Row 34 (0-based index 33): `Rate (SAR)` header
+    aoa.push(["Task", "Description", "UOM", "QTY", "Rate (SAR)", "Amount"]);
+    aoa.push(["MA-01", "Ready Mix Concrete C35", "m3", 12, 250, 3000]);
+    aoa.push(["MP-01", "Concrete Crew", "hr", 10, 40, 400]);
+    aoa.push(["", "Total Direct Cost", "", "", "", 3400]);
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    XLSX.utils.book_append_sheet(wb, ws, "Wall_Analysis");
+    const bytes = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+
+    // Batch 10 m2 -> 12 / 10 = 1.2 m3/unit, net with 5% waste applied once
+    const previewNet = await parseExternalAnalysisWorkbook({
+      bytes,
+      fileName: "wall_row34.xlsx",
+      sourceBasis: "batch_total",
+      itemBaseQty: 10,
+      includesWaste: false,
+    });
+    expect(previewNet.headerRowIndex).toBe(33);
+    expect(previewNet.items.length).toBe(2);
+    expect(previewNet.excludedSubtotals.length).toBe(1);
+    expect(previewNet.items[0]!.normalizedQuantity).toBe(1.2);
+    expect(previewNet.parameters.some((p) => p.name === "Wall_Thickness" && p.value === 0.3)).toBe(true);
+
+    // Test single-waste guard: if includesWaste = true, wastePct stays 0; if false with 5%, wastePct stays 5
+    const netWaste = normalizeImportedResourceQuantity({
+      rawQty: 12,
+      sourceBasis: "batch_total",
+      itemBaseQty: 10,
+      includesWaste: false,
+      wastePct: 5,
+    });
+    expect(netWaste).toEqual({ normalizedNetQty: 1.2, effectiveWastePct: 5 });
+
+    const inclWaste = normalizeImportedResourceQuantity({
+      rawQty: 12,
+      sourceBasis: "batch_total",
+      itemBaseQty: 10,
+      includesWaste: true,
+      wastePct: 5,
+    });
+    expect(inclWaste).toEqual({ normalizedNetQty: 1.2, effectiveWastePct: 0 });
+  });
+
+  it("4. Structured Rate Build-Up & Dual-Mode Owner BOQ Delivery (zero leakage in owner_only, collapsed outline in appendix)", () => {
+    const { workbook: libWb } = buildStructuredRateBuildUpWorkbook(
+      { item_no: "03-10", description_ar: "حائط خرساني", description_en: null, unit: "م³", quantity: 10, manual_unit_price: null },
+      [{ resource_type: "material", description_ar: "خرسانة", unit: "م³", quantity: 1.05, waste_pct: 5, unit_price: 250 } as any],
+      { profit_pct: 20 } as any,
+      "ar",
+      { audience: "library_direct_only" },
+    );
+    expect(libWb.SheetNames).toEqual(["Rate Build-Up", "Crew_Productivity_Audit"]);
+    const libText = JSON.stringify(XLSX.utils.sheet_to_json(libWb.Sheets["Rate Build-Up"]!, { header: 1 }));
+    expect(libText).not.toContain("الربح");
+
+    // Dual-Mode Owner BOQ
+    const origWb = XLSX.utils.book_new();
+    const wsOwner = XLSX.utils.aoa_to_sheet([
+      ["رقم البند", "التوصيف", "الكمية", "السعر", "الإجمالي"],
+      ["03-10", "حائط خرساني", 10, null, { f: "C2*D2", t: "n", v: 0 }],
+    ]);
+    XLSX.utils.book_append_sheet(origWb, wsOwner, "BOQ_Owner");
+    const origB64 = XLSX.write(origWb, { type: "base64", bookType: "xlsx" });
+
+    const rows = [
+      {
+        id: "b1",
+        item_no: "03-10",
+        description_ar: "حائط خرساني",
+        quantity: 10,
+        is_group: false,
+        manual_unit_price: 300,
+        sheet_name: "BOQ_Owner",
+        excel_row_index: 2,
+        rate_cell_ref: "D2",
+        total_cell_ref: "E2",
+      },
+    ];
+
+    const ownerOnly = buildDualModeOwnerWorkbook({
+      originalWorkbookB64: origB64,
+      rows,
+      paSellingRates: new Map([["b1", 300]]),
+      mode: "owner_only",
+    });
+    expect(ownerOnly.workbook.SheetNames).toEqual(["BOQ_Owner"]);
+    expect(verifyNoInternalLeakage(ownerOnly.workbook, "owner_only").clean).toBe(true);
+
+    const withAppendix = buildDualModeOwnerWorkbook({
+      originalWorkbookB64: origB64,
+      rows,
+      paSellingRates: new Map([["b1", 300]]),
+      paRawRowsByItemId: new Map([
+        ["b1", [{ resource_type: "material", description_ar: "خرسانة C35", unit: "م³", quantity: 1.05, unit_price: 250, waste_pct: 0 }]],
+      ]),
+      mode: "owner_with_appendix",
+    });
+    expect(withAppendix.workbook.SheetNames).toEqual(["BOQ_Owner", "Rate_Analysis_Appendix"]);
+    const appSheet = withAppendix.workbook.Sheets["Rate_Analysis_Appendix"]!;
+    expect(appSheet["!rows"]?.some((r) => r.level === 1 && r.hidden === true)).toBe(true);
+  });
+
+  it("5. Unified Permission-Aware Search: exact code priority, Arabic normalization, and tenant isolation", () => {
+    const auth = new Set(["proj-1"]);
+    const results = executeUnifiedSearch({
+      query: "03-10",
+      authorizedProjectIds: auth,
+      boqItems: [
+        { id: "b1", project_id: "proj-1", item_no: "03-10", description_ar: "أسمنت مقاوم" },
+        { id: "b2", project_id: "proj-2", item_no: "03-10", description_ar: "بند شركة أخرى" },
+      ],
+    });
+    expect(results.length).toBe(1);
+    expect(results[0]!.id).toBe("boq-b1");
+
+    const fuzzy = executeUnifiedSearch({
+      query: "اسمنت",
+      authorizedProjectIds: auth,
+      boqItems: [{ id: "b1", project_id: "proj-1", item_no: "03-10", description_ar: "أسمنت مقاوم" }],
+    });
+    expect(fuzzy.length).toBe(1);
+  });
+
+  it("6. Cost-Control Baseline vs Actual Variance: matches exact 100m3 Wall example (+1,250 consumption + 1,100 price = +2,350)", () => {
+    const variance = computeCostControlVariance({
+      completedWorkQty: 100,
+      baselines: [
+        {
+          resourceKey: "conc",
+          title_ar: "خرسانة جاهزة",
+          unit: "م³",
+          approvedQtyPerWorkUnit: 1.05,
+          baseUnitPriceSar: 250,
+        },
+      ],
+      actuals: [
+        {
+          resourceKey: "conc",
+          actualQtyConsumed: 110,
+          actualAvgUnitPriceSar: 260,
+        },
+      ],
+    });
+
+    expect(variance.allowedCostTotalSar).toBe(26250);
+    expect(variance.consumptionVarianceTotalSar).toBe(1250);
+    expect(variance.priceVarianceTotalSar).toBe(1100);
+    expect(variance.netVarianceTotalSar).toBe(2350);
+  });
+
+  it("7. SQL Migration 20261128000008 includes parameters, 6-markup columns, import maps, and cost baselines", () => {
+    const sqlPath = path.join(
+      process.cwd(),
+      "supabase",
+      "migrations",
+      "20261128000008_rate_analysis_v4_and_owner_boq.sql",
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+    expect(sql).toContain("financing_pct");
+    expect(sql).toContain("insurance_pct");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.analysis_import_mappings");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.project_cost_baselines");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.cost_control_measurements");
+  });
+});

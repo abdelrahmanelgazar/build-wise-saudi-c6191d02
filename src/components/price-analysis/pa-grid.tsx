@@ -52,6 +52,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { ImportPaDialog } from "./import-pa-dialog";
 import { SelectQuoteDialog } from "./select-quote-dialog";
 import { SaveAnalysisTemplateDialog, PublishPriceEvidenceDialog } from "./knowledge-capture-dialogs";
+import { PaParametersPanel } from "./pa-parameters-panel";
 import { exportPriceAnalysis } from "@/lib/pa-export";
 import { useLanguage } from "@/lib/i18n";
 
@@ -220,6 +221,8 @@ export function PaGrid({ boqItem }: { boqItem: BoqRow }) {
   const directCost = directBreakdown.directUnitCost;
   const indirect = Number(markup?.indirect_pct ?? 0);
   const overhead = Number(markup?.overhead_pct ?? 0);
+  const financing = Number((markup as any)?.financing_pct ?? 0);
+  const insurance = Number((markup as any)?.insurance_pct ?? 0);
   const risk = Number(markup?.risk_pct ?? 0);
   const profit = Number(markup?.profit_pct ?? 0);
 
@@ -232,18 +235,22 @@ export function PaGrid({ boqItem }: { boqItem: BoqRow }) {
         markups: {
           indirect_pct: indirect,
           overhead_pct: overhead,
+          financing_pct: financing,
+          insurance_pct: insurance,
           risk_pct: risk,
           profit_pct: profit,
-          pricing_policy: ((markup as any)?.pricing_policy as "additive_v2" | "cascaded_v1") ?? "additive_v2",
+          pricing_policy: ((markup as any)?.pricing_policy as "additive_v2" | "cascaded_v1" | "cascaded_sheet_v1") ?? "additive_v2",
           round_up_rate: (markup as any)?.round_up_rate ?? true,
         },
         manualSellingPrice: (markup as any)?.manual_unit_price ?? (boqItem as any)?.manual_unit_price ?? null,
       }),
-    [directCost, boqItem, indirect, overhead, risk, profit, markup],
+    [directCost, boqItem, indirect, overhead, financing, insurance, risk, profit, markup],
   );
 
   const indirectVal = phase2.indirectVal;
   const overheadVal = phase2.overheadVal;
+  const financingVal = phase2.financingVal;
+  const insuranceVal = phase2.insuranceVal;
   const riskVal = phase2.riskVal;
   const profitVal = phase2.profitVal;
   const totalAdditions = phase2.totalAdditions;
@@ -1126,12 +1133,16 @@ export function PaGrid({ boqItem }: { boqItem: BoqRow }) {
         </div>
       </div>
 
-      {/* ══ Markup footer (Phase 2 Unified Pricing Contract: 4 independent markups + ROUNDUP rate) ═════════ */}
+      <PaParametersPanel boqItem={boqItem} items={items} />
+
+      {/* ══ Markup footer (Unified Pricing Contract: 6 commercial markups + ROUNDUP rate) ═════════ */}
       <div className="border-t border-border bg-secondary/30 px-4 py-3">
         <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-xs tabular-nums md:grid-cols-4">
           <SumLine label={t("pa.directCostLabel", "التكلفة المباشرة")} value={fmtSAR(directCost, language)} />
           <MarkupLine label={t("pa.indirectLabel", "تكلفة غير مباشرة")} pct={indirect} value={indirectVal} field="indirect_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
           <MarkupLine label={t("pa.overheadLabel", "مصاريف عامة")} pct={overhead} value={overheadVal} field="overhead_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
+          <MarkupLine label="التمويل" pct={financing} value={financingVal} field="financing_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
+          <MarkupLine label="التأمين والضمانات" pct={insurance} value={insuranceVal} field="insurance_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
           <MarkupLine label={t("pa.riskLabel", "المخاطر")} pct={risk} value={riskVal} field="risk_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
           <MarkupLine label={t("pa.profitLabel", "الربح")} pct={profit} value={profitVal} field="profit_pct" boqItemId={boqItem.id} markup={markup} projectId={projectId} lang={language} />
           <SumLine label="سعر البيع الخام قبل التقريب" value={fmtSAR(rawSellingPrice, language)} />
@@ -1201,7 +1212,7 @@ function MarkupLine({
   label: string;
   pct: number;
   value: number;
-  field: "indirect_pct" | "overhead_pct" | "risk_pct" | "profit_pct";
+  field: "indirect_pct" | "overhead_pct" | "financing_pct" | "insurance_pct" | "risk_pct" | "profit_pct";
   boqItemId: string;
   markup: Markup | null | undefined;
   projectId: string | null;

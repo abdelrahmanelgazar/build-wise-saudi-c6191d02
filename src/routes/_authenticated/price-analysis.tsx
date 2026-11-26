@@ -49,7 +49,11 @@ import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
 
 type BoqRow = Database["public"]["Tables"]["boq_items"]["Row"];
 
-const searchSchema = z.object({ item: z.string().optional() });
+const searchSchema = z.object({
+  item: z.string().optional().catch(undefined),
+  standalone: z.union([z.boolean(), z.number(), z.string()]).optional().catch(undefined),
+  from: z.string().optional().catch(undefined),
+});
 
 export const Route = createFileRoute("/_authenticated/price-analysis")({
   head: () => ({
@@ -77,7 +81,8 @@ export const Route = createFileRoute("/_authenticated/price-analysis")({
 function PriceAnalysisPage() {
   const { t, language, direction } = useLanguage();
   const isEn = language === "en";
-  const { item } = Route.useSearch();
+  const { item, standalone, from } = Route.useSearch();
+  const isStandalone = standalone === true || standalone === 1 || standalone === "1" || standalone === "true";
   const navigate = Route.useNavigate();
   const projectId = useActiveProjectId();
   const qc = useQueryClient();
@@ -348,8 +353,8 @@ function PriceAnalysisPage() {
 
       {/* Master-Detail Container */}
       <div className="flex flex-1 overflow-hidden relative">
-        {/* Desktop Sidebar (Master List) */}
-        {!sidebarCollapsed && (
+        {/* Desktop Sidebar (hidden in Standalone mode) */}
+        {!isStandalone && !sidebarCollapsed && (
           <div className="hidden lg:flex shrink-0 relative" style={{ width: `${sidebarWidth}px` }}>
             <BoqSidebar
               items={boqItems}
@@ -373,7 +378,7 @@ function PriceAnalysisPage() {
         )}
 
         {/* Collapsed Sidebar Restore Tab */}
-        {sidebarCollapsed && (
+        {!isStandalone && sidebarCollapsed && (
           <div className="hidden lg:flex shrink-0 border-e border-border bg-card/40 flex-col items-center py-3 px-1 gap-2">
             <Button
               variant="ghost"
@@ -441,6 +446,25 @@ function PriceAnalysisPage() {
 
                   {/* Actions */}
                   <div className="flex items-center gap-2 shrink-0">
+                    {isStandalone || from === "boq" ? (
+                      <Link to="/boq">
+                        <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          العودة إلى المقايسة
+                        </Button>
+                      </Link>
+                    ) : (
+                      <a
+                        href={`/price-analysis?item=${encodeURIComponent(selected.id)}&standalone=1&from=boq`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          فتح التحليل في صفحة مستقلة
+                        </Button>
+                      </a>
+                    )}
                     <Button
                       size="sm"
                       onClick={() => setTemplateCallerOpen(true)}

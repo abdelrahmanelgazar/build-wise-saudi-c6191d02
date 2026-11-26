@@ -11,6 +11,7 @@ export interface ResourceCostInput {
   waste_pct?: number; // e.g. 5 for 5%
   productivity?: number; // units per period
   material_category?: "primary" | "accessory"; // Subcategory for materials per Phase 2
+  unit_conversion_factor?: number; // Purchase-to-consumption conversion applied before qty * price
 }
 
 export type PriceAnalysisItemRow = ResourceCostInput & {
@@ -25,12 +26,14 @@ export type PriceAnalysisItemRow = ResourceCostInput & {
 export interface MarkupSettings {
   indirect_pct?: number; // % on direct cost (تكلفة غير مباشرة)
   overhead_pct?: number; // % on direct cost (مصاريف عامة)
-  risk_pct?: number; // % on direct cost (المخاطر)
-  profit_pct?: number; // % profit on direct cost (الربح)
+  financing_pct?: number; // % financing cost (تكلفة التمويل)
+  insurance_pct?: number; // % insurance / bonds (التأمين والضمانات)
+  risk_pct?: number; // % risk margin (المخاطر)
+  profit_pct?: number; // % profit margin (الربح)
   margin_mode?: "markup" | "margin"; // "markup" = cost-plus, "margin" = % of selling price
   custom_factor?: number; // optional direct factor e.g. 1.10
   round_up_rate?: boolean; // Phase 2 contract: ROUNDUP to integer
-  pricing_policy?: "additive_v2" | "cascaded_v1";
+  pricing_policy?: "additive_v2" | "cascaded_v1" | "cascaded_sheet_v1";
 }
 
 export interface LineItemFinancials {
@@ -89,6 +92,8 @@ export interface Phase2PricingResult {
   directUnitCost: number;
   indirectVal: number;
   overheadVal: number;
+  financingVal: number;
+  insuranceVal: number;
   riskVal: number;
   profitVal: number;
   totalAdditions: number;
@@ -151,7 +156,8 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
   let subcontractorCost = 0;
 
   for (const item of items) {
-    const qty = Number(item.quantity) || 0;
+    const conv = Number(item.unit_conversion_factor) > 0 ? Number(item.unit_conversion_factor) : 1;
+    const qty = (Number(item.quantity) || 0) * conv;
     const price = Number(item.unit_price) || 0;
     const waste = Number(item.waste_pct) || 0;
     const productivity = Number(item.productivity) || 0;
@@ -170,7 +176,7 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
       }
     } else if (resType === "labor" || resType === "equipment") {
       if (productivity > 0) {
-        cost = price / productivity;
+        cost = (price / productivity) * conv;
       } else {
         cost = qty * price;
       }
@@ -242,12 +248,12 @@ export function computePricingPhase2(
   let manualSellingPrice: number | null | undefined = undefined;
 
   if (typeof paramsOrDirect === "number") {
-    directUnitCost = roundTo(Math.max(0, paramsOrDirect || 0), 4);
+    directUnitCost = Math.max(0, paramsOrDirect || 0);
     m = maybeMarkups;
     qty = Number(maybeQty ?? 1);
     manualSellingPrice = maybeManual ?? (m as any)?.manual_unit_price;
   } else {
-    directUnitCost = roundTo(Math.max(0, paramsOrDirect.directUnitCost || 0), 4);
+    directUnitCost = Math.max(0, paramsOrDirect.directUnitCost || 0);
     qty = Number(paramsOrDirect.quantity ?? 1);
     m = paramsOrDirect.markups;
     manualSellingPrice = paramsOrDirect.manualSellingPrice ?? (m as any)?.manual_unit_price;
@@ -255,16 +261,26 @@ export function computePricingPhase2(
 
   const indirect_pct = Number(m?.indirect_pct ?? 0);
   const overhead_pct = Number(m?.overhead_pct ?? 0);
+  const financing_pct = Number(m?.financing_pct ?? 0);
+  const insurance_pct = Number(m?.insurance_pct ?? 0);
   const risk_pct = Number(m?.risk_pct ?? 0);
   const profit_pct = Number(m?.profit_pct ?? 0);
 
-  const indirectVal = roundTo((directUnitCost * indirect_pct) / 100, 4);
-  const overheadVal = roundTo((directUnitCost * overhead_pct) / 100, 4);
-  const riskVal = roundTo((directUnitCost * risk_pct) / 100, 4);
-  const profitVal = roundTo((directUnitCost * profit_pct) / 100, 4);
-  const totalAdditions = roundTo(indirectVal + overheadVal + riskVal + profitVal, 4);
+  const indirectVal = (directUnitCost * indirect_pct) / 100;
+  const overheadVal = (directUnitCost * overhead_pct) / 100;
+  const financingVal = (directUnitCost * financing_pct) / 100;
+  const insuranceVal = (directUnitCost * insurance_pct) / 100;
 
-  const rawUnitSellingPrice = roundTo(directUnitCost + totalAdditions, 4);
+  const loadedBase =
+    m?.pricing_policy === "cascaded_sheet_v1"
+      ? directUnitCost + indirectVal + overheadVal + financingVal + insuranceVal
+      : directUnitCost;
+
+  const riskVal = (loadedBase * risk_pct) / 100;
+  const profitVal = (loadedBase * profit_pct) / 100;
+  const totalAdditions = indirectVal + overheadVal + financingVal + insuranceVal + riskVal + profitVal;
+
+  const rawUnitSellingPrice = directUnitCost + totalAdditions;
 
   let approvedUnitRate = 0;
   let roundingDifferencePerUnit = 0;
@@ -277,11 +293,11 @@ export function computePricingPhase2(
 
   if (hasManual) {
     const manual = Number(manualSellingPrice);
-    approvedUnitRate = roundUpRate(manual);
+    approvedUnitRate = m?.round_up_rate === false ? roundTo(manual, 2) : roundUpRate(manual);
     roundingDifferencePerUnit = roundTo(approvedUnitRate - manual, 4);
     lineManualAdjustment = roundTo(qty * (manual - rawUnitSellingPrice), 2);
   } else {
-    approvedUnitRate = roundUpRate(rawUnitSellingPrice);
+    approvedUnitRate = m?.round_up_rate === false ? roundTo(rawUnitSellingPrice, 2) : roundUpRate(rawUnitSellingPrice);
     roundingDifferencePerUnit = roundTo(approvedUnitRate - rawUnitSellingPrice, 4);
   }
 
@@ -291,13 +307,15 @@ export function computePricingPhase2(
   const lineSellingPrice = roundTo(qty * approvedUnitRate, 2);
 
   return {
-    directUnitCost,
-    indirectVal,
-    overheadVal,
-    riskVal,
-    profitVal,
-    totalAdditions,
-    rawUnitSellingPrice,
+    directUnitCost: roundTo(directUnitCost, 4),
+    indirectVal: roundTo(indirectVal, 4),
+    overheadVal: roundTo(overheadVal, 4),
+    financingVal: roundTo(financingVal, 4),
+    insuranceVal: roundTo(insuranceVal, 4),
+    riskVal: roundTo(riskVal, 4),
+    profitVal: roundTo(profitVal, 4),
+    totalAdditions: roundTo(totalAdditions, 4),
+    rawUnitSellingPrice: roundTo(rawUnitSellingPrice, 12),
     approvedUnitRate,
     roundingDifferencePerUnit,
     quantity: qty,

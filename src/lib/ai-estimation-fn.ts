@@ -23,6 +23,12 @@ export interface AiEstimationResponse {
   reply: string;
   provider: "openai" | "gemini" | "taqdiri-server-engine" | "taqdiri-edge-audit";
   generatedAt: string;
+  citations?: Array<{
+    kind: "boq_item" | "template" | "evidence_gap";
+    code: string;
+    label: string;
+    evidenceStatus: "verified" | "missing_evidence";
+  }>;
 }
 
 const MAX_PROMPT_CHARS = 2000;
@@ -214,5 +220,19 @@ export const askAiEstimationServer = createServerFn({ method: "POST" })
       reply,
       provider: "taqdiri-server-engine",
       generatedAt: new Date().toISOString(),
+      citations: [
+        ...unpriced.slice(0, 3).map((u) => ({
+          kind: "evidence_gap" as const,
+          code: u.item_no,
+          label: `${u.description_ar} — يفتقر إلى تحليل ودليل سعر`,
+          evidenceStatus: "missing_evidence" as const,
+        })),
+        ...matchedTemplates.slice(0, 3).map((tpl) => ({
+          kind: "template" as const,
+          code: tpl.code,
+          label: tpl.title_ar,
+          evidenceStatus: "verified" as const,
+        })),
+      ],
     };
   });

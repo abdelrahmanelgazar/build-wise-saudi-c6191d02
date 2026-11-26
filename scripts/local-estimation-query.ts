@@ -61,6 +61,9 @@ const defaults = {
   knowledge_audit_logs: { metadata: {} },
   knowledge_template_components: { waste_pct: 0, sort_order: 0 },
   submission_stagings: { estimate_version_no: 1, workbook_mode: "taqdiri_standard", byte_size: 0, reconciliation_report: {}, server_pricing_summary: {}, status: "staged" },
+  analysis_import_mappings: { mapping_version: 1, header_row_index: 0, column_map: {}, parameter_regions: [] },
+  project_cost_baselines: { resource_baselines: [] },
+  cost_control_measurements: { completed_work_qty: 0, actual_resources: [], consumption_variance_sar: 0, price_variance_sar: 0, total_variance_sar: 0 },
 };
 export type Table = keyof typeof defaults;
 export type LocalQueryRequest = {
