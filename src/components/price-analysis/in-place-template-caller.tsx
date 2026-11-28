@@ -48,6 +48,7 @@ import {
 } from "@/lib/breakdown-library";
 import {
   queryKnowledgeTemplatesTree,
+  syncKnowledgeFromDatabase,
   type KnowledgeTemplateCategory,
   type KnowledgeTemplateRecord,
 } from "@/lib/knowledge-library-service";
@@ -75,10 +76,35 @@ export function InPlaceTemplateCaller({
   const [search, setSearch] = useState("");
   const [libraryView, setLibraryView] = useState<KnowledgeTemplateCategory>("by_section");
   const [selectedDivision, setSelectedDivision] = useState<string>("all");
+  const [selectedProjectFilter, setSelectedProjectFilter] = useState<string>("all");
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [applyMode, setApplyMode] = useState<"replace" | "merge">("replace");
   const [confirmReplace, setConfirmReplace] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
+
+  // Ensure DB-saved project/custom templates are synced whenever caller modal opens
+  const { data: syncState } = useQuery({
+    queryKey: ["knowledge_templates_caller_sync", open],
+    enabled: open,
+    queryFn: async () => {
+      const res = await syncKnowledgeFromDatabase();
+      return { ...res, ts: Date.now() };
+    },
+  });
+
+  // Distinct projects represented inside project-based saved templates
+  const projectFilterOptions = useMemo(() => {
+    const allProjectRecs = queryKnowledgeTemplatesTree({ view: "by_project" }).records;
+    const map = new Map<string, string>();
+    for (const r of allProjectRecs) {
+      const pid = r.template.source_project_id ?? r.sourceContext?.project_id;
+      if (!pid) continue;
+      if (!map.has(pid)) {
+        map.set(pid, r.template.source_project_name ?? r.sourceContext?.project_name ?? "مشروع محفوظ");
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [open, syncState?.ts]);
 
   // Unified Knowledge Library query (same single source of truth as Sidebar & Library pages)
   const libraryQuery = useMemo(
@@ -86,10 +112,12 @@ export function InPlaceTemplateCaller({
       queryKnowledgeTemplatesTree({
         view: libraryView,
         division: selectedDivision,
-        ...(libraryView === "by_project" && boqItem.project_id ? { projectId: boqItem.project_id } : {}),
+        ...(libraryView === "by_project" && selectedProjectFilter !== "all"
+          ? { projectId: selectedProjectFilter }
+          : {}),
         search,
       }),
-    [open, libraryView, selectedDivision, boqItem.project_id, search],
+    [open, libraryView, selectedDivision, selectedProjectFilter, search, syncState?.ts],
   );
   const templates = useMemo(() => libraryQuery.records.map((r) => r.template), [libraryQuery]);
   const recordById = useMemo(
@@ -299,7 +327,11 @@ export function InPlaceTemplateCaller({
                 size="sm"
                 variant={libraryView === tab.id ? "default" : "outline"}
                 className="h-7 text-[11px] gap-1"
-                onClick={() => setLibraryView(tab.id)}
+                onClick={() => {
+                  setLibraryView(tab.id);
+                  setSelectedDivision("all");
+                  setSelectedProjectFilter("all");
+                }}
               >
                 <span>{tab.label}</span>
                 <Badge variant="secondary" className="h-4 px-1 text-[10px] font-mono">
@@ -331,7 +363,7 @@ export function InPlaceTemplateCaller({
                   <SelectValue placeholder="تصفية حسب القسم" />
                 </SelectTrigger>
                 <SelectContent className="max-h-56 text-xs">
-                  <SelectItem value="all">{t("common.allDivisions")} ({templates.length})</SelectItem>
+                  <SelectItem value="all">{t("common.allDivisions")} ({libraryQuery.countsByView[libraryView]})</SelectItem>
                   {CSI_DIVISIONS.map(({ code, name_ar, name_en }) => (
                     <SelectItem key={code} value={code}>
                       {code} — {language === "ar" ? name_ar : name_en}
@@ -342,6 +374,22 @@ export function InPlaceTemplateCaller({
                   )}
                 </SelectContent>
               </Select>
+
+              {libraryView === "by_project" && projectFilterOptions.length > 0 && (
+                <Select value={selectedProjectFilter} onValueChange={setSelectedProjectFilter}>
+                  <SelectTrigger className="h-7 text-xs bg-background">
+                    <SelectValue placeholder="تصفية حسب المشروع المصدر" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-56 text-xs">
+                    <SelectItem value="all">جميع المشاريع ({libraryQuery.countsByView.by_project})</SelectItem>
+                    {projectFilterOptions.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}{p.id === boqItem.project_id ? " (المشروع الحالي)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
 
             {/* Scrollable Template List */}
@@ -401,8 +449,23 @@ export function InPlaceTemplateCaller({
               })}
 
               {filteredTemplates.length === 0 && (
-                <div className="p-8 text-center text-xs text-muted-foreground">
-                  لم يتم العثور على نماذج تطابق بحثك.
+                <div className="p-8 text-center text-xs text-muted-foreground space-y-2">
+                  <div>لم يتم العثور على نماذج تطابق التصفية الحالية.</div>
+                  {libraryQuery.countsByView[libraryView] > 0 && (selectedDivision !== "all" || selectedProjectFilter !== "all" || search.trim() !== "") && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px]"
+                      onClick={() => {
+                        setSelectedDivision("all");
+                        setSelectedProjectFilter("all");
+                        setSearch("");
+                      }}
+                    >
+                      إظهار كل النماذج في هذا التبويب ({libraryQuery.countsByView[libraryView]})
+                    </Button>
+                  )}
                 </div>
               )}
             </div>

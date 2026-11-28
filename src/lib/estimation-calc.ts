@@ -9,6 +9,7 @@ export interface ResourceCostInput {
   quantity: number;
   unit_price: number;
   waste_pct?: number; // e.g. 5 for 5%
+  reuse_cycles?: number; // Number of reuse cycles (e.g. 8 uses for formwork plywood); divides gross material consumption
   productivity?: number; // units per period
   material_category?: "primary" | "accessory"; // Subcategory for materials per Phase 2
   unit_conversion_factor?: number; // Purchase-to-consumption conversion applied before qty * price
@@ -166,8 +167,10 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
 
     let cost = 0;
     if (resType === "material") {
-      // Net consumption * (1 + waste%) * price
-      cost = qty * (1 + waste / 100) * price;
+      // Net consumption * (1 + waste%) / reuseCycles * price
+      const rawCycles = Number(item.reuse_cycles ?? (item as any).cell_styles?.reuse_cycles ?? 1);
+      const reuseCycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
+      cost = ((qty * (1 + waste / 100)) / reuseCycles) * price;
       materialCost += cost;
       if (cat === "accessory") {
         accessoryMaterialCost += cost;

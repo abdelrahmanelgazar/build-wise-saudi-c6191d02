@@ -400,3 +400,115 @@ export function computeCostControlVariance(params: {
     netVarianceTotalSar: roundTo(rows.reduce((s, r) => s + r.totalVarianceSar, 0), 2),
   };
 }
+
+// ── 5. Loaded Resource Consumption & Dependent Parameter Preview ──────────────
+export function computeLoadedResourceConsumption(params: {
+  resourceType: "material" | "labor" | "equipment" | "subcontractor";
+  netQty: number;
+  wastePct?: number;
+  reuseCycles?: number;
+  unitConversionFactor?: number;
+}): {
+  netQty: number;
+  wastePct: number;
+  reuseCycles: number;
+  loadedQty: number;
+} {
+  const conv = Number(params.unitConversionFactor ?? 1) > 0 ? Number(params.unitConversionFactor ?? 1) : 1;
+  const net = (Number(params.netQty) || 0) * conv;
+  if (params.resourceType !== "material") {
+    return { netQty: net, wastePct: 0, reuseCycles: 1, loadedQty: net };
+  }
+  const wastePct = Math.max(0, Number(params.wastePct ?? 0));
+  const rawCycles = Number(params.reuseCycles ?? 1);
+  const reuseCycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
+  const loadedQty = (net * (1 + wastePct / 100)) / reuseCycles;
+  return { netQty: net, wastePct, reuseCycles, loadedQty };
+}
+
+export interface ParameterChangeImpactRow {
+  id: string;
+  description_ar: string;
+  formula: string;
+  oldNetQty: number;
+  newNetQty: number;
+  oldLoadedQty: number;
+  newLoadedQty: number;
+  oldUnitCost: number;
+  newUnitCost: number;
+  error?: string;
+}
+
+export function previewParameterImpact(params: {
+  items: Array<{
+    id: string;
+    description_ar: string;
+    resource_type: "material" | "labor" | "equipment" | "subcontractor";
+    quantity: number;
+    waste_pct?: number | null;
+    unit_price: number;
+    formula_expression?: string | null;
+    cell_styles?: Record<string, unknown> | null;
+  }>;
+  nextParameters: AnalysisParameter[];
+}): ParameterChangeImpactRow[] {
+  const paramMap: Record<string, AnalysisParameter> = {};
+  for (const p of params.nextParameters) {
+    paramMap[p.name] = p;
+  }
+
+  const impacted: ParameterChangeImpactRow[] = [];
+  for (const row of params.items) {
+    const formula = row.formula_expression?.trim();
+    if (!formula) continue;
+    const reuseCycles = Number((row.cell_styles as any)?.reuse_cycles ?? 1) || 1;
+    const wastePct = Number(row.waste_pct ?? 0);
+    const oldNetQty = Number(row.quantity ?? 0);
+    const oldLoaded = computeLoadedResourceConsumption({
+      resourceType: row.resource_type,
+      netQty: oldNetQty,
+      wastePct,
+      reuseCycles,
+    }).loadedQty;
+    const oldUnitCost = roundTo(oldLoaded * (Number(row.unit_price) || 0), 4);
+
+    try {
+      const newNetQty = roundTo(evaluateParameterFormula(formula, paramMap), 6);
+      const newLoaded = computeLoadedResourceConsumption({
+        resourceType: row.resource_type,
+        netQty: newNetQty,
+        wastePct,
+        reuseCycles,
+      }).loadedQty;
+      const newUnitCost = roundTo(newLoaded * (Number(row.unit_price) || 0), 4);
+
+      if (Math.abs(newNetQty - oldNetQty) > 1e-6 || Math.abs(newLoaded - oldLoaded) > 1e-6) {
+        impacted.push({
+          id: row.id,
+          description_ar: row.description_ar,
+          formula,
+          oldNetQty,
+          newNetQty,
+          oldLoadedQty: roundTo(oldLoaded, 4),
+          newLoadedQty: roundTo(newLoaded, 4),
+          oldUnitCost,
+          newUnitCost,
+        });
+      }
+    } catch (e: any) {
+      impacted.push({
+        id: row.id,
+        description_ar: row.description_ar,
+        formula,
+        oldNetQty,
+        newNetQty: oldNetQty,
+        oldLoadedQty: roundTo(oldLoaded, 4),
+        newLoadedQty: roundTo(oldLoaded, 4),
+        oldUnitCost,
+        newUnitCost: oldUnitCost,
+        error: e?.message || "تعذر تقييم المعادلة",
+      });
+    }
+  }
+  return impacted;
+}

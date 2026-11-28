@@ -296,6 +296,13 @@ describe("TENDER_KNOWLEDGE_IMPLEMENTATION_PLAN — Direct-Cost Contract & Accept
     const tree = queryKnowledgeTemplatesTree({ view: "typical_assemblies" });
     expect(tree.countsByView.typical_assemblies).toBe(tree.records.length);
 
+    // Cross-project recall: "by_project" count matches visible list when calling from another project
+    const byProjectAll = queryKnowledgeTemplatesTree({ view: "by_project", projectId: "all" });
+    expect(byProjectAll.countsByView.by_project).toBeGreaterThanOrEqual(1);
+    expect(byProjectAll.records.length).toBe(byProjectAll.countsByView.by_project);
+    const byProjectOther = queryKnowledgeTemplatesTree({ view: "by_project", projectId: "non-matching-project" });
+    expect(byProjectOther.records.length).toBe(0);
+
     // Price freshness check (expired quote stays stale, not extended)
     expect(
       classifyPriceFreshness({ price: 250, priceDate: "2026-01-01", validUntil: "2026-02-01", asOfDate: "2026-11-26" }),

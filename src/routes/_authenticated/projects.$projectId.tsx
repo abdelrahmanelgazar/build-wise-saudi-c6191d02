@@ -189,6 +189,14 @@ function ProjectDetail() {
               </Badge>
             </div>
             <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
+              {(project as any).company_name && (
+                <>
+                  <Badge variant="outline" className="text-[11px] bg-muted/40">
+                    العميل: {(project as any).company_name}
+                  </Badge>
+                  <span>·</span>
+                </>
+              )}
               {clientId ? (
                 <Link
                   to="/clients/$clientId"
@@ -196,12 +204,12 @@ function ProjectDetail() {
                   className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
                 >
                   <Building2 className="h-3.5 w-3.5" />
-                  {project.client_name || "ملف العميل"}
+                  جهة التعاقد: {project.client_name || "ملف العميل"}
                 </Link>
               ) : (
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-                  {project.client_name || "—"}
+                  جهة التعاقد: {project.client_name || "—"}
                 </span>
               )}
               <span>·</span>
@@ -318,6 +326,7 @@ function ProjectInfoForm({ project }: { project: Project }) {
     project_no: project.project_no != null ? String(project.project_no) : "",
     code: project.code ?? "",
     name: project.name,
+    company_name: (project as any).company_name ?? "",
     client_name: project.client_name ?? "",
     location: project.location ?? "",
     area: project.area ?? "",
@@ -343,7 +352,8 @@ function ProjectInfoForm({ project }: { project: Project }) {
           project_no: form.project_no === "" ? null : Number(form.project_no),
           code: form.code || null,
           name: form.name,
-          client_name: form.client_name || null,
+          company_name: form.company_name.trim() || null,
+          client_name: form.client_name.trim() || null,
           location: form.location || null,
           area: form.area || null,
           scope_of_work: form.scope_of_work || null,
@@ -358,7 +368,7 @@ function ProjectInfoForm({ project }: { project: Project }) {
           duration: form.duration || null,
           note: form.note || null,
           notes: form.notes || null,
-        })
+        } as any)
         .eq("id", project.id);
       if (error) throw error;
     },
@@ -392,8 +402,11 @@ function ProjectInfoForm({ project }: { project: Project }) {
             </SelectContent>
           </Select>
         </Field>
-        <Field label="العميل">
-          <Input value={form.client_name} onChange={(e) => setForm({ ...form, client_name: e.target.value })} />
+        <Field label="العميل (الشركة)">
+          <Input value={form.company_name} onChange={(e) => setForm({ ...form, company_name: e.target.value })} placeholder="اسم الشركة" />
+        </Field>
+        <Field label="جهة التعاقد">
+          <Input value={form.client_name} onChange={(e) => setForm({ ...form, client_name: e.target.value })} placeholder="اسم جهة التعاقد" />
         </Field>
         <Field label="الموقع">
           <Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />

@@ -4,37 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { estimationClient } from "@/lib/estimation-client";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import {
   FolderPlus,
   Layers,
   Sparkles,
   Calculator,
-  ChevronRight,
-  ChevronLeft,
-  Menu,
-  ArrowRight,
-  ExternalLink,
   Plus,
-  FolderKanban,
-  PanelLeftClose,
   PanelLeftOpen,
 } from "lucide-react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { toast } from "sonner";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useActiveProjectId, setActiveProjectId, useActiveTenderId } from "@/lib/active-project";
 import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
 import { PaGrid } from "@/components/price-analysis/pa-grid";
@@ -42,7 +21,6 @@ import { BoqSidebar } from "@/components/price-analysis/boq-sidebar";
 import { InPlaceTemplateCaller } from "@/components/price-analysis/in-place-template-caller";
 import type { Database } from "@/integrations/supabase/types";
 import { useLanguage } from "@/lib/i18n";
-import { fmtNumber, fmtSAR } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
@@ -192,6 +170,7 @@ function PriceAnalysisPage() {
   }, [item, selectedId]);
 
   const selected = boqItems.find((b) => b.id === selectedId) ?? null;
+  const selectedIdx = selected ? boqItems.findIndex((b) => b.id === selected.id) : -1;
 
   const handleSelectItem = (itemRow: BoqRow) => {
     setSelectedId(itemRow.id);
@@ -288,70 +267,9 @@ function PriceAnalysisPage() {
     );
   }
 
-  const directUnitCost = selected
-    ? (selected.material_cost ?? 0) +
-      (selected.labor_cost ?? 0) +
-      (selected.equipment_cost ?? 0) +
-      (selected.subcontractor_cost ?? 0)
-    : 0;
-
   return (
     <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden bg-background">
-      {/* Top Application Bar */}
-      <div className="flex items-center justify-between border-b border-border bg-card/80 px-4 py-2 shrink-0 gap-3">
-        <div className="flex items-center gap-2 min-w-0">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className="h-8 gap-1.5 text-xs hidden lg:flex shrink-0 font-medium"
-            title={sidebarCollapsed ? "إظهار بنود جدول الكميات" : "طي القائمة الجانبية"}
-          >
-            {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4 text-primary" /> : <PanelLeftClose className="h-4 w-4" />}
-            <span>بنود جدول الكميات</span>
-          </Button>
-
-          {/* Project Selector in Price Analysis Header */}
-          <div className="flex items-center gap-1.5 min-w-0">
-            <FolderKanban className="h-3.5 w-3.5 text-primary shrink-0 hidden sm:block" />
-            <Select
-              value={projectId ?? ""}
-              onValueChange={(val) => {
-                setActiveProjectId(val);
-                setSelectedId(null);
-              }}
-            >
-              <SelectTrigger className="h-8 max-w-[280px] sm:max-w-[340px] text-xs bg-background/60 truncate font-semibold">
-                <SelectValue placeholder="اختر المشروع" />
-              </SelectTrigger>
-              <SelectContent>
-                {projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id} className="text-xs">
-                    {p.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <Link to="/boq">
-            <Button variant="outline" size="sm" className="h-8 gap-1.5 text-xs">
-              <Calculator className="h-3.5 w-3.5 text-primary" />
-              <span>جدول الكميات</span>
-            </Button>
-          </Link>
-          <Link to="/item-breakdown-library">
-            <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-xs hidden sm:flex text-muted-foreground">
-              <Layers className="h-3.5 w-3.5 text-primary" />
-              <span>مكتبة النماذج</span>
-            </Button>
-          </Link>
-        </div>
-      </div>
-
-      {/* Master-Detail Container */}
+      {/* Master-Detail Container (Single Unified Header lives inside PaGrid to prevent duplicate BOQ banners) */}
       <div className="flex flex-1 overflow-hidden relative">
         {/* Desktop Sidebar (hidden in Standalone mode) */}
         {!isStandalone && !sidebarCollapsed && (
@@ -399,118 +317,46 @@ function PriceAnalysisPage() {
           </div>
         )}
 
+        {/* Mobile BOQ Sheet */}
+        {!isStandalone && (
+          <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+            <SheetContent side={isEn ? "left" : "right"} className="p-0 w-80">
+              <BoqSidebar
+                items={boqItems}
+                selectedId={selectedId}
+                onSelect={handleSelectItem}
+                isLoading={isLoading}
+                onAddDemoItem={handleAddDemoItem}
+              />
+            </SheetContent>
+          </Sheet>
+        )}
+
         {/* Main Work Area (Detail Editor) */}
         <main className="flex flex-1 flex-col overflow-hidden min-w-0">
           {selected ? (
             <>
-              {/* Active Item Top Banner & Actions Header */}
-              <div className="border-b border-border bg-card/70 px-4 py-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  {/* Item info */}
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
-                      <SheetTrigger asChild>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          className="h-8 w-8 lg:hidden shrink-0"
-                        >
-                          <Menu className="h-4 w-4" />
-                        </Button>
-                      </SheetTrigger>
-                      <SheetContent side={isEn ? "left" : "right"} className="p-0 w-80">
-                        <BoqSidebar
-                          items={boqItems}
-                          selectedId={selectedId}
-                          onSelect={handleSelectItem}
-                          isLoading={isLoading}
-                          onAddDemoItem={handleAddDemoItem}
-                        />
-                      </SheetContent>
-                    </Sheet>
-
-                    <Badge variant="outline" className="font-mono text-xs px-2 py-0.5 shrink-0 bg-primary/10 text-primary border-primary/30">
-                      {selected.item_no}
-                    </Badge>
-
-                    <h1 className="text-sm font-bold text-foreground truncate max-w-xl">
-                      {isEn && selected.description_en ? selected.description_en : selected.description_ar}
-                    </h1>
-
-                    {selected.sheet_name && (
-                      <Badge variant="secondary" className="text-[10px] hidden sm:inline-flex">
-                        {selected.sheet_name}
-                      </Badge>
-                    )}
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    {isStandalone || from === "boq" ? (
-                      <Link to="/boq">
-                        <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
-                          <ArrowRight className="h-3.5 w-3.5" />
-                          العودة إلى المقايسة
-                        </Button>
-                      </Link>
-                    ) : (
-                      <a
-                        href={`/price-analysis?item=${encodeURIComponent(selected.id)}&standalone=1&from=boq`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          فتح التحليل في صفحة مستقلة
-                        </Button>
-                      </a>
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => setTemplateCallerOpen(true)}
-                      className="h-8 gap-1.5 text-xs font-semibold bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {t("pa.callBreakdownFromLibrary", "استدعاء تحليل من المكتبة")}
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Sub-bar: Quantity, Unit, and Quick Rates */}
-                <div className="flex flex-wrap items-center gap-4 text-xs pt-1 border-t border-border/40 text-muted-foreground">
-                  <div className="flex items-center gap-1.5">
-                    <span>{t("common.quantity", "الكمية")}:</span>
-                    <span className="font-mono font-bold text-foreground">
-                      {fmtNumber(selected.quantity, 2)} {selected.unit || "وحدة"}
-                    </span>
-                  </div>
-
-                  <div className="h-3 w-px bg-border" />
-
-                  <div className="flex items-center gap-1.5">
-                    <span>{t("common.directCost", "التكلفة المباشرة")}:</span>
-                    <span className="font-mono font-bold text-foreground">
-                      {fmtSAR(directUnitCost, language)}/{selected.unit || "وحدة"}
-                    </span>
-                  </div>
-
-                  {selected.quantity && directUnitCost > 0 && (
-                    <>
-                      <div className="h-3 w-px bg-border" />
-                      <div className="flex items-center gap-1.5">
-                        <span>إجمالي التكلفة المباشرة للبند:</span>
-                        <span className="font-mono font-bold text-primary">
-                          {fmtSAR(directUnitCost * Number(selected.quantity), language)}
-                        </span>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Grid Work area */}
-              <div className="flex-1 overflow-hidden p-2">
-                <PaGrid boqItem={selected} key={selected.id} />
+              <div className="flex-1 overflow-hidden">
+                <PaGrid
+                  key={selected.id}
+                  boqItem={selected}
+                  projects={projects}
+                  activeProjectId={projectId}
+                  onSelectProject={(val) => {
+                    setActiveProjectId(val);
+                    setSelectedId(null);
+                  }}
+                  isStandalone={isStandalone}
+                  from={from}
+                  sidebarCollapsed={sidebarCollapsed}
+                  onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
+                  onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                  hasPrevItem={selectedIdx > 0}
+                  hasNextItem={selectedIdx >= 0 && selectedIdx < boqItems.length - 1}
+                  onPrevItem={() => selectedIdx > 0 && boqItems[selectedIdx - 1] && handleSelectItem(boqItems[selectedIdx - 1]!)}
+                  onNextItem={() => selectedIdx >= 0 && selectedIdx < boqItems.length - 1 && boqItems[selectedIdx + 1] && handleSelectItem(boqItems[selectedIdx + 1]!)}
+                  onOpenTemplateCaller={() => setTemplateCallerOpen(true)}
+                />
               </div>
 
               {/* In-Place Template Caller Modal */}

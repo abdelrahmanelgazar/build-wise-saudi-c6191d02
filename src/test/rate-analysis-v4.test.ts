@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
-import { computePricingPhase2 } from "@/lib/estimation-calc";
+import { computeDirectUnitCost, computePricingPhase2, roundTo } from "@/lib/estimation-calc";
 import {
   WALL_REFERENCE_FIXTURE,
   computeCostControlVariance,
+  computeLoadedResourceConsumption,
   evaluateParameterFormula,
   findParameterDependents,
   normalizeImportedResourceQuantity,
+  previewParameterImpact,
 } from "@/lib/rate-analysis-engine";
 import { parseExternalAnalysisWorkbook } from "@/lib/pa-import-engine";
 import { buildStructuredRateBuildUpWorkbook } from "@/lib/pa-export";
@@ -240,5 +242,51 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.analysis_import_mappings");
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.project_cost_baselines");
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.cost_control_measurements");
+  });
+
+  it("8. Wall UI Acceptance (thickness 0.30 -> 0.25): updates formwork area 6.667 -> 8 and plywood consumption 0.917 -> 1.10 at 10% waste & 8 cycles", () => {
+    const netAt030 = evaluateParameterFormula("2 / thickness", { thickness: 0.3 });
+    expect(roundTo(netAt030, 3)).toBe(6.667);
+
+    const plyAt030 = computeLoadedResourceConsumption({
+      resourceType: "material",
+      netQty: netAt030,
+      wastePct: 10,
+      reuseCycles: 8,
+    });
+    expect(roundTo(plyAt030.loadedQty, 3)).toBe(0.917);
+    expect(roundTo(plyAt030.loadedQty * 45.35, 2)).toBe(41.57);
+
+    const directBefore = computeDirectUnitCost([
+      {
+        resource_type: "material",
+        material_category: "accessory",
+        quantity: netAt030,
+        waste_pct: 10,
+        reuse_cycles: 8,
+        unit_price: 45.35,
+      },
+    ]);
+    expect(roundTo(directBefore.accessoryMaterialCost, 2)).toBe(41.57);
+
+    const impact = previewParameterImpact({
+      items: [
+        {
+          id: "ply-1",
+          description_ar: "بلاي وود فيرفيس",
+          resource_type: "material",
+          quantity: netAt030,
+          waste_pct: 10,
+          unit_price: 45.35,
+          formula_expression: "2 / thickness",
+          cell_styles: { reuse_cycles: 8 },
+        },
+      ],
+      nextParameters: [{ name: "thickness", value: 0.25, unit: "م" }],
+    });
+
+    expect(impact.length).toBe(1);
+    expect(roundTo(impact[0]!.newNetQty, 3)).toBe(8);
+    expect(roundTo(impact[0]!.newLoadedQty, 2)).toBe(1.1);
   });
 });

@@ -153,13 +153,26 @@ function ProjectsIndex() {
     },
   });
 
-  // Fetch registered clients
+  // Fetch registered clients (contracting authorities / owners)
   const { data: clients = [] } = useQuery({
     queryKey: ["clients"],
     queryFn: async () => {
       const { data, error } = await estimationClient.from("clients").select("*");
       if (error) throw error;
       return ((data as unknown) as Client[] | null) ?? [];
+    },
+  });
+
+  // Fetch registered companies (represented under "العميل")
+  const { data: companies = [] } = useQuery({
+    queryKey: ["companies"],
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("companies")
+        .select("id, name, code")
+        .order("name", { ascending: true });
+      if (error) return [] as Array<{ id: string; name: string; code: string | null }>;
+      return ((data as unknown) as Array<{ id: string; name: string; code: string | null }>) ?? [];
     },
   });
 
@@ -239,6 +252,7 @@ function ProjectsIndex() {
         const s = search.toLowerCase();
         return (
           p.name.toLowerCase().includes(s) ||
+          ((p as any).company_name ?? "").toLowerCase().includes(s) ||
           (p.client_name ?? "").toLowerCase().includes(s) ||
           (p.location ?? "").toLowerCase().includes(s) ||
           ((p as any).code ?? "").toLowerCase().includes(s) ||
@@ -293,7 +307,7 @@ function ProjectsIndex() {
               <span>إدارة العملاء</span>
             </Button>
           </Link>
-          <NewProjectDialog clients={clients} defaultOpen={Boolean(urlNew)} />
+          <NewProjectDialog clients={clients} companies={companies} defaultOpen={Boolean(urlNew)} />
         </div>
       </div>
 
@@ -408,6 +422,7 @@ function ProjectsIndex() {
                   <th className="px-3 py-3 font-medium">No</th>
                   <th className="px-3 py-3 font-medium">Code</th>
                   <th className="px-3 py-3 font-medium">{t("projects.client", "العميل")}</th>
+                  <th className="px-3 py-3 font-medium">{t("projects.contractingEntity", "جهة التعاقد")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.name", "اسم المشروع")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.location", "الموقع")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.area", "المنطقة")}</th>
@@ -426,14 +441,14 @@ function ProjectsIndex() {
               <tbody className="divide-y divide-border">
                 {projectsLoading && (
                   <tr>
-                    <td colSpan={16} className="px-4 py-8 text-center text-muted-foreground">
+                    <td colSpan={17} className="px-4 py-8 text-center text-muted-foreground">
                       {t("common.loading", "جاري التحميل…")}
                     </td>
                   </tr>
                 )}
                 {!projectsLoading && filteredProjects.length === 0 && (
                   <tr>
-                    <td colSpan={16} className="px-4 py-12 text-center text-muted-foreground">
+                    <td colSpan={17} className="px-4 py-12 text-center text-muted-foreground">
                       <FolderPlus className="mx-auto mb-2 h-8 w-8 opacity-40" />
                       <div>{t("projects.noProjects", "لا توجد مشاريع — أضف مشروعك الأول للبدء")}</div>
                     </td>
@@ -454,7 +469,7 @@ function ProjectsIndex() {
                           onClick={() => toggleClientGroup(group.clientName)}
                           className="bg-muted/60 hover:bg-muted/80 cursor-pointer font-bold select-none"
                         >
-                          <td colSpan={16} className="px-3 py-2 text-primary">
+                          <td colSpan={17} className="px-3 py-2 text-primary">
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
                                 {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
@@ -529,15 +544,15 @@ function ProjectsIndex() {
                       </Link>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge variant="outline" className="text-[10px] bg-muted/40 font-normal">
+                          العميل: {(p as any).company_name || (p as any).studying_company || "غير محدد"}
+                        </Badge>
                         {p.client_name ? (
                           <div className="flex items-center gap-1">
                             <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
-                            <span className="truncate font-medium text-foreground">{p.client_name}</span>
+                            <span className="truncate font-medium text-foreground">جهة التعاقد: {p.client_name}</span>
                           </div>
                         ) : null}
-                        <Badge variant="outline" className="text-[10px] bg-muted/40 font-normal">
-                          {(p as any).company_name || (p as any).studying_company || "شركة غير محددة"}
-                        </Badge>
                       </div>
                     </CardHeader>
 
@@ -825,6 +840,7 @@ function renderProjectRow(
         />
       </td>
       <td className="px-3 py-3 font-mono text-[11px]">{p.code || "—"}</td>
+      <td className="px-3 py-3 text-foreground font-medium">{p.company_name || "—"}</td>
       <td className="px-3 py-3 text-muted-foreground">
         {p.client_id ? (
           <Link
@@ -932,7 +948,15 @@ function NoEditor({ value, onSave }: { value: number | null | undefined; onSave:
   );
 }
 
-export function NewProjectDialog({ clients = [], defaultOpen = false }: { clients?: Client[]; defaultOpen?: boolean }) {
+export function NewProjectDialog({
+  clients = [],
+  companies = [],
+  defaultOpen = false,
+}: {
+  clients?: Client[];
+  companies?: Array<{ id: string; name: string; code: string | null }>;
+  defaultOpen?: boolean;
+}) {
   const { t } = useLanguage();
   const [open, setOpen] = useState(defaultOpen);
   useEffect(() => {
@@ -941,6 +965,8 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
   const [form, setForm] = useState({
     project_no: "",
     code: "",
+    companyId: "",
+    companyName: "",
     clientId: "",
     clientName: "",
     name: "",
@@ -967,7 +993,12 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
       if (!user_id) throw new Error(t("auth.notLoggedIn", "غير مسجل دخول"));
       if (!form.name.trim()) throw new Error(t("projects.nameRequired", "اسم المشروع مطلوب"));
 
-      const matchedClient = clients.find((c) => c.id === form.clientId);
+      const resolvedCompanyId = form.companyId && form.companyId !== "__custom__" ? form.companyId : null;
+      const matchedCompany = companies.find((c) => c.id === resolvedCompanyId);
+      const company_name = matchedCompany ? matchedCompany.name : form.companyName.trim() || null;
+
+      const resolvedClientId = form.clientId && form.clientId !== "__custom__" ? form.clientId : null;
+      const matchedClient = clients.find((c) => c.id === resolvedClientId);
       const client_name = matchedClient ? matchedClient.name : form.clientName.trim() || null;
 
       const { data, error } = await estimationClient
@@ -977,7 +1008,9 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
           project_no: form.project_no.trim() === "" ? null : Number(form.project_no),
           name: form.name.trim(),
           code: form.code.trim() || null,
-          client_id: form.clientId || null,
+          company_id: resolvedCompanyId,
+          company_name,
+          client_id: resolvedClientId,
           client_name,
           location: form.location.trim() || null,
           area: form.area.trim() || null,
@@ -1003,7 +1036,7 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
       setOpen(false);
       setForm({
         project_no: "",
-        code: "", clientId: "", clientName: "", name: "", location: "", area: "",
+        code: "", companyId: "", companyName: "", clientId: "", clientName: "", name: "", location: "", area: "",
         scope_of_work: "Turnkey", contract_type: "Re-Measured",
         tender_entry_date: "", last_submit_date: "", last_rfi_date: "",
         duration: "24 شهر",
@@ -1026,7 +1059,7 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
           <DialogTitle>{t("projects.newProject", "مشروع جديد")}</DialogTitle>
         </DialogHeader>
         <div className="grid gap-3">
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             <div className="grid gap-1.5">
               <Label>{t("projects.colNo", "رقم المشروع (No)")}</Label>
               <Input type="number" value={form.project_no} onChange={(e) => set("project_no", e.target.value)} placeholder="675" />
@@ -1035,19 +1068,75 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
               <Label>Code</Label>
               <Input value={form.code} onChange={(e) => set("code", e.target.value)} placeholder="AFC-MAS-26-01" />
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            {/* 1. العميل (يمثل الشركات) */}
             <div className="grid gap-1.5">
-              <Label>{t("projects.client", "العميل المسجل")}</Label>
-              {clients.length > 0 ? (
+              <Label>{t("projects.client", "العميل")}</Label>
+              {companies.length > 0 && form.companyId !== "__custom__" ? (
                 <Select
-                  value={form.clientId}
+                  value={form.companyId}
                   onValueChange={(val) => {
-                    const c = clients.find((x) => x.id === val);
-                    set("clientId", val);
-                    if (c) set("clientName", c.name);
+                    if (val === "__custom__") {
+                      setForm((f) => ({ ...f, companyId: "__custom__", companyName: "" }));
+                      return;
+                    }
+                    const c = companies.find((x) => x.id === val);
+                    setForm((f) => ({ ...f, companyId: val, companyName: c?.name ?? "" }));
                   }}
                 >
                   <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="اختر جهة مالكة…" />
+                    <SelectValue placeholder="اختر الشركة…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {companies.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name}{c.code ? ` (${c.code})` : ""}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__custom__">+ إدخال اسم شركة يدوياً…</SelectItem>
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className="flex gap-1.5">
+                  <Input
+                    value={form.companyName}
+                    onChange={(e) => set("companyName", e.target.value)}
+                    placeholder="اسم الشركة (العميل)"
+                  />
+                  {companies.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0 text-xs px-2"
+                      onClick={() => setForm((f) => ({ ...f, companyId: "", companyName: "" }))}
+                    >
+                      قائمة
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* 2. جهة التعاقد (تمثل العميل / الجهة المالكة) */}
+            <div className="grid gap-1.5">
+              <Label>{t("projects.contractingEntity", "جهة التعاقد")}</Label>
+              {clients.length > 0 && form.clientId !== "__custom__" ? (
+                <Select
+                  value={form.clientId}
+                  onValueChange={(val) => {
+                    if (val === "__custom__") {
+                      setForm((f) => ({ ...f, clientId: "__custom__", clientName: "" }));
+                      return;
+                    }
+                    const c = clients.find((x) => x.id === val);
+                    setForm((f) => ({ ...f, clientId: val, clientName: c?.name ?? "" }));
+                  }}
+                >
+                  <SelectTrigger className="text-xs">
+                    <SelectValue placeholder="اختر جهة التعاقد…" />
                   </SelectTrigger>
                   <SelectContent>
                     {clients.map((c) => (
@@ -1055,14 +1144,28 @@ export function NewProjectDialog({ clients = [], defaultOpen = false }: { client
                         {c.name} ({c.code})
                       </SelectItem>
                     ))}
+                    <SelectItem value="__custom__">+ إدخال جهة تعاقد يدوياً…</SelectItem>
                   </SelectContent>
                 </Select>
               ) : (
-                <Input
-                  value={form.clientName}
-                  onChange={(e) => set("clientName", e.target.value)}
-                  placeholder="اسم العميل"
-                />
+                <div className="flex gap-1.5">
+                  <Input
+                    value={form.clientName}
+                    onChange={(e) => set("clientName", e.target.value)}
+                    placeholder="اسم جهة التعاقد"
+                  />
+                  {clients.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0 text-xs px-2"
+                      onClick={() => setForm((f) => ({ ...f, clientId: "", clientName: "" }))}
+                    >
+                      قائمة
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           </div>

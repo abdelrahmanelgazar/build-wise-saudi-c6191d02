@@ -1079,7 +1079,11 @@ export function queryKnowledgeTemplatesTree(params?: {
       case "by_section":
         return r.scope === "company" && r.approvalStatus === "approved";
       case "by_project":
-        return Boolean(r.template.source_project_id || r.sourceContext?.project_id);
+        return Boolean(
+          r.categoryType === "project_item" ||
+            r.template.source_project_id ||
+            r.sourceContext?.project_id,
+        );
       case "indirect_cost":
         return r.categoryType === "indirect_cost" || csiDivisionCode(r.template.division) === "01";
       case "typical_assemblies":
@@ -1092,7 +1096,7 @@ export function queryKnowledgeTemplatesTree(params?: {
     if (params?.division && params.division !== "all") {
       res = res.filter((r) => (csiDivisionCode(r.template.division) ?? "unclassified") === params.division);
     }
-    if (params?.projectId && params.view === "by_project") {
+    if (params?.projectId && params.projectId !== "all" && params.view === "by_project") {
       res = res.filter(
         (r) =>
           (r.template.source_project_id ?? r.sourceContext?.project_id) === params.projectId,
@@ -1153,10 +1157,12 @@ export async function syncKnowledgeFromDatabase(client: typeof estimationClient 
       if (!v) continue;
       const items = Array.isArray(v["resources_snapshot"]) ? (v["resources_snapshot"] as BreakdownResourceItem[]) : [];
       const srcCtx = (v["source_context_snapshot"] as SourceContextSnapshot | undefined) ?? undefined;
+      const divCode = csiDivisionCode(String(t["csi_section_code"] ?? "")) ?? String(t["csi_section_code"] ?? "").trim();
+      const sourceProjectId = t["source_project_id"] ?? srcCtx?.project_id ?? null;
       await saveCustomTemplate({
         id: String(t["id"]),
         code: String(t["code"]),
-        division: `Div. ${t["csi_section_code"] ?? "03"}`,
+        division: divCode ? `Div. ${divCode}` : "unclassified",
         title_ar: String(t["title_ar"]),
         title_en: String(t["title_en"] ?? t["title_ar"]),
         description_ar: String(v["description_ar"] ?? ""),
@@ -1166,8 +1172,8 @@ export async function syncKnowledgeFromDatabase(client: typeof estimationClient 
         category_type: t["category_type"] as any,
         scope: t["scope"] as any,
         approval_status: (t["status"] ?? "pending_review") as any,
-        source_project_id: t["source_project_id"] ?? null,
-        source_project_name: srcCtx?.project_name ?? null,
+        source_project_id: sourceProjectId,
+        source_project_name: srcCtx?.project_name ?? (sourceProjectId ? "مشروع محفوظ" : null),
         source_tender_id: t["source_tender_id"] ?? null,
         source_boq_item_id: t["source_analysis_boq_item_id"] ?? null,
         recommended_indirect_pct: 0,

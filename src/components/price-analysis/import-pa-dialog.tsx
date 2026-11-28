@@ -33,7 +33,13 @@ import {
   type ImportPurpose,
 } from "@/lib/pa-import-engine";
 
-export function ImportPaDialog({ boqItemId }: { boqItemId: string }) {
+export function ImportPaDialog({
+  boqItemId,
+  triggerLabel = "استيراد Excel",
+}: {
+  boqItemId: string;
+  triggerLabel?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [fileBytes, setFileBytes] = useState<Uint8Array | null>(null);
   const [fileName, setFileName] = useState("");
@@ -185,9 +191,9 @@ export function ImportPaDialog({ boqItemId }: { boqItemId: string }) {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="gap-1.5">
-          <Upload className="h-3.5 w-3.5" />
-          استيراد تحليل من Excel
+        <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs">
+          <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-500" />
+          {triggerLabel}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto" dir="rtl">
