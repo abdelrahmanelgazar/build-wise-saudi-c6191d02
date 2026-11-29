@@ -40,6 +40,16 @@ import { SupplierQuotesPanel } from "@/components/resources/supplier-quotes-pane
 import { listAllPriceEvidence, syncKnowledgeFromDatabase } from "@/lib/knowledge-library-service";
 import { ProjectHierarchyTree, type HierarchySelection } from "@/components/knowledge/project-hierarchy-tree";
 import { readWorkspaceViewState, writeWorkspaceViewState } from "@/lib/workspace-view-state";
+import {
+  detectAndRedactBankAccount,
+  extractQuoteDraftFromFile,
+  type ExtractedQuoteDraft,
+} from "@/lib/quote-document-extractor";
+import {
+  inferResourceTypeFromText,
+  saveUnifiedResourceAndQuote,
+} from "@/lib/quote-document-service";
+import { uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
 
 type ResourceRow = Database["public"]["Tables"]["resources"]["Row"] & {
   name_en?: string | null;
@@ -424,9 +434,13 @@ function ResourcesPage() {
           </div>
         </div>
 
-        <TabsContent value="supplier_quotes" className="space-y-4">
-          <SupplierQuotesPanel projectId={projectId} resources={resources} />
-        </TabsContent>
+        <SupplierQuotesPanel
+          key={projectId}
+          projectId={projectId}
+          resources={resources}
+          showRegister={tab === "supplier_quotes"}
+          attachmentLabel={language === "en" ? "Supplier quotation document (PDF / Excel / image)" : "مرفق مستند عرض المورد (PDF / Excel / صورة)"}
+        />
 
         <TabsContent value="price_evidence" className="space-y-4">
           <PriceEvidenceLibraryView
@@ -703,12 +717,41 @@ function ResourceFormDialog({
   const [name, setName] = useState(resource?.name_ar ?? "");
   const [unit, setUnit] = useState(resource?.unit ?? "");
   const [price, setPrice] = useState<string>(String(resource?.unit_price ?? ""));
+  const [docFile, setDocFile] = useState<File | null>(null);
+  const [docMode, setDocMode] = useState<"attach_only" | "extract_lines">("attach_only");
+  const [extracting, setExtracting] = useState(false);
+  const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
+  const [extraImportIds, setExtraImportIds] = useState<Record<string, boolean>>({});
+  const [extraLineTypes, setExtraLineTypes] = useState<Record<string, ResourceType>>({});
+  const [pendingOpKey, setPendingOpKey] = useState<string>(() => crypto.randomUUID());
   const qc = useQueryClient();
   const projectId = useActiveProjectId();
 
   useEffect(() => {
-    onDirtyChange?.(open && (Boolean(name.trim()) || Boolean(unit.trim()) || Number(price) > 0));
-  }, [open, name, unit, price, onDirtyChange]);
+    onDirtyChange?.(open && (Boolean(name.trim()) || Boolean(unit.trim()) || Number(price) > 0 || Boolean(docFile)));
+  }, [open, name, unit, price, docFile, onDirtyChange]);
+
+  async function handleSelectDoc(file: File | null, modeChoice = docMode) {
+    setDocFile(file);
+    setExtractedDraft(null);
+    setExtraImportIds({});
+    setExtraLineTypes({});
+    if (!file || modeChoice !== "extract_lines") return;
+    setExtracting(true);
+    try {
+      const draft = await extractQuoteDraftFromFile(file);
+      setExtractedDraft(draft);
+      const types: Record<string, ResourceType> = {};
+      for (const l of draft.lines) {
+        types[l.id] = inferResourceTypeFromText(l.description);
+      }
+      setExtraLineTypes(types);
+    } catch {
+      toast.error("تعذر استخراج السطور تلقائياً — يمكنك حفظ المورد يدوياً مع إرفاق المستند");
+    } finally {
+      setExtracting(false);
+    }
+  }
 
   const mut = useMutation({
     mutationFn: async () => {
@@ -728,13 +771,100 @@ function ResourceFormDialog({
         const { error } = await estimationClient.from("resources").update(payload).eq("id", resource.id);
         if (error) throw error;
       } else {
-        const { error } = await estimationClient.from("resources").insert({ ...payload, user_id, project_id: projectId });
-        if (error) throw error;
+        const resourceId = crypto.randomUUID();
+        if (!docFile) {
+          const { error } = await estimationClient
+            .from("resources")
+            .insert({ ...payload, id: resourceId, user_id, project_id: projectId });
+          if (error) throw error;
+        } else {
+          const quoteId = crypto.randomUUID();
+          const stored = await uploadQuoteDocumentAttachment({
+            projectId,
+            quoteId,
+            file: docFile,
+          });
+
+          const selectedExtra =
+            docMode === "extract_lines" && extractedDraft
+              ? extractedDraft.lines.filter(
+                  (l) =>
+                    extraImportIds[l.id] &&
+                    l.rawUnitPrice !== null &&
+                    !detectAndRedactBankAccount(l.description, { hasProductCodeAndPriceColumns: true }).isBankLine,
+                )
+              : [];
+
+          await saveUnifiedResourceAndQuote({
+            projectId,
+            workspaceId: user_id,
+            userId: user_id,
+            idempotencyKey: pendingOpKey,
+            resource: {
+              id: resourceId,
+              type,
+              division: division || null,
+              code: code || null,
+              nameAr: name,
+              unit,
+              unitPrice: Number(price) || 0,
+            },
+            quote: {
+              id: quoteId,
+              supplierName: extractedDraft?.supplierName || "مورد مرفق من الإضافة السريعة",
+              quoteNo: extractedDraft?.quoteNo || `RES-${Date.now().toString().slice(-5)}`,
+              status: "quoted",
+              deliveryTerms: "مستند مرفق من الإضافة السريعة",
+              versionNo: 1,
+            },
+            stagedDocument: {
+              storagePath: stored.storagePath,
+              sha256: stored.sha256,
+              byteSize: stored.byteSize,
+              fileName: docFile.name,
+              mimeType: docFile.type || "application/octet-stream",
+            },
+            items: [
+              {
+                id: `primary-${resourceId}`,
+                decision: "approved",
+                specification: name,
+                pricingUnit: unit || "وحدة",
+                resourceType: type,
+                packSize: 1,
+                packPrice: Number(price) || 0,
+                originalUnitPrice: Number(price) || 0,
+                deliveryScope: "supply_only",
+                taxBasis: extractedDraft?.taxBasis ?? "unknown",
+                evidence: { pageNumber: 1, rowNumber: 1, rawText: name },
+              },
+              ...selectedExtra.map((l) => ({
+                id: l.id,
+                decision: "approved" as const,
+                specification: l.description,
+                pricingUnit: l.unit || "وحدة",
+                resourceType: extraLineTypes[l.id] ?? inferResourceTypeFromText(l.description),
+                packSize: 1,
+                packPrice: Number(l.rawUnitPrice ?? 0),
+                originalUnitPrice: l.rawUnitPrice,
+                deliveryScope: "supply_only" as const,
+                taxBasis: l.taxBasis,
+                evidence: l.evidence,
+              })),
+            ],
+          });
+        }
       }
+      setDocFile(null);
+      setExtractedDraft(null);
+      setExtraImportIds({});
+      setPendingOpKey(crypto.randomUUID());
     },
     onSuccess: () => {
       toast.success(mode === "edit" ? "تم تحديث المورد" : "تمت إضافة المورد");
       qc.invalidateQueries({ queryKey: ["resources"] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project", projectId] });
       setOpen(false);
     },
     onError: (e: Error) => toast.error(e.message),
@@ -770,6 +900,8 @@ function ResourceFormDialog({
                   <SelectItem value="material">مواد</SelectItem>
                   <SelectItem value="labor">عمالة</SelectItem>
                   <SelectItem value="equipment">معدات</SelectItem>
+                  <SelectItem value="subcontractor">مقاول باطن</SelectItem>
+                  <SelectItem value="quality_control">ضبط جودة</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -822,6 +954,83 @@ function ResourceFormDialog({
               />
             </div>
           </div>
+          {mode === "create" && (
+            <div className="space-y-2 rounded-md border border-border/60 bg-muted/20 p-3">
+              <Label className="text-xs font-semibold">
+                مرفق مستند عرض المورد (PDF / Excel / صورة) — اختياري
+              </Label>
+              <Input
+                type="file"
+                accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg"
+                onChange={(e) => void handleSelectDoc(e.target.files?.[0] ?? null)}
+                className="h-8 text-xs"
+              />
+              {docFile && (
+                <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="new_res_doc_mode"
+                      checked={docMode === "attach_only"}
+                      onChange={() => {
+                        setDocMode("attach_only");
+                        setExtractedDraft(null);
+                      }}
+                    />
+                    <span>إرفاق الأصل فقط</span>
+                  </label>
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="new_res_doc_mode"
+                      checked={docMode === "extract_lines"}
+                      onChange={() => {
+                        setDocMode("extract_lines");
+                        void handleSelectDoc(docFile, "extract_lines");
+                      }}
+                    />
+                    <span>استخراج بنود من الملف</span>
+                  </label>
+                </div>
+              )}
+              {extracting && <p className="text-[11px] text-primary">جاري استخراج السطور وبصمة SHA-256...</p>}
+              {extractedDraft && extractedDraft.lines.length > 0 && (
+                <div className="max-h-36 overflow-y-auto space-y-1 pt-1 text-[11px]">
+                  {extractedDraft.lines
+                    .filter((l) => !detectAndRedactBankAccount(l.description, { hasProductCodeAndPriceColumns: true }).isBankLine)
+                    .map((l) => (
+                      <div key={l.id} className="flex items-center justify-between gap-2 rounded bg-background/80 px-2 py-1">
+                        <label className="flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(extraImportIds[l.id])}
+                            onChange={(e) => setExtraImportIds((p) => ({ ...p, [l.id]: e.target.checked }))}
+                          />
+                          <span className="truncate">{l.description} ({l.unit})</span>
+                        </label>
+                        <span className="font-mono shrink-0">{l.effectiveComparisonRate ?? l.rawUnitPrice ?? "—"} ر.س</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => {
+                            setName(l.description);
+                            setUnit(l.unit || "وحدة");
+                            if (l.effectiveComparisonRate ?? l.rawUnitPrice) {
+                              setPrice(String(l.effectiveComparisonRate ?? l.rawUnitPrice));
+                            }
+                            setType(inferResourceTypeFromText(l.description));
+                          }}
+                        >
+                          تعبئة المورد
+                        </Button>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>

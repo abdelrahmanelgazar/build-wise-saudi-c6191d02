@@ -68,7 +68,27 @@ export interface ExtractedQuoteDraft {
   ocrConfidence?: number | null;
   needsOcrReview: boolean;
   lines: ExtractedQuoteDraftLine[];
+  triageLines?: QuoteTriageLine[];
   warnings: string[];
+}
+
+export type QuoteTriageBucket =
+  | "suggested_item"
+  | "quote_header"
+  | "terms_and_charges"
+  | "summary_or_excluded"
+  | "needs_review";
+
+export interface QuoteTriageLine {
+  id: string;
+  bucket: QuoteTriageBucket;
+  bucketReason: string;
+  redactedOriginalText: string;
+  isBankAccountRedacted: boolean;
+  approvedForSave: boolean;
+  productCode?: string | null;
+  linkedItemId?: string | null;
+  evidence: QuoteFieldEvidence;
 }
 
 const EXTRACTOR_VERSION = "quote-extractor-v1.0";
@@ -120,6 +140,128 @@ export async function computeBufferSha256(bytes: ArrayBuffer): Promise<string> {
     h1 = Math.imul(h1, 0x01000193);
   }
   return `fallback-${(h1 >>> 0).toString(16).padStart(8, "0")}-${view.length}`;
+}
+
+export type TriageLineDecision = "suggested" | "needs_review" | "approved" | "excluded";
+
+export interface QuoteLinePricingInput {
+  packPrice: number;
+  packSize?: number;
+  orderPacksCount?: number;
+  fixedOrderShippingFee?: number;
+  taxBasis?: TaxBasis;
+  vatRate?: number;
+  discountPct?: number;
+  conditionalCharges?: ConditionalCharge[];
+  selectedConditionalChargeLabels?: string[];
+  supplierPackageAlreadyIncludesPumping?: boolean;
+  selectedBy?: string | null;
+}
+
+export interface QuoteLinePricingResult {
+  originalUnitPrice: number;
+  packSize: number;
+  orderPacksCount: number;
+  orderTotalPieces: number;
+  orderSubtotalBeforeFees: number;
+  fixedOrderShippingFee: number;
+  orderGrandTotal: number;
+  deliveredUnitCost: number;
+  conditionalChargesApplied: ConditionalCharge[];
+  conditionalUnitAddon: number;
+  comparisonUnitRate: number | null;
+  selectedBy: string | null;
+}
+
+/**
+ * §4 Engineering Price Contract:
+ * - Preserves `originalUnitPrice` separately from `comparisonUnitRate`
+ * - Computes pack-size unit price + fixed order shipping allocation (`2.00` -> `450` -> `2.25`)
+ * - Computes conditional pumping fees (`248` + `35` = `283`) with double-count prevention
+ */
+export function computeQuoteLinePricing(input: QuoteLinePricingInput): QuoteLinePricingResult {
+  const packSize = Math.max(1, Number(input.packSize ?? 1));
+  const packPrice = Number(input.packPrice ?? 0);
+  const originalUnitPrice = Number((packPrice / packSize).toFixed(4));
+  const orderPacksCount = Math.max(1, Number(input.orderPacksCount ?? 1));
+  const orderTotalPieces = orderPacksCount * packSize;
+  const orderSubtotalBeforeFees = Number((orderPacksCount * packPrice).toFixed(4));
+  const fixedOrderShippingFee = Math.max(0, Number(input.fixedOrderShippingFee ?? 0));
+  const orderGrandTotal = Number((orderSubtotalBeforeFees + fixedOrderShippingFee).toFixed(4));
+  const deliveredUnitCost = Number((orderGrandTotal / Math.max(1, orderTotalPieces)).toFixed(4));
+
+  const charges = input.conditionalCharges ?? [];
+  const selectedSet = input.selectedConditionalChargeLabels
+    ? new Set(input.selectedConditionalChargeLabels)
+    : null;
+
+  const conditionalChargesApplied = charges.filter((c) => {
+    const isSelected = selectedSet ? selectedSet.has(c.label) : c.appliesByDefault;
+    if (!isSelected) return false;
+    // Prevent double-counting pumping if supplier package already includes pumping (§4 line 35)
+    if (
+      input.supplierPackageAlreadyIncludesPumping &&
+      /(ضخ|بمب|pump)/i.test(c.label)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const conditionalUnitAddon = Number(
+    conditionalChargesApplied.reduce((s, c) => s + (Number(c.amount) || 0), 0).toFixed(4),
+  );
+
+  const taxBasis = input.taxBasis ?? "excluded";
+  const comp = computeNormalizedQuoteComparison({
+    rawUnitPrice: deliveredUnitCost,
+    taxBasis,
+    ...(typeof input.vatRate === "number" ? { vatRate: input.vatRate } : {}),
+    ...(typeof input.discountPct === "number" ? { discountPct: input.discountPct } : {}),
+    conditionalCharges: conditionalChargesApplied,
+    applyConditionalCharges: true,
+  });
+
+  return {
+    originalUnitPrice,
+    packSize,
+    orderPacksCount,
+    orderTotalPieces,
+    orderSubtotalBeforeFees,
+    fixedOrderShippingFee,
+    orderGrandTotal,
+    deliveredUnitCost,
+    conditionalChargesApplied,
+    conditionalUnitAddon,
+    comparisonUnitRate: comp.effectiveComparisonRate,
+    selectedBy: conditionalChargesApplied.length > 0 ? input.selectedBy ?? null : null,
+  };
+}
+
+export function validateTriageLineForFinancialSave(params: {
+  decision: TriageLineDecision;
+  unitPrice: number | null;
+  pricingUnit: string | null | undefined;
+  deliveryScope?: string | null;
+  evidence?: QuoteFieldEvidence | null;
+  isBankLine?: boolean;
+}): { ok: boolean; reason: string | null } {
+  if (params.isBankLine) {
+    return { ok: false, reason: "يُحظر اعتماد السطور البنكية في السعر المالي" };
+  }
+  if (params.decision !== "approved") {
+    return { ok: false, reason: "يشترط الحفظ المالي قرار «معتمد» صريحاً للسطر" };
+  }
+  if (params.unitPrice === null || !Number.isFinite(params.unitPrice) || params.unitPrice < 0) {
+    return { ok: false, reason: "السعر مطلوب وغير صالح" };
+  }
+  if (!String(params.pricingUnit ?? "").trim()) {
+    return { ok: false, reason: "وحدة الشراء مطلوبة" };
+  }
+  if (!params.evidence || (!params.evidence.pageNumber && !params.evidence.cellRef && !params.evidence.sheetName)) {
+    return { ok: false, reason: "دليل الموضع (صفحة أو خلية) مطلوب" };
+  }
+  return { ok: true, reason: null };
 }
 
 export function computeNormalizedQuoteComparison(params: {
@@ -610,4 +752,194 @@ export async function extractQuoteDraftFromFile(
     sourceKind: "image_ocr",
     homogeneousSamples,
   });
+}
+
+// ----------------------------------------------------------------------------
+// §3 Quote Scan Triage, Multi-line Merging & IBAN/Bank Redaction
+// ----------------------------------------------------------------------------
+
+const BANK_CONTEXT_RE =
+  /(?:iban|الآيبان|الايبان|رقم\s*الحساب|الحساب\s*البنكي|swift|سويفت|bank\s*account|beneficiary|المستفيد|مصرف|بنك\s*(?:الراجحي|الأهلي|الإنماء|الرياض|البلاد|ساب|العربي))/i;
+
+const SA_IBAN_RE = /\bSA\s*\d{2}(?:\s*[0-9A-Z]){12,24}\b/gi;
+const GENERIC_IBAN_RE = /\b[A-Z]{2}\d{2}(?:\s*[0-9A-Z]){12,28}\b/g;
+const LONG_ACCOUNT_DIGITS_RE = /\b\d(?:[\s-]?\d){13,23}\b/g;
+
+export function detectAndRedactBankAccount(
+  rawText: string,
+  options?: { hasProductCodeAndPriceColumns?: boolean },
+): {
+  isBankLine: boolean;
+  redactedText: string;
+  reason: string | null;
+} {
+  const normalized = normalizeArabicNumerals(rawText);
+  const hasBankLabel = BANK_CONTEXT_RE.test(normalized);
+  const compactUpper = normalized.replace(/\s+/g, "").toUpperCase();
+  const hasSaIban = /SA\d{22}/.test(compactUpper) || SA_IBAN_RE.test(normalized);
+  SA_IBAN_RE.lastIndex = 0;
+
+  if (hasSaIban) {
+    const redacted = normalized
+      .replace(SA_IBAN_RE, "[محجوب - IBAN]")
+      .replace(LONG_ACCOUNT_DIGITS_RE, "[محجوب - حساب بنكي]");
+    return { isBankLine: true, redactedText: redacted, reason: "رقم آيبان (IBAN) — محجوب عن الفهرسة والترجمة" };
+  }
+
+  if (hasBankLabel) {
+    const redacted = normalized
+      .replace(GENERIC_IBAN_RE, "[محجوب - IBAN]")
+      .replace(LONG_ACCOUNT_DIGITS_RE, "[محجوب - حساب بنكي]");
+    return { isBankLine: true, redactedText: redacted, reason: "بيانات حساب بنكي / تحويل — محجوبة" };
+  }
+
+  // Long numeric sequence without product-code+price context
+  if (!options?.hasProductCodeAndPriceColumns && LONG_ACCOUNT_DIGITS_RE.test(normalized)) {
+    LONG_ACCOUNT_DIGITS_RE.lastIndex = 0;
+    const redacted = normalized.replace(LONG_ACCOUNT_DIGITS_RE, "[محجوب - رقم حساب محتمل]");
+    return { isBankLine: true, redactedText: redacted, reason: "رقم طويل يشبه رقم حساب بنكي بدون سياق صنف مسعّر" };
+  }
+  LONG_ACCOUNT_DIGITS_RE.lastIndex = 0;
+
+  return { isBankLine: false, redactedText: rawText, reason: null };
+}
+
+/**
+ * Merge split 2-line IBANs or wrapped item descriptions across OCR lines
+ */
+export function mergeSplitAndWrappedOcrLines(rawLines: string[]): string[] {
+  const merged: string[] = [];
+  for (let i = 0; i < rawLines.length; i++) {
+    const cur = rawLines[i]!.trim();
+    if (!cur) continue;
+
+    // If current line starts a bank/IBAN label and next line continues digits/IBAN
+    if (BANK_CONTEXT_RE.test(normalizeArabicNumerals(cur)) && i + 1 < rawLines.length) {
+      const next = normalizeArabicNumerals(rawLines[i + 1]!.trim());
+      if (/^(?:SA)?[\d\s-]{8,}$/i.test(next)) {
+        merged.push(`${cur} ${rawLines[i + 1]!.trim()}`);
+        i++;
+        continue;
+      }
+    }
+    merged.push(cur);
+  }
+  return merged;
+}
+
+export function triageQuoteDocumentText(params: {
+  fileName: string;
+  sha256: string;
+  pages: Array<{ pageNumber: number; text: string; confidence?: number; isScanned?: boolean }>;
+  homogeneousSamples?: number[];
+}): {
+  draft: ExtractedQuoteDraft;
+  triageLines: QuoteTriageLine[];
+  counts: Record<QuoteTriageBucket, number>;
+  approvedCount: number;
+} {
+  const mergedPages = params.pages.map((p) => ({
+    ...p,
+    text: mergeSplitAndWrappedOcrLines(p.text.split(/\r?\n/)).join("\n"),
+  }));
+
+  const draft = extractQuoteDraftFromPages({
+    fileName: params.fileName,
+    sha256: params.sha256,
+    pages: mergedPages,
+    ...(params.homogeneousSamples ? { homogeneousSamples: params.homogeneousSamples } : {}),
+  });
+
+  const itemByLineKey = new Map<string, ExtractedQuoteDraftLine>();
+  for (const item of draft.lines) {
+    itemByLineKey.set(`${item.evidence.pageNumber ?? 1}:${item.evidence.rowNumber ?? 0}`, item);
+  }
+
+  const seenHeaderNorms = new Set<string>();
+  const triageLines: QuoteTriageLine[] = [];
+  const counts: Record<QuoteTriageBucket, number> = {
+    suggested_item: 0,
+    quote_header: 0,
+    terms_and_charges: 0,
+    summary_or_excluded: 0,
+    needs_review: 0,
+  };
+
+  for (const page of mergedPages) {
+    const rawLines = page.text.split(/\r?\n/);
+    for (let idx = 0; idx < rawLines.length; idx++) {
+      const line = rawLines[idx]!.trim();
+      if (!line) continue;
+
+      const key = `${page.pageNumber}:${idx + 1}`;
+      const matchedItem = itemByLineKey.get(key);
+      const hasProductCodeCol = Boolean(matchedItem && /\b[A-Z0-9]{6,18}\b/.test(matchedItem.description));
+      const bankCheck = detectAndRedactBankAccount(line, {
+        hasProductCodeAndPriceColumns: hasProductCodeCol,
+      });
+
+      let bucket: QuoteTriageBucket = "needs_review";
+      let bucketReason = "يحتاج مراجعة يدوية";
+      let approvedForSave = false;
+
+      if (bankCheck.isBankLine) {
+        bucket = "summary_or_excluded";
+        bucketReason = bankCheck.reason ?? "بيانات بنكية مستبعدة";
+      } else if (matchedItem) {
+        if (matchedItem.needsReview || matchedItem.isOutlier) {
+          bucket = "needs_review";
+          bucketReason = matchedItem.reviewReason || matchedItem.outlierReason || "يحتاج مراجعة";
+        } else {
+          bucket = "suggested_item";
+          bucketReason = "صنف مسعّر بوحدة وسعر موثقين";
+          approvedForSave = true;
+        }
+      } else if (isSummaryOrTotalText(line)) {
+        bucket = "summary_or_excluded";
+        bucketReason = "سطر إجمالي / ملخص مستبعد لمنع التكرار";
+      } else if (
+        /(?:ضخ|تبريد|نقل|توصيل|الضريبة|الحد\s*الأدنى|شروط|تسليم|دفع|pumping|cooling|delivery|minimum\s*order|payment|vat|excluded|included)/i.test(
+          normalizeArabicNumerals(line),
+        )
+      ) {
+        bucket = "terms_and_charges";
+        bucketReason = "شرط تجاري أو رسم مشروط";
+      } else if (
+        /(?:المورد|الشركة|رقم\s*العرض|التاريخ|صلاحية|الوصف|البيان|السعر|supplier|quote\s*no|description|unit\s*price)/i.test(
+          normalizeArabicNumerals(line),
+        )
+      ) {
+        const norm = normalizeArabicNumerals(line).toLowerCase().replace(/\s+/g, " ");
+        if (seenHeaderNorms.has(norm)) {
+          bucket = "summary_or_excluded";
+          bucketReason = "رأس جدول مكرر عبر الصفحات";
+        } else {
+          seenHeaderNorms.add(norm);
+          bucket = "quote_header";
+          bucketReason = "بيانات رأس العرض";
+        }
+      }
+
+      counts[bucket]++;
+      triageLines.push({
+        id: `triage-${page.pageNumber}-${idx + 1}`,
+        bucket,
+        bucketReason,
+        redactedOriginalText: bankCheck.redactedText,
+        isBankAccountRedacted: bankCheck.isBankLine,
+        approvedForSave,
+        productCode: hasProductCodeCol ? matchedItem?.description.match(/\b[A-Z0-9]{6,18}\b/)?.[0] ?? null : null,
+        linkedItemId: matchedItem?.id ?? null,
+        evidence: {
+          pageNumber: page.pageNumber,
+          rowNumber: idx + 1,
+          rawText: bankCheck.redactedText,
+        },
+      });
+    }
+  }
+
+  draft.triageLines = triageLines;
+  const approvedCount = triageLines.filter((t) => t.approvedForSave && !t.isBankAccountRedacted).length;
+  return { draft, triageLines, counts, approvedCount };
 }

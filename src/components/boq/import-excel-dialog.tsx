@@ -37,6 +37,13 @@ import { cn } from "@/lib/utils";
 import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
 import { csiDivisionCode, CSI_DIVISIONS } from "@/lib/csi-divisions";
 import { separateCategoryAndRate } from "@/lib/boq-header-mapping";
+import { matchImportedBoqBatch, type BoqItemMatchResult } from "@/lib/boq-matching-engine";
+import {
+  applyTemplateRecallBatch,
+  persistBoqMatchingDecisions,
+  rollbackTemplateRecallBatch,
+} from "@/lib/boq-recall-service";
+import { readRolloutFeatureGates } from "@/lib/quote-document-service";
 import {
   arrayBufferToBase64,
   buildRowCellRefs,
@@ -719,6 +726,10 @@ export function ImportExcelDialog() {
   const [showColumnMapper, setShowColumnMapper] = useState(false);
   const [manualHeaderIdx, setManualHeaderIdx] = useState<number | null>(null);
   const [customColMap, setCustomColMap] = useState<Record<number, FieldKey>>({});
+  const [postImportMatches, setPostImportMatches] = useState<BoqItemMatchResult[] | null>(null);
+  const [selectedRecallTemplates, setSelectedRecallTemplates] = useState<Record<string, string>>({});
+  const [lastRecallBatchId, setLastRecallBatchId] = useState<string | null>(null);
+  const [applyingRecall, setApplyingRecall] = useState(false);
 
   const [parsed, setParsed] = useState<{
     headers: ExcelHeader[];
@@ -777,6 +788,9 @@ export function ImportExcelDialog() {
     setFileSha256("");
     setOriginalWorkbookB64(null);
     setShowColumnMapper(false);
+    setPostImportMatches(null);
+    setSelectedRecallTemplates({});
+    setLastRecallBatchId(null);
     setManualHeaderIdx(null);
     setCustomColMap({});
     setParsed({
@@ -1144,16 +1158,68 @@ export function ImportExcelDialog() {
 
       return totalImported;
     },
-    onSuccess: (totalImported) => {
+    onSuccess: async (totalImported) => {
       toast.success(
         importScope === "all"
           ? `تم استيراد ${totalImported} بنداً بنجاح من كافة أقسام وصفحات الملف!`
           : `تم استيراد ${totalImported} بنداً بنجاح من صفحة (${activeSheet})`,
       );
+      let showedPostImportMatching = false;
+      try {
+        if (projectId) {
+          const [{ data: freshItems }, { data: u }] = await Promise.all([
+            estimationClient
+              .from("boq_items")
+              .select("id, item_no, description_ar, unit, is_group, quantity, rate_source")
+              .eq("project_id", projectId),
+            estimationClient.auth.getUser(),
+          ]);
+          const userId = u.user?.id ?? "local-estimator";
+          if (freshItems && freshItems.length > 0) {
+            const matchResults = matchImportedBoqBatch(
+              freshItems.map((b) => ({
+                id: b.id,
+                item_no: b.item_no ?? "",
+                description_ar: b.description_ar ?? "",
+                unit: b.unit ?? "وحدة",
+                is_group: b.is_group,
+                quantity: b.quantity,
+                hasExistingManualAnalysis: b.rate_source === "manual",
+              })),
+            );
+            if (matchResults.length > 0) {
+              await persistBoqMatchingDecisions({
+                projectId,
+                userId,
+                results: matchResults,
+              });
+              const gates = readRolloutFeatureGates();
+              const defaults: Record<string, string> = {};
+              for (const m of matchResults) {
+                if (
+                  gates.boqAutoRecallEnabled &&
+                  m.decisionStatus === "auto_recalled_ready" &&
+                  m.selectedCandidate
+                ) {
+                  defaults[m.boqItemId] = m.selectedCandidate.templateCode;
+                }
+              }
+              setSelectedRecallTemplates(defaults);
+              setPostImportMatches(matchResults);
+              setLastRecallBatchId(null);
+              showedPostImportMatching = true;
+            }
+          }
+        }
+      } catch {
+        // Non-blocking post-import matching summary
+      }
       qc.invalidateQueries({ queryKey: ["boq_items"] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
-      reset();
-      setOpen(false);
+      if (!showedPostImportMatching) {
+        reset();
+        setOpen(false);
+      }
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -1507,6 +1573,154 @@ export function ImportExcelDialog() {
           </div>
         )}
 
+        {postImportMatches ? (
+          <div className="flex-1 overflow-y-auto space-y-3 py-2">
+            <div className="rounded-lg border border-primary/25 bg-primary/5 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-bold">نتائج المطابقة الهندسية للمكتبة ({postImportMatches.length} بنداً مؤهلاً):</span>{" "}
+                <span className="text-muted-foreground">
+                  اختر النموذج المناسب من أفضل 3 مرشحين لنسخ موارده إلى مسودة التحليل دون المساس بالتحليلات اليدوية.
+                </span>
+              </div>
+              {lastRecallBatchId && (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 text-[11px]"
+                  disabled={applyingRecall}
+                  onClick={async () => {
+                    if (!projectId || !lastRecallBatchId) return;
+                    setApplyingRecall(true);
+                    try {
+                      const rb = await rollbackTemplateRecallBatch({
+                        projectId,
+                        recallBatchId: lastRecallBatchId,
+                      });
+                      setLastRecallBatchId(null);
+                      qc.invalidateQueries({ queryKey: ["boq_items"] });
+                      qc.invalidateQueries({ queryKey: ["pa_items_project", projectId] });
+                      toast.success(
+                        `تم التراجع عن دفعة الاستدعاء (${rb.deletedRowsCount} صفاً، محمي بعد التعديل: ${rb.preservedModifiedRowsCount})`,
+                      );
+                    } finally {
+                      setApplyingRecall(false);
+                    }
+                  }}
+                >
+                  تراجع عن دفعة الاستدعاء
+                </Button>
+              )}
+            </div>
+            <div className="max-h-72 overflow-y-auto space-y-2">
+              {postImportMatches.slice(0, 40).map((m) => (
+                <div key={m.boqItemId} className="rounded border border-border/60 p-2.5 text-xs space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold truncate max-w-[60%]">
+                      {m.itemNo ? `${m.itemNo} — ` : ""}{m.descriptionAr}
+                    </span>
+                    <Badge
+                      variant="outline"
+                      className={
+                        m.decisionStatus === "auto_recalled_ready"
+                          ? "border-emerald-500/40 text-emerald-600"
+                          : m.decisionStatus === "library_gap"
+                            ? "border-destructive/40 text-destructive"
+                            : "border-amber-500/40 text-amber-600"
+                      }
+                    >
+                      {m.decisionStatus === "auto_recalled_ready"
+                        ? "تطابق هندسي عالٍ"
+                        : m.decisionStatus === "preserved_manual"
+                          ? "تحليل يدوي محمي"
+                          : m.decisionStatus === "library_gap"
+                            ? "فجوة مكتبة"
+                            : "يحتاج مراجعة"}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{m.summaryReason}</p>
+                  {m.decisionStatus !== "preserved_manual" && m.topCandidates.length > 0 && (
+                    <select
+                      aria-label={`اختيار نموذج ${m.itemNo || m.boqItemId}`}
+                      value={selectedRecallTemplates[m.boqItemId] ?? ""}
+                      onChange={(e) =>
+                        setSelectedRecallTemplates((prev) => ({
+                          ...prev,
+                          [m.boqItemId]: e.target.value,
+                        }))
+                      }
+                      className="w-full h-7 rounded border border-border bg-background px-2 text-[11px]"
+                    >
+                      <option value="">— إبقاء للتحليل اليدوي بدون استدعاء —</option>
+                      {m.topCandidates.map((c) => (
+                        <option key={c.templateCode} value={c.templateCode}>
+                          [{c.matchScore}%] {c.templateCode} — {c.titleAr}
+                          {c.conflicts.length > 0 ? ` (تعارض: ${c.conflicts[0]})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ))}
+            </div>
+            <DialogFooter className="gap-2 pt-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setPostImportMatches(null);
+                  reset();
+                  setOpen(false);
+                }}
+              >
+                إغلاق والمتابعة للمقايسة
+              </Button>
+              <Button
+                disabled={
+                  applyingRecall ||
+                  Object.values(selectedRecallTemplates).filter(Boolean).length === 0
+                }
+                onClick={async () => {
+                  if (!projectId) return;
+                  setApplyingRecall(true);
+                  try {
+                    const { data: u } = await estimationClient.auth.getUser();
+                    const userId = u.user?.id ?? "local-estimator";
+                    const targets = postImportMatches
+                      .filter((m) => Boolean(selectedRecallTemplates[m.boqItemId]))
+                      .map((m) => {
+                        const code = selectedRecallTemplates[m.boqItemId]!;
+                        const cand = m.topCandidates.find((c) => c.templateCode === code);
+                        return {
+                          boqItemId: m.boqItemId,
+                          templateCode: code,
+                          ...(cand?.uomConversionFactor ? { uomConversionFactor: cand.uomConversionFactor } : {}),
+                          candidates: m.topCandidates,
+                          matchReasons: cand?.reasons ?? [],
+                          conflictFlags: cand?.conflicts ?? [],
+                        };
+                      });
+                    const res = await applyTemplateRecallBatch({
+                      projectId,
+                      userId,
+                      targets,
+                    });
+                    setLastRecallBatchId(res.recallBatchId);
+                    qc.invalidateQueries({ queryKey: ["boq_items"] });
+                    qc.invalidateQueries({ queryKey: ["pa_items_project", projectId] });
+                    toast.success(
+                      `تم استدعاء ${res.appliedCount} نموذجاً (${res.insertedRowsCount} سطر مورد) وتخطي ${res.skippedManualOrExistingCount} يدوياً`,
+                    );
+                  } finally {
+                    setApplyingRecall(false);
+                  }
+                }}
+              >
+                {applyingRecall
+                  ? "جاري نسخ الموارد…"
+                  : `تطبيق الاستدعاء المختار (${Object.values(selectedRecallTemplates).filter(Boolean).length})`}
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
         <DialogFooter className="mt-3 gap-2">
           <Button
             variant="outline"
@@ -1534,6 +1748,7 @@ export function ImportExcelDialog() {
             )}
           </Button>
         </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );

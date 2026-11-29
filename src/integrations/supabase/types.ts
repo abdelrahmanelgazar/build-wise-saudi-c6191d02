@@ -156,18 +156,23 @@ export type Database = {
           execution_method: string | null
           id: string
           line_note: string | null
+          manually_modified_after_recall: boolean
           material_category: string | null
           productivity: number | null
           project_id: string | null
           quantity: number
+          quote_document_id: string | null
           quote_id: string | null
           quote_item_id: string | null
           quote_version: number | null
           rate_kind: string | null
+          recall_batch_id: string | null
           resource_id: string | null
           resource_type: Database["public"]["Enums"]["resource_type"]
           scope_tag: string | null
           sort_order: number
+          source_template_code: string | null
+          source_template_version: number | null
           supplier_quote_id: string | null
           tender_id: string | null
           unit: string
@@ -187,18 +192,23 @@ export type Database = {
           execution_method?: string | null
           id?: string
           line_note?: string | null
+          manually_modified_after_recall?: boolean
           material_category?: string | null
           productivity?: number | null
           project_id?: string | null
           quantity?: number
+          quote_document_id?: string | null
           quote_id?: string | null
           quote_item_id?: string | null
           quote_version?: number | null
           rate_kind?: string | null
+          recall_batch_id?: string | null
           resource_id?: string | null
           resource_type: Database["public"]["Enums"]["resource_type"]
           scope_tag?: string | null
           sort_order?: number
+          source_template_code?: string | null
+          source_template_version?: number | null
           supplier_quote_id?: string | null
           tender_id?: string | null
           unit: string
@@ -218,18 +228,23 @@ export type Database = {
           execution_method?: string | null
           id?: string
           line_note?: string | null
+          manually_modified_after_recall?: boolean
           material_category?: string | null
           productivity?: number | null
           project_id?: string | null
           quantity?: number
+          quote_document_id?: string | null
           quote_id?: string | null
           quote_item_id?: string | null
           quote_version?: number | null
           rate_kind?: string | null
+          recall_batch_id?: string | null
           resource_id?: string | null
           resource_type?: Database["public"]["Enums"]["resource_type"]
           scope_tag?: string | null
           sort_order?: number
+          source_template_code?: string | null
+          source_template_version?: number | null
           supplier_quote_id?: string | null
           tender_id?: string | null
           unit?: string
@@ -793,13 +808,17 @@ export type Database = {
           currency: string
           delivery_terms: string | null
           id: string
+          idempotency_key: string | null
           project_id: string | null
           quote_date: string | null
           quote_no: string | null
+          request_payload_hash: string | null
           scope: string | null
+          source_sha256: string | null
           status: string
           supplier_name: string
           transport_included: boolean
+          triage_summary: Json | null
           validity_date: string | null
           vat_included: boolean
           version_no: number
@@ -812,13 +831,17 @@ export type Database = {
           currency?: string
           delivery_terms?: string | null
           id?: string
+          idempotency_key?: string | null
           project_id?: string | null
           quote_date?: string | null
           quote_no?: string | null
+          request_payload_hash?: string | null
           scope?: string | null
+          source_sha256?: string | null
           status?: string
           supplier_name: string
           transport_included?: boolean
+          triage_summary?: Json | null
           validity_date?: string | null
           vat_included?: boolean
           version_no?: number
@@ -831,13 +854,17 @@ export type Database = {
           currency?: string
           delivery_terms?: string | null
           id?: string
+          idempotency_key?: string | null
           project_id?: string | null
           quote_date?: string | null
           quote_no?: string | null
+          request_payload_hash?: string | null
           scope?: string | null
+          source_sha256?: string | null
           status?: string
           supplier_name?: string
           transport_included?: boolean
+          triage_summary?: Json | null
           validity_date?: string | null
           vat_included?: boolean
           version_no?: number
@@ -849,18 +876,31 @@ export type Database = {
         Row: {
           base_unit: string | null
           city: string | null
+          conditional_charges: Json
+          conditional_selected_by: string | null
           created_at: string
+          delivery_condition: string | null
+          delivery_scope: string
+          document_id: string | null
+          fixed_order_fee: number
           id: string
+          is_lump_sum: boolean
+          measurement_basis: string | null
           min_order_charge: number
           min_order_qty: number
+          original_unit_price: number | null
           pack_price: number
           pack_size: number
           pricing_unit: string
           quote_id: string
           resource_id: string | null
+          resource_type: Database["public"]["Enums"]["resource_type"]
           scope_tag: string | null
           shift_hours: number
+          source_cell_ref: string | null
+          source_page: number | null
           specification: string
+          tax_basis: string
           terms: string | null
           transport_included: boolean
           unit_conversion_factor: number
@@ -871,18 +911,31 @@ export type Database = {
         Insert: {
           base_unit?: string | null
           city?: string | null
+          conditional_charges?: Json
+          conditional_selected_by?: string | null
           created_at?: string
+          delivery_condition?: string | null
+          delivery_scope?: string
+          document_id?: string | null
+          fixed_order_fee?: number
           id?: string
+          is_lump_sum?: boolean
+          measurement_basis?: string | null
           min_order_charge?: number
           min_order_qty?: number
+          original_unit_price?: number | null
           pack_price?: number
           pack_size?: number
           pricing_unit: string
           quote_id: string
           resource_id?: string | null
+          resource_type?: Database["public"]["Enums"]["resource_type"]
           scope_tag?: string | null
           shift_hours?: number
+          source_cell_ref?: string | null
+          source_page?: number | null
           specification: string
+          tax_basis?: string
           terms?: string | null
           transport_included?: boolean
           unit_conversion_factor?: number
@@ -893,24 +946,895 @@ export type Database = {
         Update: {
           base_unit?: string | null
           city?: string | null
+          conditional_charges?: Json
+          conditional_selected_by?: string | null
           created_at?: string
+          delivery_condition?: string | null
+          delivery_scope?: string
+          document_id?: string | null
+          fixed_order_fee?: number
           id?: string
+          is_lump_sum?: boolean
+          measurement_basis?: string | null
           min_order_charge?: number
           min_order_qty?: number
+          original_unit_price?: number | null
           pack_price?: number
           pack_size?: number
           pricing_unit?: string
           quote_id?: string
           resource_id?: string | null
+          resource_type?: Database["public"]["Enums"]["resource_type"]
           scope_tag?: string | null
           shift_hours?: number
+          source_cell_ref?: string | null
+          source_page?: number | null
           specification?: string
+          tax_basis?: string
           terms?: string | null
           transport_included?: boolean
           unit_conversion_factor?: number
           unit_price?: number
           vat_included?: boolean
           waste_pct?: number
+        }
+        Relationships: []
+      }
+      supplier_quote_documents: {
+        Row: {
+          created_at: string
+          file_role: string
+          file_sha256: string
+          file_size_bytes: number
+          id: string
+          mime_type: string | null
+          object_key: string
+          original_file_name: string
+          project_id: string
+          quote_id: string | null
+          upload_status: string
+          uploaded_at: string
+          uploaded_by: string | null
+          workspace_id: string
+        }
+        Insert: {
+          created_at?: string
+          file_role?: string
+          file_sha256: string
+          file_size_bytes?: number
+          id?: string
+          mime_type?: string | null
+          object_key: string
+          original_file_name: string
+          project_id: string
+          quote_id?: string | null
+          upload_status?: string
+          uploaded_at?: string
+          uploaded_by?: string | null
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          file_role?: string
+          file_sha256?: string
+          file_size_bytes?: number
+          id?: string
+          mime_type?: string | null
+          object_key?: string
+          original_file_name?: string
+          project_id?: string
+          quote_id?: string | null
+          upload_status?: string
+          uploaded_at?: string
+          uploaded_by?: string | null
+          workspace_id?: string
+        }
+        Relationships: []
+      }
+      supplier_quotation_audit_events: {
+        Row: {
+          action: string
+          actor_id: string
+          created_at: string
+          entity_id: string
+          entity_type: string
+          id: string
+          metadata: Json
+          project_id: string
+        }
+        Insert: {
+          action: string
+          actor_id?: string
+          created_at?: string
+          entity_id: string
+          entity_type: string
+          id?: string
+          metadata?: Json
+          project_id: string
+        }
+        Update: {
+          action?: string
+          actor_id?: string
+          created_at?: string
+          entity_id?: string
+          entity_type?: string
+          id?: string
+          metadata?: Json
+          project_id?: string
+        }
+        Relationships: []
+      }
+      ai_chat_sessions: {
+        Row: {
+          created_at: string
+          created_by: string
+          estimate_version_no: number
+          id: string
+          project_id: string
+          tender_id: string | null
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          id?: string
+          project_id: string
+          tender_id?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          id?: string
+          project_id?: string
+          tender_id?: string | null
+          title?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      ai_chat_messages: {
+        Row: {
+          body: string
+          created_at: string
+          diagnostics: Json
+          id: string
+          preview_batch_id: string | null
+          project_id: string
+          provider: string | null
+          referenced_item_ids: Json
+          request_id: string | null
+          sender: string
+          session_id: string
+          tool_results: Json
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          diagnostics?: Json
+          id?: string
+          preview_batch_id?: string | null
+          project_id: string
+          provider?: string | null
+          referenced_item_ids?: Json
+          request_id?: string | null
+          sender: string
+          session_id: string
+          tool_results?: Json
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          diagnostics?: Json
+          id?: string
+          preview_batch_id?: string | null
+          project_id?: string
+          provider?: string | null
+          referenced_item_ids?: Json
+          request_id?: string | null
+          sender?: string
+          session_id?: string
+          tool_results?: Json
+        }
+        Relationships: []
+      }
+      ai_pricing_batches: {
+        Row: {
+          applied_at: string | null
+          applied_count: number
+          created_at: string
+          created_by: string
+          estimate_version_no: number
+          excluded_count: number
+          id: string
+          idempotency_key: string
+          missing_price_count: number
+          preview_id: string
+          project_id: string
+          ready_count: number
+          rolled_back_at: string | null
+          session_id: string | null
+          status: string
+          tender_id: string | null
+        }
+        Insert: {
+          applied_at?: string | null
+          applied_count?: number
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          excluded_count?: number
+          id?: string
+          idempotency_key: string
+          missing_price_count?: number
+          preview_id?: string
+          project_id: string
+          ready_count?: number
+          rolled_back_at?: string | null
+          session_id?: string | null
+          status?: string
+          tender_id?: string | null
+        }
+        Update: {
+          applied_at?: string | null
+          applied_count?: number
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          excluded_count?: number
+          id?: string
+          idempotency_key?: string
+          missing_price_count?: number
+          preview_id?: string
+          project_id?: string
+          ready_count?: number
+          rolled_back_at?: string | null
+          session_id?: string | null
+          status?: string
+          tender_id?: string | null
+        }
+        Relationships: []
+      }
+      ai_pricing_batch_items: {
+        Row: {
+          batch_id: string
+          boq_item_id: string
+          conflict_reasons: Json
+          direct_unit_cost: number | null
+          error_message: string | null
+          id: string
+          line_total_selling: number | null
+          price_sources: Json
+          project_id: string
+          recall_batch_id: string | null
+          selling_unit_rate: number | null
+          status: string
+          template_code: string | null
+          template_version: number | null
+          updated_at: string
+        }
+        Insert: {
+          batch_id: string
+          boq_item_id: string
+          conflict_reasons?: Json
+          direct_unit_cost?: number | null
+          error_message?: string | null
+          id?: string
+          line_total_selling?: number | null
+          price_sources?: Json
+          project_id: string
+          recall_batch_id?: string | null
+          selling_unit_rate?: number | null
+          status?: string
+          template_code?: string | null
+          template_version?: number | null
+          updated_at?: string
+        }
+        Update: {
+          batch_id?: string
+          boq_item_id?: string
+          conflict_reasons?: Json
+          direct_unit_cost?: number | null
+          error_message?: string | null
+          id?: string
+          line_total_selling?: number | null
+          price_sources?: Json
+          project_id?: string
+          recall_batch_id?: string | null
+          selling_unit_rate?: number | null
+          status?: string
+          template_code?: string | null
+          template_version?: number | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      ai_provider_diagnostics: {
+        Row: {
+          created_at: string
+          created_by: string
+          error_category: string
+          id: string
+          latency_ms: number
+          model: string | null
+          project_id: string
+          provider: string
+          request_id: string
+          status_code: number | null
+          token_usage: Json
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string
+          error_category?: string
+          id?: string
+          latency_ms?: number
+          model?: string | null
+          project_id: string
+          provider: string
+          request_id: string
+          status_code?: number | null
+          token_usage?: Json
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          error_category?: string
+          id?: string
+          latency_ms?: number
+          model?: string | null
+          project_id?: string
+          provider?: string
+          request_id?: string
+          status_code?: number | null
+          token_usage?: Json
+        }
+        Relationships: []
+      }
+      ai_model_catalog_entries: {
+        Row: {
+          capabilities: Json
+          created_at: string
+          deprecated_reason: string | null
+          display_name: string
+          expires_at: string
+          fetched_at: string
+          id: string
+          is_available: boolean
+          model_id: string
+          pricing_summary: Json
+          provider: string
+          scope_key: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          capabilities?: Json
+          created_at?: string
+          deprecated_reason?: string | null
+          display_name?: string
+          expires_at?: string
+          fetched_at?: string
+          id?: string
+          is_available?: boolean
+          model_id: string
+          pricing_summary?: Json
+          provider: string
+          scope_key?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          capabilities?: Json
+          created_at?: string
+          deprecated_reason?: string | null
+          display_name?: string
+          expires_at?: string
+          fetched_at?: string
+          id?: string
+          is_available?: boolean
+          model_id?: string
+          pricing_summary?: Json
+          provider?: string
+          scope_key?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      ai_provider_profiles: {
+        Row: {
+          base_url: string | null
+          created_at: string
+          display_label: string
+          has_api_key: boolean
+          id: string
+          is_active: boolean
+          key_hint: string | null
+          last_checked_at: string | null
+          last_status: string | null
+          model: string
+          provider: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          base_url?: string | null
+          created_at?: string
+          display_label?: string
+          has_api_key?: boolean
+          id?: string
+          is_active?: boolean
+          key_hint?: string | null
+          last_checked_at?: string | null
+          last_status?: string | null
+          model?: string
+          provider: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          base_url?: string | null
+          created_at?: string
+          display_label?: string
+          has_api_key?: boolean
+          id?: string
+          is_active?: boolean
+          key_hint?: string | null
+          last_checked_at?: string | null
+          last_status?: string | null
+          model?: string
+          provider?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      ai_task_routing_policies: {
+        Row: {
+          allow_data_sharing_with_provider: boolean
+          allowed_providers: Json
+          anonymize_parties: boolean
+          budget_cap_sar: number | null
+          created_at: string
+          fallback_model_id: string | null
+          fallback_provider: string | null
+          free_only_mode: boolean
+          id: string
+          last_qualification_result: Json
+          previous_active_policy_id: string | null
+          primary_model_id: string
+          primary_provider: string
+          prompt_version: string
+          schema_version: string
+          status: string
+          task_type: string
+          updated_at: string
+          user_id: string
+          version_no: number
+          workspace_id: string | null
+        }
+        Insert: {
+          allow_data_sharing_with_provider?: boolean
+          allowed_providers?: Json
+          anonymize_parties?: boolean
+          budget_cap_sar?: number | null
+          created_at?: string
+          fallback_model_id?: string | null
+          fallback_provider?: string | null
+          free_only_mode?: boolean
+          id?: string
+          last_qualification_result?: Json
+          previous_active_policy_id?: string | null
+          primary_model_id?: string
+          primary_provider?: string
+          prompt_version?: string
+          schema_version?: string
+          status?: string
+          task_type: string
+          updated_at?: string
+          user_id?: string
+          version_no?: number
+          workspace_id?: string | null
+        }
+        Update: {
+          allow_data_sharing_with_provider?: boolean
+          allowed_providers?: Json
+          anonymize_parties?: boolean
+          budget_cap_sar?: number | null
+          created_at?: string
+          fallback_model_id?: string | null
+          fallback_provider?: string | null
+          free_only_mode?: boolean
+          id?: string
+          last_qualification_result?: Json
+          previous_active_policy_id?: string | null
+          primary_model_id?: string
+          primary_provider?: string
+          prompt_version?: string
+          schema_version?: string
+          status?: string
+          task_type?: string
+          updated_at?: string
+          user_id?: string
+          version_no?: number
+          workspace_id?: string | null
+        }
+        Relationships: []
+      }
+      boq_comparison_batches: {
+        Row: {
+          created_at: string
+          created_by: string
+          estimate_version_no: number
+          execution_model_id: string | null
+          id: string
+          parent_batch_id: string | null
+          pinned_model_id: string
+          pinned_provider: string
+          project_id: string
+          quota_remaining_hint: string | null
+          requests_completed: number
+          requests_planned: number
+          source: string
+          status: string
+          task_policy_id: string | null
+          task_policy_version: number
+          tender_id: string | null
+          total_items: number
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          execution_model_id?: string | null
+          id?: string
+          parent_batch_id?: string | null
+          pinned_model_id?: string
+          pinned_provider?: string
+          project_id: string
+          quota_remaining_hint?: string | null
+          requests_completed?: number
+          requests_planned?: number
+          source?: string
+          status?: string
+          task_policy_id?: string | null
+          task_policy_version?: number
+          tender_id?: string | null
+          total_items?: number
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string
+          estimate_version_no?: number
+          execution_model_id?: string | null
+          id?: string
+          parent_batch_id?: string | null
+          pinned_model_id?: string
+          pinned_provider?: string
+          project_id?: string
+          quota_remaining_hint?: string | null
+          requests_completed?: number
+          requests_planned?: number
+          source?: string
+          status?: string
+          task_policy_id?: string | null
+          task_policy_version?: number
+          tender_id?: string | null
+          total_items?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      boq_comparison_items: {
+        Row: {
+          allow_incomplete_pricing: boolean
+          alternatives: Json
+          applied_at: string | null
+          applied_recall_batch_id: string | null
+          apply_error: string | null
+          apply_idempotency_key: string | null
+          apply_status: string
+          batch_id: string
+          boq_item_id: string
+          confidence_score: number
+          created_at: string
+          decided_at: string | null
+          decided_by: string | null
+          differences_ar: Json
+          direct_unit_cost: number | null
+          evidence_ids: Json
+          existing_direct_unit_cost: number | null
+          existing_line_total: number | null
+          existing_unit_rate: number | null
+          id: string
+          incomplete_pricing: boolean
+          item_no: string
+          line_total_selling: number | null
+          match_status: string
+          missing_price_count: number
+          owner_description: string
+          owner_quantity: number
+          owner_spec: string
+          owner_unit: string
+          price_sources: Json
+          project_id: string
+          proposed_candidate_code: string | null
+          proposed_candidate_id: string | null
+          proposed_candidate_title: string | null
+          proposed_candidate_version_id: string | null
+          proposed_unit_rate: number | null
+          replace_existing_analysis: boolean
+          review_decision: string
+          scope_conflict: boolean
+          section_name: string
+          selected_candidate_id: string | null
+          selected_candidate_version_id: string | null
+          sheet_order: number
+          snapshot_hash: string
+          uom_conflict: boolean
+          updated_at: string
+        }
+        Insert: {
+          allow_incomplete_pricing?: boolean
+          alternatives?: Json
+          applied_at?: string | null
+          applied_recall_batch_id?: string | null
+          apply_error?: string | null
+          apply_idempotency_key?: string | null
+          apply_status?: string
+          batch_id: string
+          boq_item_id: string
+          confidence_score?: number
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          differences_ar?: Json
+          direct_unit_cost?: number | null
+          evidence_ids?: Json
+          existing_direct_unit_cost?: number | null
+          existing_line_total?: number | null
+          existing_unit_rate?: number | null
+          id?: string
+          incomplete_pricing?: boolean
+          item_no?: string
+          line_total_selling?: number | null
+          match_status?: string
+          missing_price_count?: number
+          owner_description?: string
+          owner_quantity?: number
+          owner_spec?: string
+          owner_unit?: string
+          price_sources?: Json
+          project_id: string
+          proposed_candidate_code?: string | null
+          proposed_candidate_id?: string | null
+          proposed_candidate_title?: string | null
+          proposed_candidate_version_id?: string | null
+          proposed_unit_rate?: number | null
+          replace_existing_analysis?: boolean
+          review_decision?: string
+          scope_conflict?: boolean
+          section_name?: string
+          selected_candidate_id?: string | null
+          selected_candidate_version_id?: string | null
+          sheet_order?: number
+          snapshot_hash?: string
+          uom_conflict?: boolean
+          updated_at?: string
+        }
+        Update: {
+          allow_incomplete_pricing?: boolean
+          alternatives?: Json
+          applied_at?: string | null
+          applied_recall_batch_id?: string | null
+          apply_error?: string | null
+          apply_idempotency_key?: string | null
+          apply_status?: string
+          batch_id?: string
+          boq_item_id?: string
+          confidence_score?: number
+          created_at?: string
+          decided_at?: string | null
+          decided_by?: string | null
+          differences_ar?: Json
+          direct_unit_cost?: number | null
+          evidence_ids?: Json
+          existing_direct_unit_cost?: number | null
+          existing_line_total?: number | null
+          existing_unit_rate?: number | null
+          id?: string
+          incomplete_pricing?: boolean
+          item_no?: string
+          line_total_selling?: number | null
+          match_status?: string
+          missing_price_count?: number
+          owner_description?: string
+          owner_quantity?: number
+          owner_spec?: string
+          owner_unit?: string
+          price_sources?: Json
+          project_id?: string
+          proposed_candidate_code?: string | null
+          proposed_candidate_id?: string | null
+          proposed_candidate_title?: string | null
+          proposed_candidate_version_id?: string | null
+          proposed_unit_rate?: number | null
+          replace_existing_analysis?: boolean
+          review_decision?: string
+          scope_conflict?: boolean
+          section_name?: string
+          selected_candidate_id?: string | null
+          selected_candidate_version_id?: string | null
+          sheet_order?: number
+          snapshot_hash?: string
+          uom_conflict?: boolean
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      boq_matching_decisions: {
+        Row: {
+          applied_at: string | null
+          applied_by: string | null
+          boq_excel_version_id: string | null
+          boq_item_id: string
+          candidates: Json
+          conflict_flags: Json
+          created_at: string
+          decision_status: string
+          id: string
+          match_reasons: Json
+          project_id: string
+          recall_batch_id: string | null
+          rolled_back_at: string | null
+          selected_template_code: string | null
+          selected_template_version: number | null
+        }
+        Insert: {
+          applied_at?: string | null
+          applied_by?: string | null
+          boq_excel_version_id?: string | null
+          boq_item_id: string
+          candidates?: Json
+          conflict_flags?: Json
+          created_at?: string
+          decision_status?: string
+          id?: string
+          match_reasons?: Json
+          project_id: string
+          recall_batch_id?: string | null
+          rolled_back_at?: string | null
+          selected_template_code?: string | null
+          selected_template_version?: number | null
+        }
+        Update: {
+          applied_at?: string | null
+          applied_by?: string | null
+          boq_excel_version_id?: string | null
+          boq_item_id?: string
+          candidates?: Json
+          conflict_flags?: Json
+          created_at?: string
+          decision_status?: string
+          id?: string
+          match_reasons?: Json
+          project_id?: string
+          recall_batch_id?: string | null
+          rolled_back_at?: string | null
+          selected_template_code?: string | null
+          selected_template_version?: number | null
+        }
+        Relationships: []
+      }
+      quote_scan_triage_lines: {
+        Row: {
+          bucket: string
+          bucket_reason: string | null
+          cell_ref: string | null
+          created_at: string
+          file_sha256: string
+          file_version: number
+          id: string
+          is_bank_redacted: boolean
+          page_number: number | null
+          project_id: string
+          quote_id: string | null
+          redacted_original_text: string
+          reviewed_at: string | null
+          reviewed_by: string | null
+          reviewer_decision: string
+          row_number: number | null
+        }
+        Insert: {
+          bucket: string
+          bucket_reason?: string | null
+          cell_ref?: string | null
+          created_at?: string
+          file_sha256: string
+          file_version?: number
+          id?: string
+          is_bank_redacted?: boolean
+          page_number?: number | null
+          project_id: string
+          quote_id?: string | null
+          redacted_original_text: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          reviewer_decision?: string
+          row_number?: number | null
+        }
+        Update: {
+          bucket?: string
+          bucket_reason?: string | null
+          cell_ref?: string | null
+          created_at?: string
+          file_sha256?: string
+          file_version?: number
+          id?: string
+          is_bank_redacted?: boolean
+          page_number?: number | null
+          project_id?: string
+          quote_id?: string | null
+          redacted_original_text?: string
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          reviewer_decision?: string
+          row_number?: number | null
+        }
+        Relationships: []
+      }
+      quote_line_translations: {
+        Row: {
+          created_at: string
+          glossary_version: string
+          id: string
+          project_id: string
+          quote_id: string | null
+          reviewed_at: string | null
+          reviewed_by: string | null
+          source_lang: string
+          source_text: string
+          target_lang: string
+          translated_text: string
+          triage_line_id: string | null
+          verification_status: string
+        }
+        Insert: {
+          created_at?: string
+          glossary_version?: string
+          id?: string
+          project_id: string
+          quote_id?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          source_lang: string
+          source_text: string
+          target_lang: string
+          translated_text: string
+          triage_line_id?: string | null
+          verification_status?: string
+        }
+        Update: {
+          created_at?: string
+          glossary_version?: string
+          id?: string
+          project_id?: string
+          quote_id?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
+          source_lang?: string
+          source_text?: string
+          target_lang?: string
+          translated_text?: string
+          triage_line_id?: string | null
+          verification_status?: string
         }
         Relationships: []
       }

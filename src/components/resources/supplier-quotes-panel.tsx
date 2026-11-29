@@ -32,7 +32,22 @@ import {
 } from "@/lib/csi-assemblies-engine";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
 import { uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
-import { extractQuoteDraftFromFile, type ExtractedQuoteDraft } from "@/lib/quote-document-extractor";
+import {
+  detectAndRedactBankAccount,
+  extractQuoteDraftFromFile,
+  type ExtractedQuoteDraft,
+  type TriageLineDecision,
+} from "@/lib/quote-document-extractor";
+import {
+  buildDraftItemsForUnifiedSave,
+  inferResourceTypeFromText,
+  inspectLegacyQuoteAttachment,
+  readRolloutFeatureGates,
+  saveUnifiedResourceAndQuote,
+  type ResourceType,
+} from "@/lib/quote-document-service";
+import { translateQuoteLinesServer } from "@/lib/ai-estimation-fn";
+import type { QuoteTranslationResult } from "@/lib/quote-translator";
 import type { Database } from "@/integrations/supabase/types";
 
 type SupplierQuote = Database["public"]["Tables"]["supplier_quotes"]["Row"];
@@ -42,9 +57,13 @@ type ResourceRow = Database["public"]["Tables"]["resources"]["Row"];
 export function SupplierQuotesPanel({
   projectId,
   resources,
+  showRegister = true,
+  attachmentLabel = "مرفق مستند عرض المورد (PDF / Excel / صورة)",
 }: {
   projectId: string;
   resources: ResourceRow[];
+  showRegister?: boolean;
+  attachmentLabel?: string;
 }) {
   const qc = useQueryClient();
   const [newQuoteOpen, setNewQuoteOpen] = useState(false);
@@ -58,21 +77,84 @@ export function SupplierQuotesPanel({
   const [transportIncluded, setTransportIncluded] = useState(true);
   const [deliveryTerms, setDeliveryTerms] = useState("تسليم موقع المشروع");
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
+  const [importLines, setImportLines] = useState(true);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
   const [extractingDraft, setExtractingDraft] = useState(false);
   const [ocrProgressMessage, setOcrProgressMessage] = useState<string>("");
+  const [draftTranslations, setDraftTranslations] = useState<Record<string, QuoteTranslationResult>>({});
+  const [translatingDraft, setTranslatingDraft] = useState(false);
+  const [lineResourceTypes, setLineResourceTypes] = useState<Record<string, ResourceType>>({});
+  const [lineDecisions, setLineDecisions] = useState<Record<string, TriageLineDecision>>({});
+  const [pendingOpKey, setPendingOpKey] = useState<string>(() => crypto.randomUUID());
+  const [stagedUpload, setStagedUpload] = useState<{
+    quoteId: string;
+    storagePath: string;
+    sha256: string;
+    byteSize: number;
+    fileName: string;
+    mimeType: string;
+  } | null>(null);
+  const rolloutGates = readRolloutFeatureGates();
+
+  async function handleTranslateDraft(targetLang: "ar" | "en") {
+    if (!extractedDraft || extractedDraft.lines.length === 0) return;
+    setTranslatingDraft(true);
+    try {
+      const safeLines = extractedDraft.lines
+        .filter((l) => !detectAndRedactBankAccount(l.description).isBankLine)
+        .map((l) => ({ id: l.id, text: l.description }));
+      const res = await translateQuoteLinesServer({
+        data: { targetLang, lines: safeLines },
+      });
+      const map: Record<string, QuoteTranslationResult> = {};
+      for (const r of res.results) {
+        map[r.id] = r;
+      }
+      setDraftTranslations(map);
+      const mismatchCount = res.results.filter((r) => r.verificationStatus === "numeric_mismatch").length;
+      if (mismatchCount > 0) {
+        toast.warning(`تمت الترجمة مع تنبيه اختلاف أرقام في ${mismatchCount} سطر — يرجى المراجعة`);
+      } else {
+        toast.success("تمت الترجمة الفنية والتحقق من تطابق الأرقام والوحدات");
+      }
+    } catch {
+      toast.error("تعذرت الترجمة — يظل النص الأصلي متاحاً ويمكنك إعادة المحاولة");
+    } finally {
+      setTranslatingDraft(false);
+    }
+  }
 
   async function handleSelectQuoteFile(file: File | null) {
     setQuoteAttachmentFile(file);
     setExtractedDraft(null);
+    setDraftTranslations({});
+    setLineResourceTypes({});
+    setLineDecisions({});
+    setStagedUpload(null);
     setOcrProgressMessage("");
-    if (!file) return;
+    if (!file || !importLines || !rolloutGates.quoteExtractionEnabled) return;
     setExtractingDraft(true);
     try {
       const draft = await extractQuoteDraftFromFile(file, [], (ev) => {
         setOcrProgressMessage(ev.message);
       });
       setExtractedDraft(draft);
+      const nextTypes: Record<string, ResourceType> = {};
+      const nextDecisions: Record<string, TriageLineDecision> = {};
+      for (const l of draft.lines) {
+        nextTypes[l.id] = inferResourceTypeFromText(l.description);
+        const isBank = detectAndRedactBankAccount(l.description, { hasProductCodeAndPriceColumns: true }).isBankLine;
+        if (isBank) {
+          nextDecisions[l.id] = "excluded";
+        } else if (l.needsReview || l.isOutlier || l.rawUnitPrice === null) {
+          nextDecisions[l.id] = "needs_review";
+        } else {
+          // Non-ambiguous priced items extracted by the user are approved explicitly only if valid
+          nextDecisions[l.id] = "approved";
+        }
+      }
+      setLineResourceTypes(nextTypes);
+      setLineDecisions(nextDecisions);
       if (draft.supplierName && !supplierName.trim()) setSupplierName(draft.supplierName);
       if (draft.quoteNo && !quoteNo.trim()) setQuoteNo(draft.quoteNo);
       if (draft.taxBasis === "included") setVatIncluded(true);
@@ -104,7 +186,7 @@ export function SupplierQuotesPanel({
 
   const { data: quotes = [], isLoading } = useQuery({
     queryKey: ["supplier_quotes_project", projectId],
-    enabled: !!projectId,
+    enabled: !!projectId && showRegister,
     queryFn: async () => {
       const { data, error } = await estimationClient
         .from("supplier_quotes")
@@ -118,7 +200,7 @@ export function SupplierQuotesPanel({
 
   const { data: quoteItems = [] } = useQuery({
     queryKey: ["supplier_quote_items_project", projectId, quotes.map((q) => q.id).join(",")],
-    enabled: quotes.length > 0,
+    enabled: showRegister && quotes.length > 0,
     queryFn: async () => {
       const ids = new Set(quotes.map((q) => q.id));
       const { data, error } = await estimationClient.from("supplier_quote_items").select("*");
@@ -134,56 +216,82 @@ export function SupplierQuotesPanel({
       const userId = u.user?.id;
       if (!userId) throw new Error("غير مسجل دخول");
 
-      const quoteId = crypto.randomUUID();
-      let attachmentNote = "";
-      if (quoteAttachmentFile) {
+      // Retain staged artifact & quoteId across retries if save previously failed (§3 line 25)
+      let currentStaged = stagedUpload;
+      const targetQuoteId = currentStaged?.quoteId ?? crypto.randomUUID();
+      if (quoteAttachmentFile && !currentStaged) {
         const stored = await uploadQuoteDocumentAttachment({
           projectId,
-          quoteId,
+          quoteId: targetQuoteId,
           file: quoteAttachmentFile,
         });
-        attachmentNote = ` | مرفق: ${stored.storagePath} (${stored.sha256.slice(0, 10)})`;
+        currentStaged = {
+          quoteId: targetQuoteId,
+          storagePath: stored.storagePath,
+          sha256: stored.sha256,
+          byteSize: stored.byteSize,
+          fileName: quoteAttachmentFile.name,
+          mimeType: quoteAttachmentFile.type || "application/octet-stream",
+        };
+        setStagedUpload(currentStaged);
       }
 
-      const { error } = await estimationClient.from("supplier_quotes").insert({
-        id: quoteId,
-        workspace_id: userId,
-        project_id: projectId,
-        supplier_name: supplierName.trim(),
-        quote_no: quoteNo.trim() || `SQ-${Date.now().toString().slice(-5)}`,
-        city: city.trim() || "الرياض",
-        quote_date: quoteDate || null,
-        validity_date: validityDate || null,
-        status,
-        vat_included: vatIncluded,
-        transport_included: transportIncluded,
-        delivery_terms: (deliveryTerms.trim() || "تسليم موقع المشروع") + attachmentNote,
-        created_by: userId,
-        version_no: 1,
+      const draftItems =
+        importLines && extractedDraft && extractedDraft.lines.length > 0
+          ? buildDraftItemsForUnifiedSave(
+              extractedDraft.lines,
+              lineDecisions,
+              lineResourceTypes,
+              draftTranslations,
+            )
+          : [];
+
+      const res = await saveUnifiedResourceAndQuote({
+        projectId,
+        workspaceId: userId,
+        userId,
+        idempotencyKey: pendingOpKey,
+        quote: {
+          id: targetQuoteId,
+          supplierName: supplierName.trim(),
+          quoteNo: quoteNo.trim() || `SQ-${Date.now().toString().slice(-5)}`,
+          city: city.trim() || "الرياض",
+          quoteDate: quoteDate || null,
+          validityDate: validityDate || null,
+          status,
+          vatIncluded,
+          transportIncluded,
+          deliveryTerms: deliveryTerms.trim() || "تسليم موقع المشروع",
+          versionNo: 1,
+        },
+        stagedDocument: currentStaged
+          ? {
+              storagePath: currentStaged.storagePath,
+              sha256: currentStaged.sha256,
+              byteSize: currentStaged.byteSize,
+              fileName: currentStaged.fileName,
+              mimeType: currentStaged.mimeType,
+            }
+          : null,
+        items: draftItems,
+        ...(extractedDraft?.triageLines ? { triageLines: extractedDraft.triageLines } : {}),
       });
-      if (error) throw error;
-      if (extractedDraft && extractedDraft.lines.length > 0) {
-        const draftRows = extractedDraft.lines
-          .filter((l) => l.rawUnitPrice !== null)
-          .map((l) => ({
-            quote_id: quoteId,
-            specification: `${l.description} (${l.evidence.sheetName ?? `ص${l.evidence.pageNumber ?? 1}`}:${l.evidence.cellRef ?? `سطر ${l.evidence.rowNumber ?? 1}`})`,
-            pricing_unit: l.unit || "وحدة",
-            pack_size: 1,
-            pack_price: Number(l.effectiveComparisonRate ?? l.rawUnitPrice ?? 0),
-            unit_price: Number(l.effectiveComparisonRate ?? l.rawUnitPrice ?? 0),
-            scope_tag: "material_only" as const,
-            min_order_charge: l.conditionalCharges.reduce((s, c) => s + c.amount, 0),
-          }));
-        if (draftRows.length > 0) {
-          await estimationClient.from("supplier_quote_items").insert(draftRows);
-        }
-      }
+
       setQuoteAttachmentFile(null);
+      setStagedUpload(null);
       setExtractedDraft(null);
+      setDraftTranslations({});
+      setLineResourceTypes({});
+      setLineDecisions({});
+      setPendingOpKey(crypto.randomUUID());
+      return res.savedItemsCount;
     },
-    onSuccess: () => {
-      toast.success("تم تسجيل عرض المورد بنجاح");
+    onSuccess: (savedItemsCount) => {
+      toast.success(
+        savedItemsCount > 0
+          ? `تم اعتماد وحفظ العرض مع ${savedItemsCount} أصناف بنجاح`
+          : "تم حفظ العرض للأرشفة بنجاح (0 أصناف)",
+      );
       qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
       qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog", projectId] });
       setNewQuoteOpen(false);
@@ -373,8 +481,8 @@ export function SupplierQuotesPanel({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-4">
-        <div>
+      <div className={showRegister ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card p-4" : "flex"}>
+        {showRegister && <div>
           <h2 className="text-sm font-bold flex items-center gap-2">
             <FileText className="h-4 w-4 text-primary" />
             سجل عروض الموردين الموثّقة (Supplier Quotes & Line Provenance)
@@ -382,16 +490,16 @@ export function SupplierQuotesPanel({
           <p className="text-xs text-muted-foreground mt-0.5">
             إدارة عروض الموردين بتواريخ الصلاحية والمدينة وشروط النقل والحد الأدنى للطلب/الوردية — متاحة مباشرة للاستدعاء في تحليل الأسعار.
           </p>
-        </div>
+        </div>}
 
         <Dialog open={newQuoteOpen} onOpenChange={setNewQuoteOpen}>
           <DialogTrigger asChild>
             <Button size="sm" className="gap-1.5 text-xs">
               <Plus className="h-3.5 w-3.5" />
-              إضافة عرض مورد موثّق
+              {attachmentLabel}
             </Button>
           </DialogTrigger>
-          <DialogContent dir="rtl" className="max-w-lg">
+          <DialogContent dir="rtl" className="max-w-lg max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>تسجيل عرض سعر مورد / مقاول</DialogTitle>
             </DialogHeader>
@@ -436,8 +544,16 @@ export function SupplierQuotesPanel({
                 <Input value={deliveryTerms} onChange={(e) => setDeliveryTerms(e.target.value)} className="mt-1 h-8 text-xs" />
               </div>
               <div>
-                <Label>مرفق مستند عرض المورد (PDF / Excel / صورة)</Label>
+                <label className="mb-2 flex items-center gap-2">
+                  <input type="checkbox" checked={importLines} disabled={extractingDraft || translatingDraft || createQuoteMut.isPending}
+                    onChange={(e) => { setImportLines(e.target.checked); void handleSelectQuoteFile(null); }} />
+                  استخراج بنود من الملف (ألغِ الاختيار لإرفاق المستند فقط)
+                </label>
+                <Label htmlFor="supplier-quote-file">{attachmentLabel}</Label>
                 <Input
+                  id="supplier-quote-file"
+                  key={String(importLines)}
+                  disabled={extractingDraft || translatingDraft || createQuoteMut.isPending}
                   type="file"
                   accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg"
                   onChange={(e) => void handleSelectQuoteFile(e.target.files?.[0] ?? null)}
@@ -471,6 +587,18 @@ export function SupplierQuotesPanel({
                         <Badge variant="outline" className="text-[10px]">
                           الضريبة: {extractedDraft.taxBasis === "included" ? "شاملة" : extractedDraft.taxBasis === "excluded" ? "غير شاملة" : "غير محددة"}
                         </Badge>
+                        {extractedDraft.lines.length > 0 && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 px-2 text-[10px]"
+                            onClick={() => void handleTranslateDraft("ar")}
+                            disabled={translatingDraft}
+                          >
+                            {translatingDraft ? "جاري الترجمة…" : "ترجمة فنية (AR)"}
+                          </Button>
+                        )}
                       </div>
                     </div>
                     {extractedDraft.warnings.map((w, i) => (
@@ -490,6 +618,20 @@ export function SupplierQuotesPanel({
                               <div className="truncate font-medium">
                                 {l.description} ({l.unit})
                               </div>
+                              {draftTranslations[l.id] && (
+                                <div
+                                  className={`text-[10px] truncate ${
+                                    draftTranslations[l.id]!.verificationStatus === "numeric_mismatch"
+                                      ? "text-destructive"
+                                      : "text-emerald-600"
+                                  }`}
+                                >
+                                  {draftTranslations[l.id]!.translatedText}
+                                  {draftTranslations[l.id]!.verificationStatus === "numeric_mismatch"
+                                    ? ` · ⚠️ ${draftTranslations[l.id]!.mismatchDetails[0] ?? "اختلاف أرقام"}`
+                                    : " · ✓ أرقام متطابقة"}
+                                </div>
+                              )}
                               {l.reviewReason && (
                                 <div className="text-[10px] text-amber-600 truncate">{l.reviewReason}</div>
                               )}
@@ -498,18 +640,42 @@ export function SupplierQuotesPanel({
                               {l.effectiveComparisonRate ?? l.rawUnitPrice ?? "—"} ر.س
                               {l.evidence.cellRef ? ` [${l.evidence.cellRef}]` : l.evidence.pageNumber ? ` [ص${l.evidence.pageNumber}]` : ""}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExtractedDraft((prev) =>
-                                  prev ? { ...prev, lines: prev.lines.filter((x) => x.id !== l.id) } : prev,
-                                )
+                            <select
+                              aria-label="نوع المورد"
+                              value={lineResourceTypes[l.id] ?? inferResourceTypeFromText(l.description)}
+                              onChange={(e) =>
+                                setLineResourceTypes((prev) => ({ ...prev, [l.id]: e.target.value as ResourceType }))
                               }
-                              className="text-muted-foreground hover:text-destructive px-1"
-                              title="استبعاد السطر"
+                              className="h-6 rounded border border-border/70 bg-background px-1 text-[10px]"
                             >
-                              ×
-                            </button>
+                              <option value="material">مادة</option>
+                              <option value="equipment">معدة</option>
+                              <option value="labor">عمالة</option>
+                              <option value="subcontractor">مقاول باطن</option>
+                              <option value="quality_control">ضبط جودة</option>
+                            </select>
+                            <select
+                              aria-label="قرار السطر"
+                              value={lineDecisions[l.id] ?? "suggested"}
+                              onChange={(e) =>
+                                setLineDecisions((prev) => ({
+                                  ...prev,
+                                  [l.id]: e.target.value as TriageLineDecision,
+                                }))
+                              }
+                              className={`h-6 rounded px-1.5 text-[10px] border ${
+                                lineDecisions[l.id] === "approved"
+                                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600"
+                                  : lineDecisions[l.id] === "needs_review"
+                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-600"
+                                    : "border-border text-muted-foreground"
+                              }`}
+                            >
+                              <option value="approved">معتمد</option>
+                              <option value="suggested">مقترح</option>
+                              <option value="needs_review">يحتاج مراجعة</option>
+                              <option value="excluded">مستبعد</option>
+                            </select>
                           </div>
                         ))}
                       </div>
@@ -530,15 +696,21 @@ export function SupplierQuotesPanel({
             </div>
             <DialogFooter>
               <Button variant="outline" size="sm" onClick={() => setNewQuoteOpen(false)}>إلغاء</Button>
-              <Button size="sm" onClick={() => createQuoteMut.mutate()} disabled={createQuoteMut.isPending}>
-                {createQuoteMut.isPending ? "جاري الحفظ…" : "حفظ العرض"}
+              <Button size="sm" onClick={() => createQuoteMut.mutate()} disabled={createQuoteMut.isPending || extractingDraft || translatingDraft}>
+                {createQuoteMut.isPending
+                  ? "جاري الحفظ…"
+                  : extractedDraft && importLines
+                    ? extractedDraft.lines.filter((l) => l.rawUnitPrice !== null && lineDecisions[l.id] === "approved").length > 0
+                      ? `اعتماد وإضافة ${extractedDraft.lines.filter((l) => l.rawUnitPrice !== null && lineDecisions[l.id] === "approved").length} أصناف`
+                      : "حفظ العرض للأرشفة (0 أصناف)"
+                    : "حفظ العرض"}
               </Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>
 
-      {isLoading ? (
+      {showRegister && (isLoading ? (
         <div className="p-8 text-center text-xs text-muted-foreground">جاري تحميل عروض الموردين…</div>
       ) : quotes.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border p-10 text-center text-xs text-muted-foreground">
@@ -574,6 +746,10 @@ export function SupplierQuotesPanel({
                     <p className="text-[11px] text-muted-foreground mt-1">
                       المدينة: {q.city ?? "—"} · التاريخ: {q.quote_date ?? "—"} · الصلاحية: {q.validity_date ?? "مفتوحة"} ·{" "}
                       {q.transport_included ? "شامل النقل" : "غير شامل النقل"} · {q.vat_included ? "شامل الضريبة" : "غير شامل الضريبة"}
+                      {(() => {
+                        const att = inspectLegacyQuoteAttachment(q.delivery_terms, q.id);
+                        return att.status !== "no_attachment" ? ` · ${att.statusLabelAr}` : "";
+                      })()}
                     </p>
                   </div>
 
@@ -662,7 +838,7 @@ export function SupplierQuotesPanel({
             );
           })}
         </div>
-      )}
+      ))}
 
       {/* Add Quote Line Item Modal */}
       <Dialog open={!!addItemForQuoteId} onOpenChange={(o) => { if (!o) setAddItemForQuoteId(null); }}>

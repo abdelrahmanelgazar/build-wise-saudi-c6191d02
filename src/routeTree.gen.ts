@@ -24,6 +24,7 @@ import { Route as AuthenticatedReportsRouteImport } from './routes/_authenticate
 import { Route as AuthenticatedResourcesRouteImport } from './routes/_authenticated/resources'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedTenderAssuranceRouteImport } from './routes/_authenticated/tender-assurance'
+import { Route as AuthenticatedBoqComparisonBatchIdRouteImport } from './routes/_authenticated/boq-comparison.$batchId'
 import { Route as AuthenticatedClientsIndexRouteImport } from './routes/_authenticated/clients.index'
 import { Route as AuthenticatedClientsClientIdRouteImport } from './routes/_authenticated/clients.$clientId'
 import { Route as AuthenticatedProjectsIndexRouteImport } from './routes/_authenticated/projects.index'
@@ -108,6 +109,12 @@ const AuthenticatedTenderAssuranceRoute =
     path: '/tender-assurance',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedBoqComparisonBatchIdRoute =
+  AuthenticatedBoqComparisonBatchIdRouteImport.update({
+    id: '/boq-comparison/$batchId',
+    path: '/boq-comparison/$batchId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedClientsIndexRoute =
   AuthenticatedClientsIndexRouteImport.update({
     id: '/clients/',
@@ -154,6 +161,7 @@ export interface FileRoutesByFullPath {
   '/resources': typeof AuthenticatedResourcesRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/projects/$': typeof AuthenticatedProjectsSplatRoute
   '/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
@@ -174,6 +182,7 @@ export interface FileRoutesByTo {
   '/resources': typeof AuthenticatedResourcesRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/projects/$': typeof AuthenticatedProjectsSplatRoute
   '/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
@@ -197,6 +206,7 @@ export interface FileRoutesById {
   '/_authenticated/resources': typeof AuthenticatedResourcesRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/_authenticated/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/_authenticated/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/_authenticated/projects/$': typeof AuthenticatedProjectsSplatRoute
   '/_authenticated/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
@@ -220,6 +230,7 @@ export interface FileRouteTypes {
     | '/resources'
     | '/settings'
     | '/tender-assurance'
+    | '/boq-comparison/$batchId'
     | '/clients/$clientId'
     | '/projects/$'
     | '/projects/$projectId'
@@ -240,6 +251,7 @@ export interface FileRouteTypes {
     | '/resources'
     | '/settings'
     | '/tender-assurance'
+    | '/boq-comparison/$batchId'
     | '/clients/$clientId'
     | '/projects/$'
     | '/projects/$projectId'
@@ -262,6 +274,7 @@ export interface FileRouteTypes {
     | '/_authenticated/resources'
     | '/_authenticated/settings'
     | '/_authenticated/tender-assurance'
+    | '/_authenticated/boq-comparison/$batchId'
     | '/_authenticated/clients/$clientId'
     | '/_authenticated/projects/$'
     | '/_authenticated/projects/$projectId'
@@ -382,6 +395,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenderAssuranceRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/boq-comparison/$batchId': {
+      id: '/_authenticated/boq-comparison/$batchId'
+      path: '/boq-comparison/$batchId'
+      fullPath: '/boq-comparison/$batchId'
+      preLoaderRoute: typeof AuthenticatedBoqComparisonBatchIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/clients/': {
       id: '/_authenticated/clients/'
       path: '/clients'
@@ -450,6 +470,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedResourcesRoute: typeof AuthenticatedResourcesRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedTenderAssuranceRoute: typeof AuthenticatedTenderAssuranceRoute
+  AuthenticatedBoqComparisonBatchIdRoute: typeof AuthenticatedBoqComparisonBatchIdRoute
   AuthenticatedClientsClientIdRoute: typeof AuthenticatedClientsClientIdRoute
   AuthenticatedClientsIndexRoute: typeof AuthenticatedClientsIndexRoute
 }
@@ -468,6 +489,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedResourcesRoute: AuthenticatedResourcesRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedTenderAssuranceRoute: AuthenticatedTenderAssuranceRoute,
+  AuthenticatedBoqComparisonBatchIdRoute:
+    AuthenticatedBoqComparisonBatchIdRoute,
   AuthenticatedClientsClientIdRoute: AuthenticatedClientsClientIdRoute,
   AuthenticatedClientsIndexRoute: AuthenticatedClientsIndexRoute,
 }

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 470" role="img" aria-labelledby="title desc">
+  <title id="title">Supplier quotation data model</title>
+  <desc id="desc">A project contains quote revisions. Each revision links to private documents and approved items. Evidence connects a reviewed item to its source document. Analysis resources copy direct costs into the estimate snapshot.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L7 3.5L0 7Z" fill="#436477"/></marker>
+    <style>text{font-family:Arial,sans-serif;fill:#18394b}.h{font-size:30px;font-weight:bold}.n{font-size:18px;font-weight:bold}.s{font-size:15px}.node{fill:#fff;stroke:#97b1bc}.link{fill:none;stroke:#436477;stroke-width:2;marker-end:url(#arrow)}</style>
+  </defs>
+  <rect width="1000" height="470" fill="#f1f6f6"/>
+  <text x="35" y="52" class="h">From supplier document to tender price</text>
+  <text x="35" y="82" class="s">Add a resource manually, attach supporting evidence, or import selected lines from a quote revision.</text>
+  <g class="link"><path d="M215 165H269"/><path d="M480 155L547 143"/><path d="M480 180L545 260"/><path d="M735 142H785"/><path d="M638 177V228"/><path d="M635 307V365"/><path d="M735 400H785"/></g>
+  <g class="node"><rect x="35" y="128" width="180" height="74" rx="9"/><rect x="270" y="128" width="210" height="74" rx="9"/><rect x="548" y="103" width="187" height="74" rx="9"/><rect x="788" y="103" width="182" height="74" rx="9"/><rect x="548" y="231" width="187" height="76" rx="9"/><rect x="548" y="367" width="187" height="72" rx="9"/><rect x="788" y="367" width="182" height="72" rx="9"/></g>
+  <g text-anchor="middle">
+    <text x="125" y="159" class="n">Project</text><text x="125" y="183" class="s">Workspace access</text>
+    <text x="375" y="159" class="n">Quote revision</text><text x="375" y="183" class="s">Supplier + currency</text>
+    <text x="641" y="135" class="n">Document record</text><text x="641" y="158" class="s">Hash + object key</text>
+    <text x="879" y="135" class="n">Private storage</text><text x="879" y="158" class="s">Original file bytes</text>
+    <text x="641" y="261" class="n">Approved item</text><text x="641" y="285" class="s">Rate + source location</text>
+    <text x="641" y="397" class="n">Analysis resource</text><text x="641" y="421" class="s">Copied direct cost</text>
+    <text x="879" y="397" class="n">Tender snapshot</text><text x="879" y="421" class="s">Locked version</text>
+  </g>
+  <text x="651" y="208" class="s">Reviewed extraction</text>
+  <rect x="35" y="367" width="260" height="72" rx="9" class="node"/>
+  <text x="165" y="397" text-anchor="middle" class="n">Manual resource rate</text>
+  <text x="165" y="421" text-anchor="middle" class="s">Optional supplier document</text>
+  <path d="M295 402H544" class="link"/>
+  <text x="337" y="392" class="s">Use in draft analysis</text>
+</svg>

@@ -1,12 +1,42 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { estimationClient } from "@/lib/estimation-client";
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalDevelopment } from "@/lib/local-development";
 import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
 import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
-import { askAiEstimationServer, type AiEstimationRequest, type AiEstimationResponse } from "@/lib/ai-estimation-fn";
+import {
+  askAiEstimationServer,
+  checkAiProviderHealthServer,
+  getAiProviderSettingsServerFn,
+  getTaskRoutingPoliciesServerFn,
+  redactSecretsFromText,
+  switchActiveAiProviderServerFn,
+  type AiDiagnosticsInfo,
+  type AiEstimationRequest,
+  type AiEstimationResponse,
+} from "@/lib/ai-estimation-fn";
+import { createBoqComparisonBatch } from "@/lib/boq-comparison-service";
+import { AI_PROVIDER_CATALOG, AI_PROVIDER_MAP, type AiProviderId } from "@/lib/ai-provider-catalog";
+import { AiProviderSettingsPanel } from "@/components/AiProviderSettingsPanel";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import {
+  inspectSupplierQuotesTool,
+  queryFullBoqItemsTool,
+  resolveFollowUpItemIds,
+  type FullBoqRowInput,
+} from "@/lib/ai-chat-tools";
+import {
+  appendAiChatMessage,
+  applyPricingBatch,
+  generatePricingBatchPreview,
+  loadOrCreateAiChatSession,
+  rollbackAiPricingBatch,
+  type ApplyPricingBatchResult,
+  type PricingBatchPreview,
+} from "@/lib/ai-pricing-batch-service";
+import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +53,7 @@ import {
   Calculator,
   Building2,
   Layers,
+  KeyRound,
 } from "lucide-react";
 import { fmtSAR, fmtNumber } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
@@ -40,17 +71,38 @@ export const Route = createFileRoute("/_authenticated/ai-assistant")({
 
 interface Message {
   id: string;
-  sender: "ai" | "user";
+  sender: "ai" | "user" | "system";
   text: string;
-  provider?: string;
+  provider?: string | null | undefined;
+  requestId?: string | null | undefined;
+  referencedItemIds?: string[] | undefined;
+  filterDeepLink?: string | null | undefined;
   timestamp: string;
 }
 
 function AiAssistantPage() {
   const { t, language } = useLanguage();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const [creatingComparison, setCreatingComparison] = useState(false);
   const [input, setInput] = useState("");
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [providerHealth, setProviderHealth] = useState<AiDiagnosticsInfo | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [activePreview, setActivePreview] = useState<PricingBatchPreview | null>(null);
+  const [batchExecResult, setBatchExecResult] = useState<ApplyPricingBatchResult | null>(null);
+  const [runningBatch, setRunningBatch] = useState(false);
+  const [includePumpingByItem, setIncludePumpingByItem] = useState<Record<string, boolean>>({});
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+
+  const { data: aiSettingsSnapshot } = useQuery({
+    queryKey: ["ai_provider_settings"],
+    queryFn: async () => getAiProviderSettingsServerFn({ data: {} }),
+  });
+  const activeAgentId: AiProviderId = aiSettingsSnapshot?.activeProvider ?? "gemini";
+  const activeAgentCatalog = AI_PROVIDER_MAP[activeAgentId];
 
   useRegisterPageActions({
     pageKey: "ai-assistant",
@@ -103,25 +155,218 @@ function AiAssistantPage() {
   const boqItems = useMemo(() => scopeRowsByTender(allBoqItems as any[], activeTenderId), [allBoqItems, activeTenderId]);
   const paItems = useMemo(() => scopeRowsByTender(allPaItems as any[], activeTenderId), [allPaItems, activeTenderId]);
 
-  const unpricedCount = useMemo(() => {
-    const pricedIds = new Set(paItems.map((p) => p.boq_item_id));
-    return boqItems.filter((b) => !b.is_group && !pricedIds.has(b.id)).length;
-  }, [boqItems, paItems]);
+  const { data: projectQuotes = [] } = useQuery({
+    queryKey: ["ai_quotes", projectId],
+    enabled: !!projectId,
+    queryFn: async () => {
+      const { data } = await estimationClient
+        .from("supplier_quotes")
+        .select("*")
+        .eq("project_id", projectId!);
+      return (data as any[]) ?? [];
+    },
+  });
 
-  const [messages, setMessages] = useState<Message[]>([
-    {
+  const { data: projectQuoteItems = [] } = useQuery({
+    queryKey: ["ai_quote_items", projectId, projectQuotes.map((q) => q.id).join(",")],
+    enabled: !!projectId && projectQuotes.length > 0,
+    queryFn: async () => {
+      const qIds = new Set(projectQuotes.map((q) => q.id));
+      const { data } = await estimationClient.from("supplier_quote_items").select("*");
+      return ((data as any[]) ?? []).filter((it) => qIds.has(it.quote_id));
+    },
+  });
+
+  const paAnalyzedIds = useMemo(() => new Set<string>(paItems.map((p: any) => p.boq_item_id)), [paItems]);
+  const fullBoqAudit = useMemo(
+    () =>
+      queryFullBoqItemsTool({
+        allRows: boqItems as FullBoqRowInput[],
+        paAnalyzedIds,
+        filter: "all",
+      }),
+    [boqItems, paAnalyzedIds],
+  );
+  const unpricedCount = fullBoqAudit.unpricedCount;
+
+  const welcomeMsg = useMemo<Message>(
+    () => ({
       id: "welcome",
       sender: "ai",
-      text: language === "en"
-        ? "Hello! I am your AI Estimation Assistant for Taqdiri. I have loaded your project data. How can I assist you with cost build-up, missing items detection, or Saudi market rate benchmarking today?"
-        : "أهلاً بك! أنا مساعد التسعير الذكي لمنصة تقديري. تم تحميل بيانات مشروعك الحالي. كيف يمكنني مساعدتك اليوم في فحص التكاليف، كشف البنود غير المسعرة، أو اقتراح أسعار تنافسية وفق السوق السعودي؟",
+      text:
+        language === "en"
+          ? "Hello! I am your AI Estimation Assistant for Taqdiri. All BOQ items, templates, and approved quotes are indexed for full-scope queries, batch previews, and safe rollback."
+          : "أهلاً بك! أنا مساعد التسعير الهندسي لمنصة تقديري. تم ربط كامل بنود المقايسة ونماذج المكتبة وعروض الموردين لإجراء الاستعلام الكامل، معاينة دفعات التسعير، والتطبيق الآمن مع قابلية التراجع.",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    },
-  ]);
+    }),
+    [language],
+  );
+
+  const [messages, setMessages] = useState<Message[]>([welcomeMsg]);
+
+  // Restore project/tender-scoped conversation history on switch
+  useEffect(() => {
+    let cancelled = false;
+    setActivePreview(null);
+    setBatchExecResult(null);
+    if (!projectId) {
+      setSessionId(null);
+      setMessages([welcomeMsg]);
+      return;
+    }
+    (async () => {
+      try {
+        const { data: u } = await estimationClient.auth.getUser();
+        const uid = u.user?.id ?? "local-estimator";
+        const loaded = await loadOrCreateAiChatSession({
+          projectId,
+          tenderId: activeTenderId ?? null,
+          estimateVersionNo: 1,
+          userId: uid,
+        });
+        if (cancelled) return;
+        setSessionId(loaded.sessionId);
+        if (loaded.messages.length > 0) {
+          setMessages(
+            loaded.messages.map((m) => ({
+              id: m.id,
+              sender: m.sender,
+              text: m.body,
+              provider: m.provider,
+              requestId: m.requestId,
+              referencedItemIds: m.referencedItemIds,
+              timestamp: new Date(m.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            })),
+          );
+        } else {
+          setMessages([welcomeMsg]);
+        }
+      } catch {
+        if (!cancelled) setMessages([welcomeMsg]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, activeTenderId, welcomeMsg]);
 
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  async function handleSwitchAgentQuick(nextProvider: AiProviderId) {
+    try {
+      const updated = await switchActiveAiProviderServerFn({ data: { provider: nextProvider } });
+      await qc.setQueryData(["ai_provider_settings"], updated);
+      setProviderHealth(null);
+      toast.success(`تم التبديل إلى ${AI_PROVIDER_MAP[nextProvider].nameAr}`);
+    } catch (err: any) {
+      toast.error(redactSecretsFromText(err?.message || "تعذر تبديل مزود الـ AI"));
+    }
+  }
+
+  async function handleRunHealthCheck() {
+    if (!projectId || checkingHealth) return;
+    setCheckingHealth(true);
+    try {
+      const res = await checkAiProviderHealthServer({ data: { projectId, provider: activeAgentId } });
+      setProviderHealth(res);
+      if (res.errorCategory === "ok") {
+        toast.success(`متصل بـ ${res.model ?? activeAgentCatalog.nameAr} (${res.latencyMs}ms · ${res.requestId})`);
+      } else {
+        toast.warning(`تشخيص المزوّد: ${res.errorCategory} (${res.requestId})`);
+      }
+    } catch (err: any) {
+      toast.error(redactSecretsFromText(err?.message || "تعذر فحص اتصال المزوّد"));
+    } finally {
+      setCheckingHealth(false);
+    }
+  }
+
+  async function handleGenerateBatchPreview(targetIds?: string[]) {
+    if (!projectId) return;
+    const { data: u } = await estimationClient.auth.getUser();
+    const uid = u.user?.id ?? "local-estimator";
+    const pool = targetIds && targetIds.length > 0
+      ? (boqItems as FullBoqRowInput[]).filter((b) => targetIds.includes(b.id))
+      : fullBoqAudit.shownItems.length > 0
+        ? queryFullBoqItemsTool({
+            allRows: boqItems as FullBoqRowInput[],
+            paAnalyzedIds,
+            filter: "unpriced",
+            pageSize: 50,
+          }).shownItems
+        : [];
+    const offers = inspectSupplierQuotesTool({
+      quotes: projectQuotes,
+      quoteItems: projectQuoteItems,
+    });
+    const preview = await generatePricingBatchPreview({
+      projectId,
+      tenderId: activeTenderId ?? null,
+      estimateVersionNo: 1,
+      sessionId,
+      userId: uid,
+      targetBoqItems: pool,
+      paAnalyzedIds,
+      quoteOffers: offers,
+      markups: {
+        indirect_pct: Number((project as Record<string, any> | null)?.["indirect_pct"] ?? 0),
+        overhead_pct: Number((project as Record<string, any> | null)?.["overhead_pct"] ?? (project as Record<string, any> | null)?.["overhead_percent"] ?? 0),
+        risk_pct: Number((project as Record<string, any> | null)?.["risk_pct"] ?? (project as Record<string, any> | null)?.["risk_percent"] ?? 0),
+        profit_pct: Number((project as Record<string, any> | null)?.["profit_pct"] ?? (project as Record<string, any> | null)?.["profit_percent"] ?? 0),
+      },
+      includePumpingByItemId: includePumpingByItem,
+    });
+    setActivePreview(preview);
+    setBatchExecResult(null);
+    return preview;
+  }
+
+  async function handleApplyActivePreview() {
+    if (!projectId || !activePreview || runningBatch) return;
+    setRunningBatch(true);
+    try {
+      const { data: u } = await estimationClient.auth.getUser();
+      const uid = u.user?.id ?? "local-estimator";
+      const res = await applyPricingBatch({
+        batchId: activePreview.batchId,
+        previewId: activePreview.previewId,
+        projectId,
+        userId: uid,
+      });
+      setBatchExecResult(res);
+      qc.invalidateQueries({ queryKey: ["ai_boq_items", projectId, activeTenderId] });
+      qc.invalidateQueries({ queryKey: ["ai_pa_items", projectId, activeTenderId] });
+      qc.invalidateQueries({ queryKey: ["boq_items"] });
+      toast.success(`تم تطبيق الدفعة: ${res.appliedCount} بنداً (تخطي/تعارض: ${res.conflictCount + res.skippedAlreadyAppliedCount})`);
+    } catch (err: any) {
+      toast.error(redactSecretsFromText(err?.message || "تعذر تطبيق الدفعة"));
+    } finally {
+      setRunningBatch(false);
+    }
+  }
+
+  async function handleRollbackBatch() {
+    if (!projectId || !activePreview || runningBatch) return;
+    setRunningBatch(true);
+    try {
+      const rb = await rollbackAiPricingBatch({
+        batchId: activePreview.batchId,
+        projectId,
+      });
+      setBatchExecResult(null);
+      setActivePreview(null);
+      qc.invalidateQueries({ queryKey: ["ai_boq_items", projectId, activeTenderId] });
+      qc.invalidateQueries({ queryKey: ["ai_pa_items", projectId, activeTenderId] });
+      qc.invalidateQueries({ queryKey: ["boq_items"] });
+      toast.success(`تم التراجع عن الدفعة (${rb.deletedRowsCount} صفاً، محمي بعد التعديل: ${rb.preservedModifiedRowsCount})`);
+    } catch (err: any) {
+      toast.error(redactSecretsFromText(err?.message || "تعذر التراجع عن الدفعة"));
+    } finally {
+      setRunningBatch(false);
+    }
+  }
 
   async function handleSend(customText?: string) {
     const msgText = (customText ?? input).trim();
@@ -134,36 +379,84 @@ function AiAssistantPage() {
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
 
+    const prevMessages = messages;
     setMessages((prev) => [...prev, userMsg]);
     if (!customText) setInput("");
     setLoading(true);
+    if (sessionId && projectId) {
+      void appendAiChatMessage({ sessionId, projectId, sender: "user", body: msgText });
+    }
 
     try {
-      const pricedIds = new Set(paItems.map((p: any) => p.boq_item_id));
-      const billableItems = boqItems.filter((b: any) => !b.is_group);
-      const totalDirectCost = billableItems.reduce((sum: number, b: any) => {
+      const isEn = language === "en";
+      const lastAiWithRefs = [...prevMessages].reverse().find((m) => (m.referencedItemIds?.length ?? 0) > 0);
+      const followUp = resolveFollowUpItemIds({
+        prompt: msgText,
+        previousReferencedItemIds: lastAiWithRefs?.referencedItemIds ?? [],
+      });
+
+      const wantsUnpriced = /(غير المسعرة|غير مسعر|ناقص|فجوة|unpriced|missing|gap)/i.test(msgText);
+      const wantsPreview = /(معاينة|سعر\s*البنود|قارن|سعّر|preview|compare|price\s*the)/i.test(msgText);
+
+      const boqQuery = queryFullBoqItemsTool({
+        allRows: boqItems as FullBoqRowInput[],
+        paAnalyzedIds,
+        filter: wantsUnpriced ? "unpriced" : "all",
+        page: 1,
+        pageSize: 20,
+      });
+
+      let targetItemIds = boqQuery.referencedItemIds;
+      let toolSummaryText = isEn ? boqQuery.summaryTextEn : boqQuery.summaryTextAr;
+
+      if (followUp.isFollowUp && followUp.selectedIds.length > 0) {
+        targetItemIds = followUp.selectedIds;
+        const picked = (boqItems as FullBoqRowInput[]).filter((b) => followUp.selectedIds.includes(b.id));
+        toolSummaryText = `${isEn ? "Follow-up items" : "بنود المتابعة المختارة"} (${picked.length}):\n` +
+          picked.map((p) => `• [${p.item_no ?? "—"}] ${p.description_ar ?? ""} (${p.quantity ?? 0} ${p.unit ?? ""})`).join("\n");
+      }
+
+      if (wantsPreview && targetItemIds.length > 0) {
+        const preview = await handleGenerateBatchPreview(targetItemIds.slice(0, 20));
+        if (preview) {
+          toolSummaryText += `\n${isEn ? "Batch Preview Ready" : "تم تجهيز معاينة الدفعة"}: ${preview.readyCount} جاهز · ${preview.missingPriceCount} ناقص السعر · ${preview.excludedCount} مستبعد.`;
+        }
+      }
+
+      const billableItems = (boqItems as FullBoqRowInput[]).filter((b) => !b.is_group);
+      const totalDirectCost = billableItems.reduce((sum: number, b) => {
         const unitDirect =
           Number(b.material_cost ?? 0) +
           Number(b.labor_cost ?? 0) +
           Number(b.equipment_cost ?? 0) +
-          Number(b.subcontractor_cost ?? 0);
+          Number(b.subcontractor_cost ?? 0) +
+          Number(b.quality_control_cost ?? 0);
         return sum + unitDirect * Number(b.quantity ?? 0);
       }, 0);
 
       const payload: AiEstimationRequest = {
         projectId: projectId!,
-        language: language === "en" ? "en" : "ar",
+        tenderId: activeTenderId ?? null,
+        estimateVersionNo: 1,
+        language: isEn ? "en" : "ar",
         projectName: project?.name || "Current Project",
         clientName: project?.client_name ?? null,
         prompt: msgText,
-        unpricedCount,
+        totalBoqCount: boqQuery.totalEligibleCount,
+        pricedCount: boqQuery.pricedCount,
+        unpricedCount: boqQuery.unpricedCount,
         totalDirectCost,
-        boqItems: billableItems.slice(0, 150).map((b: any) => ({
-          item_no: b.item_no,
-          description_ar: b.description_ar,
-          unit: b.unit,
+        toolSummaryText,
+        conversationHistory: prevMessages.slice(-6).map((m) => ({
+          sender: m.sender === "user" ? "user" : "ai",
+          text: m.text,
+        })),
+        boqItems: boqQuery.shownItems.map((b) => ({
+          item_no: b.item_no ?? "",
+          description_ar: b.description_ar ?? "",
+          unit: b.unit ?? null,
           quantity: Number(b.quantity ?? 0),
-          hasAnalysis: pricedIds.has(b.id),
+          hasAnalysis: !boqItems ? false : paAnalyzedIds.has(b.id),
         })),
       };
 
@@ -182,36 +475,53 @@ function AiAssistantPage() {
         try {
           response = await askAiEstimationServer({ data: payload });
         } catch (serverErr: any) {
-          const msg = String(serverErr?.message || "");
-          // Never silently bypass explicit 401/403 authorization errors
+          const msg = redactSecretsFromText(String(serverErr?.message || ""));
           if (msg.includes("Unauthorized") || msg.includes("Forbidden")) {
-            throw serverErr;
+            throw new Error(msg);
           }
-          if (executionMode === "auto" && !isLocalDevelopment()) {
-            const { data: edgeData, error: edgeErr } = await supabase.functions.invoke("ai-estimation", {
-              body: payload,
-            });
-            if (edgeErr || !edgeData?.reply) {
-              throw serverErr;
-            }
-            response = edgeData as AiEstimationResponse;
-          } else {
-            throw serverErr;
-          }
+          // Guaranteed deterministic fallback even if server transport fails
+          response = {
+            reply: `${toolSummaryText}\n\n(${isEn ? "Local deterministic audit active — server error:" : "تم عرض نتائج التدقيق الحتمية — تعذر الاتصال بالخادم:"} ${msg || "network_unavailable"})`,
+            provider: "taqdiri-server-engine",
+            generatedAt: new Date().toISOString(),
+            diagnostics: {
+              requestId: `fallback-${Date.now().toString(36)}`,
+              provider: "taqdiri-server-engine",
+              errorCategory: "tool_error",
+              latencyMs: 0,
+              fallbackReason: msg || "ServerFn transport error",
+            },
+          };
         }
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
+      const aiMsg: Message = {
+        id: String(Date.now()),
+        sender: "ai",
+        text: response.reply,
+        provider: response.diagnostics?.model ? `${response.provider} (${response.diagnostics.model})` : response.provider,
+        requestId: response.diagnostics?.requestId ?? null,
+        referencedItemIds: targetItemIds,
+        filterDeepLink: boqQuery.filterDeepLink,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+
+      setMessages((prev) => [...prev, aiMsg]);
+      if (sessionId && projectId) {
+        void appendAiChatMessage({
+          sessionId,
+          projectId,
           sender: "ai",
-          text: response.reply,
-          provider: response.provider,
-          timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        },
-      ]);
+          body: aiMsg.text,
+          provider: aiMsg.provider ?? null,
+          requestId: aiMsg.requestId ?? null,
+          referencedItemIds: targetItemIds,
+          previewBatchId: activePreview?.batchId ?? null,
+          diagnostics: (response.diagnostics ?? {}) as Record<string, unknown>,
+        });
+      }
     } catch (err: any) {
+      const safeErrMsg = redactSecretsFromText(String(err?.message || "خطأ غير متوقع في الاتصال"));
       setMessages((prev) => [
         ...prev,
         {
@@ -219,8 +529,8 @@ function AiAssistantPage() {
           sender: "ai",
           text:
             language === "en"
-              ? `Server analysis request failed: ${err?.message || "Unknown error"}`
-              : `تعذّر إتمام التحليل الخادمي: ${err?.message || "خطأ غير معروف"}`,
+              ? `Request error: ${safeErrMsg}`
+              : `تعذّر إتمام الطلب: ${safeErrMsg}`,
           provider: "error",
           timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         },
@@ -283,20 +593,151 @@ function AiAssistantPage() {
           </p>
         </div>
 
-        {/* Project Context Pill */}
-        <div className="flex items-center gap-3 text-xs">
+        {/* Project Context Pill & Gemini Health */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <div className="flex items-center gap-1.5 rounded-md bg-muted/60 px-2.5 py-1.5">
             <Layers className="h-3.5 w-3.5 text-primary" />
             <span className="text-muted-foreground">{t("common.items", "البنود")}:</span>
-            <span className="font-bold">{boqItems.length}</span>
+            <span className="font-bold">{fullBoqAudit.totalEligibleCount}</span>
           </div>
           <div className="flex items-center gap-1.5 rounded-md bg-muted/60 px-2.5 py-1.5">
             <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
             <span className="text-muted-foreground">{t("financial.unpriced", "غير مسعّر")}:</span>
             <span className="font-bold text-amber-500">{unpricedCount}</span>
           </div>
+          <div className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1">
+            <Bot className="h-3.5 w-3.5 text-primary" />
+            <label htmlFor="quick-agent-switcher" className="sr-only">
+              اختيار AI Agent
+            </label>
+            <select
+              id="quick-agent-switcher"
+              value={activeAgentId}
+              onChange={(e) => void handleSwitchAgentQuick(e.target.value as AiProviderId)}
+              className="bg-transparent text-[11px] font-semibold outline-none"
+            >
+              {AI_PROVIDER_CATALOG.map((cat) => {
+                const prof = aiSettingsSnapshot?.profiles.find((p) => p.provider === cat.id);
+                const readyMark = prof?.hasApiKey ? " ✓" : "";
+                return (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.nameAr}{readyMark}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 text-[11px] gap-1"
+            onClick={() => setAiSettingsOpen(true)}
+          >
+            <KeyRound className="h-3 w-3" />
+            مفاتيح الـ AI
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 text-[11px]"
+            onClick={() => void handleRunHealthCheck()}
+            disabled={checkingHealth}
+          >
+            {checkingHealth ? `جاري فحص ${activeAgentCatalog.nameAr}...` : `فحص اتصال ${activeAgentCatalog.nameAr}`}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            className="h-7 text-[11px]"
+            onClick={() => void handleGenerateBatchPreview()}
+            disabled={unpricedCount === 0}
+          >
+            معاينة دفعة التسعير
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            className="h-7 text-[11px]"
+            disabled={creatingComparison || boqItems.length === 0}
+            onClick={async () => {
+              if (!projectId || creatingComparison) return;
+              setCreatingComparison(true);
+              try {
+                const [{ data: u }, policies] = await Promise.all([
+                  estimationClient.auth.getUser(),
+                  getTaskRoutingPoliciesServerFn({ data: {} }).catch(() => null),
+                ]);
+                const boqPolicy = policies?.activeByTask?.boq_matching;
+                const offers = inspectSupplierQuotesTool({
+                  quotes: projectQuotes,
+                  quoteItems: projectQuoteItems,
+                });
+                const batch = await createBoqComparisonBatch({
+                  projectId,
+                  tenderId: activeTenderId ?? null,
+                  source: "chat",
+                  userId: u.user?.id ?? "local-estimator",
+                  taskPolicyId: boqPolicy?.id ?? null,
+                  taskPolicyVersion: boqPolicy?.versionNo ?? 1,
+                  pinnedProvider: boqPolicy?.primaryProvider ?? activeAgentId,
+                  pinnedModelId: boqPolicy?.primaryModelId ?? activeAgentCatalog.defaultModel,
+                  boqItems: boqItems as any[],
+                  paAnalyzedIds,
+                  quoteOffers: offers,
+                });
+                toast.success("تم فتح نتائج المقارنة — كل اقتراح بانتظار قرارك.");
+                void navigate({ to: "/boq-comparison/$batchId", params: { batchId: batch.batch.id } });
+              } catch (err: any) {
+                toast.error(err?.message || "تعذر تشغيل مقارنة BOQ");
+              } finally {
+                setCreatingComparison(false);
+              }
+            }}
+          >
+            {creatingComparison ? "جاري المقارنة..." : "تشغيل مراجعة المقارنة"}
+          </Button>
         </div>
       </div>
+
+      <Dialog open={aiSettingsOpen} onOpenChange={setAiSettingsOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Bot className="h-5 w-5 text-primary" />
+              إدارة مزودي الذكاء الاصطناعي والمفاتيح (AI Agents)
+            </DialogTitle>
+            <DialogDescription>
+              سجّل مفاتيح Gemini أو OpenAI أو Claude أو أي مزوّد متوافق على الخادم وبدّل بينها في أي لحظة.
+            </DialogDescription>
+          </DialogHeader>
+          <AiProviderSettingsPanel
+            compact
+            onUpdated={() => {
+              setProviderHealth(null);
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+
+      {providerHealth && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-1.5 text-[11px]">
+          <span>
+            المزوّد: <strong>{providerHealth.provider}</strong>
+            {providerHealth.model ? ` (${providerHealth.model})` : ""} · الحالة:{" "}
+            <strong className={providerHealth.errorCategory === "ok" ? "text-emerald-600" : "text-amber-600"}>
+              {providerHealth.errorCategory}
+            </strong>
+            {providerHealth.fallbackReason ? ` — ${providerHealth.fallbackReason}` : ""}
+          </span>
+          <span className="font-mono text-[10px] text-muted-foreground">
+            {providerHealth.requestId} · {providerHealth.latencyMs}ms
+          </span>
+        </div>
+      )}
 
       {/* Quick Prompts Bar */}
       <div className="flex flex-wrap items-center gap-2 py-3">
@@ -341,10 +782,17 @@ function AiAssistantPage() {
                   m.sender === "user" ? "text-primary-foreground/70" : "text-muted-foreground"
                 }`}
               >
-                <span>{m.timestamp}</span>
+                <div className="flex items-center gap-2">
+                  <span>{m.timestamp}</span>
+                  {m.filterDeepLink && m.sender === "ai" && (
+                    <Link to={m.filterDeepLink as any} className="underline text-primary">
+                      فتح البنود في المقايسة
+                    </Link>
+                  )}
+                </div>
                 {m.provider && m.sender === "ai" && (
                   <span className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-[9px]">
-                    {m.provider}
+                    {m.provider}{m.requestId ? ` · ${m.requestId}` : ""}
                   </span>
                 )}
               </div>
@@ -359,6 +807,79 @@ function AiAssistantPage() {
         )}
         <div ref={scrollRef} />
       </div>
+
+      {activePreview && (
+        <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="font-bold">معاينة دفعة التسعير ({activePreview.previewId.slice(0, 8)}):</span>{" "}
+              <span className="text-emerald-600 font-semibold">{activePreview.readyCount} جاهز</span> ·{" "}
+              <span className="text-amber-600 font-semibold">{activePreview.missingPriceCount} ناقص السعر</span> ·{" "}
+              <span className="text-muted-foreground">{activePreview.excludedCount} محمي/مستبعد</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {batchExecResult?.status === "completed" || batchExecResult ? (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 text-[11px]"
+                  disabled={runningBatch}
+                  onClick={() => void handleRollbackBatch()}
+                >
+                  تراجع عن الدفعة
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                className="h-7 text-[11px]"
+                disabled={runningBatch || activePreview.readyCount === 0}
+                onClick={() => void handleApplyActivePreview()}
+              >
+                {runningBatch ? "جاري التطبيق..." : batchExecResult?.status === "partial_failed" ? "استئناف المتبقي" : "طبّق الدفعة"}
+              </Button>
+            </div>
+          </div>
+          <div className="max-h-36 overflow-y-auto space-y-1">
+            {activePreview.items.slice(0, 12).map((it) => (
+              <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-background/80 px-2 py-1 text-[11px]">
+                <div className="min-w-0 flex-1">
+                  <Link
+                    to="/price-analysis"
+                    search={{ item: it.boqItemId } as any}
+                    className="font-medium hover:underline truncate block"
+                  >
+                    {it.itemNo ? `${it.itemNo} — ` : ""}{it.descriptionAr}
+                  </Link>
+                  {it.conflictReasons.length > 0 && (
+                    <span className="text-[10px] text-amber-600">{it.conflictReasons[0]}</span>
+                  )}
+                </div>
+                {it.conditionalPumpingFee && it.conditionalPumpingFee > 0 ? (
+                  <label className="flex items-center gap-1 text-[10px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(includePumpingByItem[it.boqItemId])}
+                      onChange={async (e) => {
+                        const next = { ...includePumpingByItem, [it.boqItemId]: e.target.checked };
+                        setIncludePumpingByItem(next);
+                        await handleGenerateBatchPreview(activePreview.items.map((x) => x.boqItemId));
+                      }}
+                    />
+                    <span>شامل الضخ (+{it.conditionalPumpingFee})</span>
+                  </label>
+                ) : null}
+                <span className="font-mono shrink-0">
+                  {it.status === "ready"
+                    ? `مباشر: ${it.directUnitCost.toFixed(2)} · بيع: ${it.sellingUnitRate} ر.س`
+                    : it.status === "missing_price"
+                      ? "ناقص السعر"
+                      : "محمي"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Input Form */}
       <form

@@ -36,7 +36,7 @@ export default defineConfig(async ({ command, mode }) => {
   plugins.push(viteReact() as any, localEstimationDb() as any);
 
   return {
-    base: "./",
+    base: process.env["VITE_PUBLIC_BASE"] || "/",
     define: envDefine,
     css: { transformer: "lightningcss" as const },
     resolve: {
@@ -64,7 +64,7 @@ export default defineConfig(async ({ command, mode }) => {
       host: "127.0.0.1",
       port: 8080,
       strictPort: false,
-      watch: { ignored: ["**/data/*.sqlite*", "**/src/routeTree.gen.ts"] },
+      watch: { ignored: ["**/data/*.sqlite*", "**/src/routeTree.gen.ts", "**/.output/**", "**/.wrangler/**"] },
       fs: { deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/*.sqlite*"] },
     },
     plugins,

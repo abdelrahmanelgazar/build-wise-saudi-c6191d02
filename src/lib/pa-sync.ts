@@ -67,7 +67,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
     ? "manual"
     : rows.length > 0
       ? "analysis"
-      : "analysis";
+      : "none";
 
   const pricing_status: BoqPricingStatus = isIncluded
     ? "included"

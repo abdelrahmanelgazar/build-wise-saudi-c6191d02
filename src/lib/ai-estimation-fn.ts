@@ -1,4 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
+import type {
+  AiProviderId,
+  AiQualificationResult,
+  AiTaskRoutingPolicyDto,
+  AiTaskType,
+} from "./ai-provider-catalog";
 
 export interface AiBoqItemDigest {
   item_no: string;
@@ -8,21 +14,55 @@ export interface AiBoqItemDigest {
   hasAnalysis: boolean;
 }
 
+export type AiProviderErrorCategory =
+  | "ok"
+  | "auth_expired"
+  | "forbidden_project"
+  | "provider_key_rejected"
+  | "quota_exceeded"
+  | "timeout"
+  | "tool_error";
+
+export interface AiDiagnosticsInfo {
+  requestId: string;
+  provider: string;
+  model?: string | null;
+  errorCategory: AiProviderErrorCategory;
+  statusCode?: number | null;
+  latencyMs: number;
+  tokenUsage?: { promptTokens?: number; candidatesTokens?: number; totalTokens?: number } | null;
+  fallbackReason?: string | null;
+}
+
 export interface AiEstimationRequest {
   projectId?: string;
+  tenderId?: string | null;
+  estimateVersionNo?: number;
   language: "ar" | "en";
   projectName: string;
   clientName?: string | null;
   prompt: string;
   boqItems: AiBoqItemDigest[];
+  totalBoqCount?: number;
+  pricedCount?: number;
   totalDirectCost: number;
   unpricedCount: number;
+  toolSummaryText?: string | null;
+  conversationHistory?: Array<{ sender: "user" | "ai"; text: string }>;
 }
 
 export interface AiEstimationResponse {
   reply: string;
-  provider: "openai" | "gemini" | "taqdiri-server-engine" | "taqdiri-edge-audit";
+  provider:
+  | "openai"
+  | "gemini"
+  | "openrouter"
+  | "anthropic"
+  | "openai_compatible"
+  | "taqdiri-server-engine"
+  | "taqdiri-edge-audit";
   generatedAt: string;
+  diagnostics?: AiDiagnosticsInfo;
   citations?: Array<{
     kind: "boq_item" | "template" | "evidence_gap";
     code: string;
@@ -36,6 +76,274 @@ export interface AiEstimationResponse {
     estimatedDirectCost: number;
     unit: string;
   }>;
+}
+
+export function redactSecretsFromText(text: string): string {
+  return String(text ?? "")
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_GEMINI_KEY]")
+    .replace(/sk-ant-[0-9A-Za-z_-]{16,}/g, "[REDACTED_ANTHROPIC_KEY]")
+    .replace(/sk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_OPENAI_KEY]")
+    .replace(/gsk_[0-9A-Za-z_-]{16,}/g, "[REDACTED_GROQ_KEY]")
+    .replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED_TOKEN]")
+    .replace(/([?&]key=)[^&\s]+/gi, "$1[REDACTED_KEY]");
+}
+
+interface ProviderCallResult {
+  ok: boolean;
+  text?: string;
+  statusCode?: number;
+  errorCategory: AiProviderErrorCategory;
+  errorMessage?: string;
+  tokenUsage?: { promptTokens?: number; candidatesTokens?: number; totalTokens?: number };
+}
+
+function classifyHttpErrorCategory(status: number): AiProviderErrorCategory {
+  if (status === 401 || status === 403) return "provider_key_rejected";
+  if (status === 429) return "quota_exceeded";
+  return "tool_error";
+}
+
+async function callOpenAiCompatibleProvider(params: {
+  providerLabel: string;
+  endpointUrl: string;
+  apiKey: string;
+  model: string;
+  systemInstruction?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  timeoutMs?: number;
+}): Promise<ProviderCallResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 15000);
+  try {
+    const res = await fetch(params.endpointUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: params.model,
+        messages: [
+          ...(params.systemInstruction ? [{ role: "system", content: params.systemInstruction }] : []),
+          ...params.messages,
+        ],
+        temperature: 0.25,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = redactSecretsFromText(await res.text().catch(() => ""));
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCategory: classifyHttpErrorCategory(res.status),
+        errorMessage: `${params.providerLabel} HTTP ${res.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+    const json = (await res.json()) as any;
+    const text = json?.choices?.[0]?.message?.content?.trim();
+    const usage = json?.usage;
+    const tokenUsage = usage
+      ? {
+        promptTokens: Number(usage.prompt_tokens ?? 0),
+        candidatesTokens: Number(usage.completion_tokens ?? 0),
+        totalTokens: Number(usage.total_tokens ?? 0),
+      }
+      : undefined;
+    if (!text) {
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCategory: "tool_error",
+        errorMessage: `Empty ${params.providerLabel} response`,
+      };
+    }
+    return {
+      ok: true,
+      text,
+      statusCode: res.status,
+      errorCategory: "ok",
+      ...(tokenUsage ? { tokenUsage } : {}),
+    };
+  } catch (err: any) {
+    const isTimeout = err?.name === "AbortError";
+    return {
+      ok: false,
+      errorCategory: isTimeout ? "timeout" : "tool_error",
+      errorMessage: redactSecretsFromText(err?.message || `${params.providerLabel} network failure`),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAnthropicMessages(params: {
+  apiKey: string;
+  model: string;
+  systemInstruction?: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  timeoutMs?: number;
+}): Promise<ProviderCallResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 15000);
+  try {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": params.apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: params.model,
+        max_tokens: 1024,
+        ...(params.systemInstruction ? { system: params.systemInstruction } : {}),
+        messages: params.messages,
+        temperature: 0.25,
+      }),
+    });
+    if (!res.ok) {
+      const errBody = redactSecretsFromText(await res.text().catch(() => ""));
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCategory: classifyHttpErrorCategory(res.status),
+        errorMessage: `Claude HTTP ${res.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+    const json = (await res.json()) as any;
+    const text = Array.isArray(json?.content)
+      ? json.content
+        .filter((b: any) => b?.type === "text" && typeof b?.text === "string")
+        .map((b: any) => b.text)
+        .join("\n")
+        .trim()
+      : "";
+    const usage = json?.usage;
+    const tokenUsage = usage
+      ? {
+        promptTokens: Number(usage.input_tokens ?? 0),
+        candidatesTokens: Number(usage.output_tokens ?? 0),
+        totalTokens: Number(usage.input_tokens ?? 0) + Number(usage.output_tokens ?? 0),
+      }
+      : undefined;
+    if (!text) {
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCategory: "tool_error",
+        errorMessage: "Empty Claude response",
+      };
+    }
+    return {
+      ok: true,
+      text,
+      statusCode: res.status,
+      errorCategory: "ok",
+      ...(tokenUsage ? { tokenUsage } : {}),
+    };
+  } catch (err: any) {
+    const isTimeout = err?.name === "AbortError";
+    return {
+      ok: false,
+      errorCategory: isTimeout ? "timeout" : "tool_error",
+      errorMessage: redactSecretsFromText(err?.message || "Claude network failure"),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiWithHeader(params: {
+  apiKey: string;
+  model: string;
+  contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }>;
+  systemInstruction?: string;
+  timeoutMs?: number;
+}): Promise<{
+  ok: boolean;
+  text?: string;
+  statusCode?: number;
+  errorCategory: AiProviderErrorCategory;
+  errorMessage?: string;
+  tokenUsage?: { promptTokens?: number; candidatesTokens?: number; totalTokens?: number };
+}> {
+  const cleanModel = String(params.model ?? "").replace(/^models\//, "").trim();
+  if (!cleanModel || /\s/.test(cleanModel)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      errorCategory: "tool_error",
+      errorMessage: `معرّف النموذج "${params.model}" يحتوي على مسافات وهو اسم عرض تسويقي وليس معرّف Google API الرسمي (مثل gemini-2.5-flash). اضغط «تحديث قائمة النماذج» لجلب المعرّفات الرسمية المعتمدة لمفتاحك.`,
+    };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 15000);
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": params.apiKey,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...(params.systemInstruction
+            ? { systemInstruction: { parts: [{ text: params.systemInstruction }] } }
+            : {}),
+          contents: params.contents,
+          generationConfig: { temperature: 0.25 },
+        }),
+      },
+    );
+    if (!res.ok) {
+      const errBody = redactSecretsFromText(await res.text().catch(() => ""));
+      const cat: AiProviderErrorCategory =
+        res.status === 401 || res.status === 403
+          ? "provider_key_rejected"
+          : res.status === 429
+            ? "quota_exceeded"
+            : "tool_error";
+      return {
+        ok: false,
+        statusCode: res.status,
+        errorCategory: cat,
+        errorMessage: `Gemini HTTP ${res.status}: ${errBody.slice(0, 180)}`,
+      };
+    }
+    const json = (await res.json()) as any;
+    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    const meta = json?.usageMetadata;
+    const tokenUsage = meta
+      ? {
+        promptTokens: Number(meta.promptTokenCount ?? 0),
+        candidatesTokens: Number(meta.candidatesTokenCount ?? 0),
+        totalTokens: Number(meta.totalTokenCount ?? 0),
+      }
+      : undefined;
+    if (!text) {
+      return { ok: false, statusCode: res.status, errorCategory: "tool_error", errorMessage: "Empty Gemini candidate" };
+    }
+    return {
+      ok: true,
+      text,
+      statusCode: res.status,
+      errorCategory: "ok",
+      ...(tokenUsage ? { tokenUsage } : {}),
+    };
+  } catch (err: any) {
+    const isTimeout = err?.name === "AbortError";
+    return {
+      ok: false,
+      errorCategory: isTimeout ? "timeout" : "tool_error",
+      errorMessage: redactSecretsFromText(err?.message || "Gemini network failure"),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const MAX_PROMPT_CHARS = 2000;
@@ -94,68 +402,98 @@ export const askAiEstimationServer = createServerFn({ method: "POST" })
       }
     }
 
-    const openAiKey = process.env["OPENAI_API_KEY"];
-    const geminiKey = process.env["GEMINI_API_KEY"] || process.env["AI_API_KEY"];
+    const requestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const t0 = Date.now();
+    const totalCount = data.totalBoqCount ?? boundedItems.length;
 
     const systemContext = [
       "You are Taqdiri AI Estimation Engineer specializing in Saudi Arabian construction tenders, CSI MasterFormat 01-33, and SAR cost buildup.",
       `Project: ${String(data.projectName).slice(0, 160)}${data.clientName ? ` (Client: ${String(data.clientName).slice(0, 120)})` : ""}`,
-      `BOQ Items: ${boundedItems.length}, Unpriced: ${data.unpricedCount}, Direct Cost SAR: ${Math.round(data.totalDirectCost)}`,
-      `Respond concisely in ${data.language === "en" ? "English" : "Arabic"} with practical Saudi contracting numbers.`,
-    ].join("\n");
+      `Total Eligible BOQ Items: ${totalCount} | Priced: ${data.pricedCount ?? Math.max(0, totalCount - data.unpricedCount)} | Unpriced: ${data.unpricedCount} | Direct Cost SAR: ${Math.round(data.totalDirectCost)}`,
+      data.toolSummaryText ? `Deterministic Project Tool Findings:\n${String(data.toolSummaryText).slice(0, 4000)}` : "",
+      `Respond concisely in ${data.language === "en" ? "English" : "Arabic"} with practical Saudi contracting numbers and never alter raw supplier prices unless explicitly reconciled.`,
+    ]
+      .filter(Boolean)
+      .join("\n");
 
-    if (openAiKey) {
-      try {
-        const res = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${openAiKey}`,
-          },
-          body: JSON.stringify({
-            model: process.env["OPENAI_MODEL"] || "gpt-4o-mini",
-            messages: [
-              { role: "system", content: systemContext },
-              { role: "user", content: cleanPrompt },
-            ],
-            temperature: 0.3,
-          }),
+    let providerFallbackReason: string | null = null;
+    let lastErrorCategory: AiProviderErrorCategory = "ok";
+    let lastStatusCode: number | null = null;
+
+    const { resolveRuntimeAiExecutionConfig } = await import("./ai-provider-server-store");
+    const runtimeCfg = await resolveRuntimeAiExecutionConfig({
+      bearerToken: bearerToken || undefined,
+    });
+
+    if (runtimeCfg.apiKey) {
+      const historyMessages = (data.conversationHistory ?? []).slice(-6).map((m) => ({
+        role: (m.sender === "user" ? "user" : "assistant") as "user" | "assistant",
+        content: String(m.text).slice(0, 1200),
+      }));
+
+      let callRes: ProviderCallResult;
+      if (runtimeCfg.provider === "gemini") {
+        callRes = await callGeminiWithHeader({
+          apiKey: runtimeCfg.apiKey,
+          model: runtimeCfg.model,
+          systemInstruction: systemContext,
+          contents: [
+            ...historyMessages.map((m) => ({
+              role: (m.role === "user" ? "user" : "model") as "user" | "model",
+              parts: [{ text: m.content }],
+            })),
+            { role: "user", parts: [{ text: cleanPrompt }] },
+          ],
         });
-        if (res.ok) {
-          const json = (await res.json()) as any;
-          const reply = json?.choices?.[0]?.message?.content?.trim();
-          if (reply) {
-            return { reply, provider: "openai", generatedAt: new Date().toISOString() };
-          }
-        }
-      } catch {
-        // Fall through cleanly to deterministic server audit engine
+      } else if (runtimeCfg.provider === "anthropic") {
+        callRes = await callAnthropicMessages({
+          apiKey: runtimeCfg.apiKey,
+          model: runtimeCfg.model,
+          systemInstruction: systemContext,
+          messages: [...historyMessages, { role: "user", content: cleanPrompt }],
+        });
+      } else {
+        const endpoint =
+          runtimeCfg.provider === "openrouter"
+            ? "https://openrouter.ai/api/v1/chat/completions"
+            : runtimeCfg.baseUrl || "https://api.openai.com/v1/chat/completions";
+        callRes = await callOpenAiCompatibleProvider({
+          providerLabel:
+            runtimeCfg.provider === "openrouter"
+              ? "OpenRouter"
+              : runtimeCfg.provider === "openai"
+                ? "OpenAI"
+                : "Custom AI",
+          endpointUrl: endpoint,
+          apiKey: runtimeCfg.apiKey,
+          model: runtimeCfg.model,
+          systemInstruction: systemContext,
+          messages: [...historyMessages, { role: "user", content: cleanPrompt }],
+        });
       }
-    }
 
-    if (geminiKey) {
-      try {
-        const model = process.env["GEMINI_MODEL"] || "gemini-2.5-flash";
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: `${systemContext}\n\nQuestion: ${cleanPrompt}` }] }],
-            }),
+      if (callRes.ok && callRes.text) {
+        return {
+          reply: callRes.text,
+          provider: runtimeCfg.provider,
+          generatedAt: new Date().toISOString(),
+          diagnostics: {
+            requestId,
+            provider: runtimeCfg.provider,
+            model: runtimeCfg.model,
+            errorCategory: "ok",
+            statusCode: callRes.statusCode ?? 200,
+            latencyMs: Date.now() - t0,
+            tokenUsage: callRes.tokenUsage ?? null,
           },
-        );
-        if (res.ok) {
-          const json = (await res.json()) as any;
-          const reply = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-          if (reply) {
-            return { reply, provider: "gemini", generatedAt: new Date().toISOString() };
-          }
-        }
-      } catch {
-        // Fall through cleanly to deterministic server audit engine
+        };
       }
+      lastErrorCategory = callRes.errorCategory;
+      lastStatusCode = callRes.statusCode ?? null;
+      providerFallbackReason = callRes.errorMessage ?? `${runtimeCfg.provider} fallback`;
+    } else {
+      lastErrorCategory = "provider_key_rejected";
+      providerFallbackReason = `مفتاح المزوّد (${runtimeCfg.provider}) غير مهيأ — تم استخدام محرك تقديري الحتمي.`;
     }
 
     // Server-side deterministic estimation audit engine fallback
@@ -224,9 +562,17 @@ export const askAiEstimationServer = createServerFn({ method: "POST" })
     }
 
     return {
-      reply,
+      reply: data.toolSummaryText ? `${data.toolSummaryText}\n\n${reply}` : reply,
       provider: "taqdiri-server-engine",
       generatedAt: new Date().toISOString(),
+      diagnostics: {
+        requestId,
+        provider: "taqdiri-server-engine",
+        errorCategory: lastErrorCategory,
+        statusCode: lastStatusCode,
+        latencyMs: Date.now() - t0,
+        fallbackReason: providerFallbackReason,
+      },
       citations: [
         ...unpriced.slice(0, 3).map((u) => ({
           kind: "evidence_gap" as const,
@@ -251,5 +597,447 @@ export const askAiEstimationServer = createServerFn({ method: "POST" })
           unit: tpl.unit,
         };
       }),
+    };
+  });
+
+export interface QuoteTranslationBatchRequest {
+  targetLang: "ar" | "en";
+  lines: Array<{ id: string; text: string }>;
+  customCorrections?: Record<string, string>;
+}
+
+export const translateQuoteLinesServer = createServerFn({ method: "POST" })
+  .inputValidator((input: QuoteTranslationBatchRequest) => input)
+  .handler(async ({ data }) => {
+    const { translateTechnicalCommercialLine } = await import("./quote-translator");
+    const bounded = Array.isArray(data.lines) ? data.lines.slice(0, 120) : [];
+    const results = bounded.map((line) => ({
+      id: line.id,
+      ...translateTechnicalCommercialLine({
+        text: line.text,
+        targetLang: data.targetLang,
+        ...(data.customCorrections ? { customCorrections: data.customCorrections } : {}),
+      }),
+    }));
+    return {
+      translatedAt: new Date().toISOString(),
+      results,
+    };
+  });
+
+async function resolveBearerTokenForServerFn(): Promise<string> {
+  try {
+    const { getRequestHeader } = await import("@tanstack/react-start/server");
+    const authHeader = getRequestHeader("authorization");
+    return authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+export const getAiProviderSettingsServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: Record<string, never> = {}) => input)
+  .handler(async () => {
+    const [bearerToken, { getAiProviderSettingsSnapshotServerStore }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    return getAiProviderSettingsSnapshotServerStore({ bearerToken: bearerToken || undefined });
+  });
+
+export const saveAiProviderSettingsServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      provider: AiProviderId;
+      model?: string;
+      displayLabel?: string;
+      baseUrl?: string | null;
+      apiKey?: string | null;
+      activate?: boolean;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const [bearerToken, { upsertAiProviderSettingsServerStore }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    return upsertAiProviderSettingsServerStore({
+      provider: data.provider,
+      model: data.model,
+      displayLabel: data.displayLabel,
+      baseUrl: data.baseUrl,
+      apiKey: data.apiKey,
+      activate: data.activate,
+      bearerToken: bearerToken || undefined,
+    });
+  });
+
+export const switchActiveAiProviderServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      provider: AiProviderId;
+      model?: string;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const [bearerToken, { switchActiveAiProviderServerStore }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    return switchActiveAiProviderServerStore({
+      provider: data.provider,
+      model: data.model,
+      bearerToken: bearerToken || undefined,
+    });
+  });
+
+export const deleteAiProviderKeyServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      provider: AiProviderId;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const [bearerToken, { deleteAiProviderKeyServerStore }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    return deleteAiProviderKeyServerStore({
+      provider: data.provider,
+      bearerToken: bearerToken || undefined,
+    });
+  });
+
+export const saveProviderModelsListServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      provider: AiProviderId;
+      models: string[];
+      resetToDefault?: boolean;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const [bearerToken, { saveCustomProviderModelsServerStore }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    return saveCustomProviderModelsServerStore({
+      provider: data.provider,
+      models: data.models,
+      resetToDefault: data.resetToDefault,
+      bearerToken: bearerToken || undefined,
+    });
+  });
+
+export const refreshProviderModelsServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: { provider: AiProviderId; scopeKey?: string }) => input)
+  .handler(async ({ data }) => {
+    const [
+      bearerToken,
+      { resolveRuntimeAiExecutionConfig },
+      { refreshProviderModelCatalog },
+    ] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+      import("./ai-model-discovery"),
+    ]);
+    const runtime = await resolveRuntimeAiExecutionConfig({
+      preferredProvider: data.provider,
+      bearerToken: bearerToken || undefined,
+    });
+    return refreshProviderModelCatalog({
+      provider: data.provider,
+      scopeKey: data.scopeKey,
+      apiKey: runtime.apiKey,
+    });
+  });
+
+export const getCachedProviderModelsServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: { provider: AiProviderId; scopeKey?: string }) => input)
+  .handler(async ({ data }) => {
+    const { getCachedProviderModelCatalog, refreshProviderModelCatalog } = await import("./ai-model-discovery");
+    const cached = await getCachedProviderModelCatalog({
+      provider: data.provider,
+      scopeKey: data.scopeKey,
+    });
+    if (
+      data.provider === "openrouter" &&
+      (!cached.expiresAt || Date.parse(cached.expiresAt) <= Date.now())
+    ) {
+      return refreshProviderModelCatalog({ provider: "openrouter", scopeKey: data.scopeKey });
+    }
+    return cached;
+  });
+
+export const getTaskRoutingPoliciesServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: Record<string, never> = {}) => input)
+  .handler(async () => {
+    const { getTaskRoutingPoliciesServerStore } = await import("./ai-task-policy-service");
+    return getTaskRoutingPoliciesServerStore();
+  });
+
+export const saveDraftTaskPolicyServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      taskType: AiTaskType;
+      allowedProviders: AiProviderId[];
+      primaryProvider: AiProviderId;
+      primaryModelId: string;
+      fallbackProvider?: AiProviderId | null;
+      fallbackModelId?: string | null;
+      freeOnlyMode?: boolean;
+      allowDataSharingWithProvider?: boolean;
+      anonymizeParties?: boolean;
+      budgetCapSar?: number | null;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const { saveDraftTaskPolicyServerStore } = await import("./ai-task-policy-service");
+    return saveDraftTaskPolicyServerStore(data);
+  });
+
+export const qualifyTaskModelServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      policyId?: string;
+      taskType: AiTaskType;
+      provider: AiProviderId;
+      modelId: string;
+      freeOnlyMode?: boolean;
+      allowDataSharingWithProvider?: boolean;
+    }) => input,
+  )
+  .handler(async ({ data }): Promise<{ policy: AiTaskRoutingPolicyDto; qualification: AiQualificationResult }> => {
+    const requestId = `qual-${Date.now().toString(36)}`;
+    const t0 = Date.now();
+    const [
+      bearerToken,
+      { resolveRuntimeAiExecutionConfig },
+      { getCachedProviderModelCatalog },
+      { evaluateTaskModelEligibility, recordQualificationResultServerStore },
+    ] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+      import("./ai-model-discovery"),
+      import("./ai-task-policy-service"),
+    ]);
+
+    const runtime = await resolveRuntimeAiExecutionConfig({
+      preferredProvider: data.provider,
+      bearerToken: bearerToken || undefined,
+    });
+    const catalog = await getCachedProviderModelCatalog({ provider: data.provider });
+    const elig = evaluateTaskModelEligibility({
+      taskType: data.taskType,
+      provider: data.provider,
+      modelId: data.modelId,
+      freeOnlyMode: Boolean(data.freeOnlyMode),
+      allowDataSharingWithProvider: data.allowDataSharingWithProvider !== false,
+      catalogSnapshot: catalog,
+    });
+
+    let connectionOk = false;
+    let taskSupported = elig.eligible;
+    let quotaAvailable = false;
+    let statusCode: number | null = null;
+    let message = elig.reason || "";
+
+    if (data.taskType === "pricing_apply") {
+      const qual: AiQualificationResult = {
+        provider: data.provider,
+        modelId: "taqdiri-estimation-calc",
+        taskType: data.taskType,
+        connectionOk: true,
+        taskSupported: true,
+        quotaAvailable: true,
+        qualified: true,
+        statusCode: 200,
+        latencyMs: Date.now() - t0,
+        message: "محرك الحسابات الحتمي مؤهل ومستعد دائماً.",
+        checkedAt: new Date().toISOString(),
+        requestId,
+      };
+      const policy = await recordQualificationResultServerStore({
+        policyId: data.policyId,
+        taskType: data.taskType,
+        result: qual,
+      });
+      return { policy, qualification: qual };
+    }
+
+    if (!runtime.apiKey) {
+      message = `مفتاح المزوّد (${data.provider}) غير مهيأ بعد — أضفه أولاً لاختبار الاتصال الفعلي.`;
+    } else {
+      const syntheticPrompt =
+        data.taskType === "boq_matching"
+          ? 'Return ONLY valid JSON: {"item_id":"sample-1","status":"EXACT_MATCH","candidate_version_id":"v1","evidence":["boq.scope"],"differences_ar":[],"requires_review":false}'
+          : "Reply with JSON {\"ok\":true} only.";
+
+      let probe: ProviderCallResult;
+      if (data.provider === "gemini") {
+        probe = await callGeminiWithHeader({
+          apiKey: runtime.apiKey,
+          model: data.modelId,
+          timeoutMs: 10000,
+          contents: [{ role: "user", parts: [{ text: syntheticPrompt }] }],
+        });
+      } else if (data.provider === "anthropic") {
+        probe = await callAnthropicMessages({
+          apiKey: runtime.apiKey,
+          model: data.modelId,
+          timeoutMs: 10000,
+          messages: [{ role: "user", content: syntheticPrompt }],
+        });
+      } else {
+        probe = await callOpenAiCompatibleProvider({
+          providerLabel: data.provider,
+          endpointUrl:
+            data.provider === "openrouter"
+              ? "https://openrouter.ai/api/v1/chat/completions"
+              : runtime.baseUrl || "https://api.openai.com/v1/chat/completions",
+          apiKey: runtime.apiKey,
+          model: data.modelId,
+          timeoutMs: 10000,
+          messages: [{ role: "user", content: syntheticPrompt }],
+        });
+      }
+
+      statusCode = probe.statusCode ?? null;
+      connectionOk = probe.ok || (probe.errorCategory !== "provider_key_rejected" && probe.errorCategory !== "timeout");
+      quotaAvailable = probe.errorCategory !== "quota_exceeded";
+
+      if (probe.ok && data.taskType === "boq_matching") {
+        const cleaned = (probe.text ?? "").replace(/^```(?:json)?|```$/gim, "").trim();
+        try {
+          const parsed = JSON.parse(cleaned);
+          taskSupported = elig.eligible && parsed && parsed.item_id === "sample-1";
+          if (!taskSupported && !message) {
+            message = "النموذج استجاب لكنه لم يلتزم بمخطط JSON المطلوب لمطابقة BOQ.";
+          }
+        } catch {
+          taskSupported = false;
+          message = "النموذج لم يرجع مخرج JSON صالحاً على المثال الاصطناعي لمطابقة BOQ.";
+        }
+      } else if (!probe.ok) {
+        connectionOk = probe.errorCategory === "quota_exceeded";
+        message = probe.errorMessage || `تعذر تأكيد الاتصال (${probe.errorCategory})`;
+      } else if (!message) {
+        message = "نجح الاتصال وتحقّقت صلاحية المهمة وتوفر الحصة.";
+      }
+    }
+
+    const qual: AiQualificationResult = {
+      provider: data.provider,
+      modelId: data.modelId,
+      taskType: data.taskType,
+      connectionOk,
+      taskSupported,
+      quotaAvailable,
+      qualified: connectionOk && taskSupported && quotaAvailable,
+      statusCode,
+      latencyMs: Date.now() - t0,
+      message,
+      checkedAt: new Date().toISOString(),
+      requestId,
+    };
+    const policy = await recordQualificationResultServerStore({
+      policyId: data.policyId,
+      taskType: data.taskType,
+      result: qual,
+    });
+    return { policy, qualification: qual };
+  });
+
+export const activateQualifiedTaskPolicyServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: { policyId: string }) => input)
+  .handler(async ({ data }) => {
+    const { activateQualifiedTaskPolicyServerStore } = await import("./ai-task-policy-service");
+    return activateQualifiedTaskPolicyServerStore({ policyId: data.policyId });
+  });
+
+export const rollbackTaskPolicyServerFn = createServerFn({ method: "POST" })
+  .inputValidator((input: { taskType: AiTaskType }) => input)
+  .handler(async ({ data }) => {
+    const { rollbackTaskPolicyServerStore } = await import("./ai-task-policy-service");
+    return rollbackTaskPolicyServerStore({ taskType: data.taskType });
+  });
+
+export const checkAiProviderHealthServer = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      projectId?: string;
+      provider?: AiProviderId;
+      model?: string;
+    }) => input,
+  )
+  .handler(async ({ data }): Promise<AiDiagnosticsInfo> => {
+    const requestId = `health-${Date.now().toString(36)}`;
+    const t0 = Date.now();
+    const [bearerToken, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+
+    const runtimeCfg = await resolveRuntimeAiExecutionConfig({
+      preferredProvider: data?.provider,
+      bearerToken: bearerToken || undefined,
+    });
+    const targetModel = data?.model?.trim() || runtimeCfg.model;
+
+    if (!runtimeCfg.apiKey) {
+      return {
+        requestId,
+        provider: "taqdiri-server-engine",
+        model: targetModel,
+        errorCategory: "provider_key_rejected",
+        statusCode: null,
+        latencyMs: Date.now() - t0,
+        fallbackReason: `مفتاح المزوّد (${runtimeCfg.provider}) غير مهيأ على الخادم — أضفه من إعدادات الـ AI داخل المنصة، والمحرك الحتمي للتدقيق والمقارنة نشط.`,
+      };
+    }
+
+    let ping: ProviderCallResult;
+    if (runtimeCfg.provider === "gemini") {
+      ping = await callGeminiWithHeader({
+        apiKey: runtimeCfg.apiKey,
+        model: targetModel,
+        timeoutMs: 8000,
+        contents: [{ role: "user", parts: [{ text: "Reply with OK only." }] }],
+      });
+    } else if (runtimeCfg.provider === "anthropic") {
+      ping = await callAnthropicMessages({
+        apiKey: runtimeCfg.apiKey,
+        model: targetModel,
+        timeoutMs: 8000,
+        messages: [{ role: "user", content: "Reply with OK only." }],
+      });
+    } else {
+      ping = await callOpenAiCompatibleProvider({
+        providerLabel:
+          runtimeCfg.provider === "openrouter"
+            ? "OpenRouter"
+            : runtimeCfg.provider === "openai"
+              ? "OpenAI"
+              : "Custom AI",
+        endpointUrl:
+          runtimeCfg.provider === "openrouter"
+            ? "https://openrouter.ai/api/v1/chat/completions"
+            : runtimeCfg.baseUrl || "https://api.openai.com/v1/chat/completions",
+        apiKey: runtimeCfg.apiKey,
+        model: targetModel,
+        timeoutMs: 8000,
+        messages: [{ role: "user", content: "Reply with OK only." }],
+      });
+    }
+
+    return {
+      requestId,
+      provider: ping.ok ? runtimeCfg.provider : "taqdiri-server-engine",
+      model: targetModel,
+      errorCategory: ping.errorCategory,
+      statusCode: ping.statusCode ?? null,
+      latencyMs: Date.now() - t0,
+      tokenUsage: ping.tokenUsage ?? null,
+      fallbackReason: ping.errorMessage ?? null,
     };
   });

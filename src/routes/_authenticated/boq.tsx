@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -26,7 +26,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { FolderPlus, Plus, Download, Layers, RefreshCw, Trash2, AlertTriangle, FileSpreadsheet, Copy } from "lucide-react";
+import { FolderPlus, Plus, Download, Layers, RefreshCw, Trash2, AlertTriangle, FileSpreadsheet, Copy, FileSearch } from "lucide-react";
+import { createBoqComparisonBatch } from "@/lib/boq-comparison-service";
+import { getTaskRoutingPoliciesServerFn } from "@/lib/ai-estimation-fn";
 import { CSI_DIVISIONS } from "@/lib/csi-divisions";
 import {
   DropdownMenu,
@@ -141,9 +143,11 @@ function buildTree(
 
 function BoqPage() {
   const { t, language } = useLanguage();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const [creatingComparison, setCreatingComparison] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeSheet, setActiveSheet] = useState<string>(() => {
     const saved = readWorkspaceViewState<BoqViewState>({
@@ -861,6 +865,45 @@ function BoqPage() {
                 </Link>
               )}
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="h-7 gap-1.5 text-[11px]"
+              disabled={creatingComparison || activeRows.length === 0}
+              onClick={async () => {
+                if (!projectId || creatingComparison) return;
+                setCreatingComparison(true);
+                try {
+                  const [{ data: u }, policies] = await Promise.all([
+                    estimationClient.auth.getUser(),
+                    getTaskRoutingPoliciesServerFn({ data: {} }).catch(() => null),
+                  ]);
+                  const boqPolicy = policies?.activeByTask?.boq_matching;
+                  const batch = await createBoqComparisonBatch({
+                    projectId,
+                    tenderId: activeTenderId ?? null,
+                    source: "boq_import",
+                    userId: u.user?.id ?? "local-estimator",
+                    taskPolicyId: boqPolicy?.id ?? null,
+                    taskPolicyVersion: boqPolicy?.versionNo ?? 1,
+                    pinnedProvider: boqPolicy?.primaryProvider ?? "taqdiri-server-engine",
+                    pinnedModelId: boqPolicy?.primaryModelId ?? "deterministic-matcher-v1",
+                    boqItems: activeRows as any[],
+                    paAnalyzedIds: new Set(paItems.map((p) => p.boq_item_id).filter(Boolean)),
+                  });
+                  toast.success("تم إنشاء دفعة مقارنة BOQ — جميع الاقتراحات بانتظار قرارك.");
+                  void navigate({ to: "/boq-comparison/$batchId", params: { batchId: batch.batch.id } });
+                } catch (err: any) {
+                  toast.error(err?.message || "تعذر تشغيل المقارنة");
+                } finally {
+                  setCreatingComparison(false);
+                }
+              }}
+            >
+              <FileSearch className="h-3.5 w-3.5" />
+              {creatingComparison ? "جاري المقارنة..." : "مقارنة ومراجعة البنود"}
+            </Button>
           </div>
         </div>
       </div>

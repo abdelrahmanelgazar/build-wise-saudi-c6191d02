@@ -21,6 +21,9 @@ dist-ssr
 .nitro
 *.local
 /data/*.sqlite*
+/data/ai-provider-secrets.local.json
+/data/ai-model-catalog.cache.json
+/data/ai-task-policies.local.json
 
 # Wrangler / Cloudflare
 .wrangler/

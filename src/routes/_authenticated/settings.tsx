@@ -25,7 +25,9 @@ import {
   Upload,
   RefreshCw,
   FolderArchive,
+  Bot,
 } from "lucide-react";
+import { AiProviderSettingsPanel } from "@/components/AiProviderSettingsPanel";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { useActiveProjectId } from "@/lib/active-project";
@@ -46,7 +48,15 @@ export const Route = createFileRoute("/_authenticated/settings")({
 
 function SettingsPage() {
   const { t, language, setLanguage } = useLanguage();
-  const [activeTab, setActiveTab] = useState("company");
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window !== "undefined") {
+      const paramTab = new URLSearchParams(window.location.search).get("tab");
+      if (paramTab && ["company", "permissions", "preferences", "backup", "ai"].includes(paramTab)) {
+        return paramTab;
+      }
+    }
+    return "company";
+  });
   const activeProjectId = useActiveProjectId();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -260,7 +270,7 @@ function SettingsPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="grid w-full grid-cols-4 max-w-lg">
+        <TabsList className="grid w-full grid-cols-5 max-w-2xl">
           <TabsTrigger value="company" className="gap-2">
             <Building2 className="h-4 w-4" />
             {t("settings.tabCompany", "الشركة")}
@@ -276,6 +286,10 @@ function SettingsPage() {
           <TabsTrigger value="backup" className="gap-2">
             <FolderArchive className="h-4 w-4" />
             {t("settings.tabBackup", "النسخ الاحتياطي")}
+          </TabsTrigger>
+          <TabsTrigger value="ai" className="gap-2">
+            <Bot className="h-4 w-4" />
+            {t("settings.tabAiAgents", "الذكاء الاصطناعي")}
           </TabsTrigger>
         </TabsList>
 
@@ -636,6 +650,11 @@ function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        {/* 5. Multi-Agent AI Providers & Keys */}
+        <TabsContent value="ai">
+          <AiProviderSettingsPanel />
         </TabsContent>
       </Tabs>
     </div>
