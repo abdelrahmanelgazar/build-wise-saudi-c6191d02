@@ -39,6 +39,7 @@ import { useRegisterPageActions } from "@/lib/workspace-page-actions";
 import { SupplierQuotesPanel } from "@/components/resources/supplier-quotes-panel";
 import { listAllPriceEvidence, syncKnowledgeFromDatabase } from "@/lib/knowledge-library-service";
 import { ProjectHierarchyTree, type HierarchySelection } from "@/components/knowledge/project-hierarchy-tree";
+import { readWorkspaceViewState, writeWorkspaceViewState } from "@/lib/workspace-view-state";
 
 type ResourceRow = Database["public"]["Tables"]["resources"]["Row"] & {
   name_en?: string | null;
@@ -126,8 +127,13 @@ function ResourcesPage() {
   const { t, language } = useLanguage();
   const navigate = useNavigate({ from: Route.fullPath });
   const { tab: rawSearchTab } = Route.useSearch();
-  const activeTab = normalizeQuotationTab(rawSearchTab);
+  const savedResView = readWorkspaceViewState<{ tab?: QuotationTab }>({ page: "resources" });
+  const activeTab = rawSearchTab ? normalizeQuotationTab(rawSearchTab) : savedResView?.tab ?? "all";
   const [tab, setTab] = useState<QuotationTab>(activeTab);
+
+  useEffect(() => {
+    writeWorkspaceViewState({ page: "resources" }, { tab });
+  }, [tab]);
   const [search, setSearch] = useState("");
   const [selectedDivisionFilter, setSelectedDivisionFilter] = useState<string>("all");
   const [hasDirtyForm, setHasDirtyForm] = useState(false);

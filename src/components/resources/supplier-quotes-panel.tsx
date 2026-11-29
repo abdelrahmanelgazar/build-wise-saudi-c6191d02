@@ -32,6 +32,7 @@ import {
 } from "@/lib/csi-assemblies-engine";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
 import { uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
+import { extractQuoteDraftFromFile, type ExtractedQuoteDraft } from "@/lib/quote-document-extractor";
 import type { Database } from "@/integrations/supabase/types";
 
 type SupplierQuote = Database["public"]["Tables"]["supplier_quotes"]["Row"];
@@ -57,6 +58,27 @@ export function SupplierQuotesPanel({
   const [transportIncluded, setTransportIncluded] = useState(true);
   const [deliveryTerms, setDeliveryTerms] = useState("تسليم موقع المشروع");
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
+  const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
+  const [extractingDraft, setExtractingDraft] = useState(false);
+
+  async function handleSelectQuoteFile(file: File | null) {
+    setQuoteAttachmentFile(file);
+    setExtractedDraft(null);
+    if (!file) return;
+    setExtractingDraft(true);
+    try {
+      const draft = await extractQuoteDraftFromFile(file);
+      setExtractedDraft(draft);
+      if (draft.supplierName && !supplierName.trim()) setSupplierName(draft.supplierName);
+      if (draft.quoteNo && !quoteNo.trim()) setQuoteNo(draft.quoteNo);
+      if (draft.taxBasis === "included") setVatIncluded(true);
+      if (draft.taxBasis === "excluded") setVatIncluded(false);
+    } catch {
+      toast.error("تعذر تحليل ملف العرض تلقائياً، يمكنك الحفظ وإدخال البنود يدوياً.");
+    } finally {
+      setExtractingDraft(false);
+    }
+  }
 
   // New line item modal state
   const [addItemForQuoteId, setAddItemForQuoteId] = useState<string | null>(null);
@@ -135,7 +157,25 @@ export function SupplierQuotesPanel({
         version_no: 1,
       });
       if (error) throw error;
+      if (extractedDraft && extractedDraft.lines.length > 0) {
+        const draftRows = extractedDraft.lines
+          .filter((l) => l.rawUnitPrice !== null)
+          .map((l) => ({
+            quote_id: quoteId,
+            specification: `${l.description} (${l.evidence.sheetName ?? `ص${l.evidence.pageNumber ?? 1}`}:${l.evidence.cellRef ?? `سطر ${l.evidence.rowNumber ?? 1}`})`,
+            pricing_unit: l.unit || "وحدة",
+            pack_size: 1,
+            pack_price: Number(l.effectiveComparisonRate ?? l.rawUnitPrice ?? 0),
+            unit_price: Number(l.effectiveComparisonRate ?? l.rawUnitPrice ?? 0),
+            scope_tag: "material_only" as const,
+            min_order_charge: l.conditionalCharges.reduce((s, c) => s + c.amount, 0),
+          }));
+        if (draftRows.length > 0) {
+          await estimationClient.from("supplier_quote_items").insert(draftRows);
+        }
+      }
       setQuoteAttachmentFile(null);
+      setExtractedDraft(null);
     },
     onSuccess: () => {
       toast.success("تم تسجيل عرض المورد بنجاح");
@@ -391,13 +431,45 @@ export function SupplierQuotesPanel({
                 <Input value={deliveryTerms} onChange={(e) => setDeliveryTerms(e.target.value)} className="mt-1 h-8 text-xs" />
               </div>
               <div>
-                <Label>مرفق مستند عرض المورد (PDF / Excel)</Label>
+                <Label>مرفق مستند عرض المورد (PDF / Excel / صورة)</Label>
                 <Input
                   type="file"
-                  accept=".pdf,.xlsx,.xls,.png,.jpg"
-                  onChange={(e) => setQuoteAttachmentFile(e.target.files?.[0] ?? null)}
+                  accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg"
+                  onChange={(e) => void handleSelectQuoteFile(e.target.files?.[0] ?? null)}
                   className="mt-1 h-8 text-xs"
                 />
+                {extractingDraft && (
+                  <p className="mt-1 text-[11px] text-primary">جاري استخراج بنود العرض وبصمة SHA-256...</p>
+                )}
+                {extractedDraft && (
+                  <div className="mt-2 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        المسودة المستخرجة ({extractedDraft.lines.length} سطر) ·{" "}
+                        <span className="font-mono text-[10px]">SHA-256: {extractedDraft.sha256.slice(0, 12)}</span>
+                      </span>
+                      <Badge variant="outline" className="text-[10px]">
+                        الضريبة: {extractedDraft.taxBasis === "included" ? "شاملة" : extractedDraft.taxBasis === "excluded" ? "غير شاملة" : "غير محددة"}
+                      </Badge>
+                    </div>
+                    {extractedDraft.warnings.map((w, i) => (
+                      <p key={i} className="text-amber-600">{w}</p>
+                    ))}
+                    {extractedDraft.lines.length > 0 && (
+                      <div className="max-h-28 overflow-y-auto space-y-1 pt-1">
+                        {extractedDraft.lines.slice(0, 6).map((l) => (
+                          <div key={l.id} className="flex items-center justify-between gap-2 rounded bg-background/60 px-2 py-1">
+                            <span className="truncate">{l.description} ({l.unit})</span>
+                            <span className="shrink-0 font-mono">
+                              {l.effectiveComparisonRate ?? l.rawUnitPrice ?? "—"} ر.س
+                              {l.evidence.cellRef ? ` [${l.evidence.cellRef}]` : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-4 pt-1">
                 <label className="flex items-center gap-1.5 cursor-pointer">

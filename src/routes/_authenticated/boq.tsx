@@ -1,6 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  readWorkspaceViewState,
+  writeWorkspaceViewState,
+  type BoqViewState,
+} from "@/lib/workspace-view-state";
 import { estimationClient } from "@/lib/estimation-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -120,9 +125,9 @@ function buildTree(
         } else {
           n.unitRate = roundUpRate(
             Number(n.material_cost ?? 0) +
-              Number(n.labor_cost ?? 0) +
-              Number(n.equipment_cost ?? 0) +
-              Number(n.subcontractor_cost ?? 0),
+            Number(n.labor_cost ?? 0) +
+            Number(n.equipment_cost ?? 0) +
+            Number(n.subcontractor_cost ?? 0),
           );
         }
         n.rolledTotal = n.unitRate * Number(n.quantity ?? 0);
@@ -140,8 +145,28 @@ function BoqPage() {
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [activeSheet, setActiveSheet] = useState<string>("");
+  const [activeSheet, setActiveSheet] = useState<string>(() => {
+    const saved = readWorkspaceViewState<BoqViewState>({
+      projectId: projectId ?? null,
+      page: `boq:${activeTenderId ?? "all"}`,
+    });
+    return saved?.activeSheet ?? "";
+  });
   const [cloningToTender, setCloningToTender] = useState(false);
+  const restoredBoqViewRef = useRef<string | null>(null);
+  const boqScopeKey = `${projectId ?? "none"}:${activeTenderId ?? "all"}`;
+
+  // Restore saved BOQ sheet when project/tender changes
+  useEffect(() => {
+    restoredBoqViewRef.current = null;
+    const saved = readWorkspaceViewState<BoqViewState>({
+      projectId: projectId ?? null,
+      page: `boq:${activeTenderId ?? "all"}`,
+    });
+    if (saved?.activeSheet) {
+      setActiveSheet(saved.activeSheet);
+    }
+  }, [projectId, activeTenderId]);
 
   useRegisterPageActions({
     pageKey: "boq",
@@ -216,7 +241,7 @@ function BoqPage() {
   const sheetNames = useMemo(() => {
     let names = Array.from(new Set(rows.map((r) => r.sheet_name || "Sheet1")));
     if (names.length === 0) names.push("Sheet1");
-    
+
     // Sort based on original excel_sheets_order if available
     const order = project?.excel_sheets_order;
     if (Array.isArray(order) && order.length > 0) {
@@ -234,12 +259,13 @@ function BoqPage() {
   }, [rows, project?.excel_sheets_order]);
 
   useEffect(() => {
+    if (rows.length === 0) return;
     if (!activeSheet && sheetNames.length > 0) {
       setActiveSheet(sheetNames[0] ?? "Sheet1");
     } else if (activeSheet && !sheetNames.includes(activeSheet) && sheetNames.length > 0) {
       setActiveSheet(sheetNames[0] ?? "Sheet1");
     }
-  }, [sheetNames, activeSheet]);
+  }, [rows.length, sheetNames, activeSheet]);
 
   const activeRows = useMemo(() => rows.filter(r => (r.sheet_name || "Sheet1") === activeSheet), [rows, activeSheet]);
 
@@ -354,12 +380,36 @@ function BoqPage() {
     return totals;
   }, [rows, sheetNames, paRates]);
 
-  useMemo(() => {
-    if (activeRows.length && expanded.size === 0) {
-      setExpanded(new Set(activeRows.filter((r) => r.is_group).map((r) => r.id)));
+  // Respect saved collapsedGroupIds (including empty expanded state when all groups were collapsed)
+  useEffect(() => {
+    if (!activeRows.length) return;
+    const sheetRestoreKey = `${boqScopeKey}:${activeSheet}`;
+    if (restoredBoqViewRef.current === sheetRestoreKey) return;
+    const saved = readWorkspaceViewState<BoqViewState>({
+      projectId: projectId ?? null,
+      page: `boq:${activeTenderId ?? "all"}`,
+    });
+    const allGroupIds = activeRows.filter((r) => r.is_group).map((r) => r.id);
+    if (saved && Array.isArray(saved.collapsedGroupIds)) {
+      const collapsedSet = new Set(saved.collapsedGroupIds);
+      setExpanded(new Set(allGroupIds.filter((id) => !collapsedSet.has(id))));
+    } else {
+      setExpanded(new Set(allGroupIds));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeRows.length]);
+    restoredBoqViewRef.current = sheetRestoreKey;
+  }, [activeRows, activeSheet, boqScopeKey, projectId, activeTenderId]);
+
+  useEffect(() => {
+    if (!activeSheet) return;
+    const sheetRestoreKey = `${boqScopeKey}:${activeSheet}`;
+    if (restoredBoqViewRef.current !== sheetRestoreKey) return;
+    const allGroupIds = activeRows.filter((r) => r.is_group).map((r) => r.id);
+    const collapsedGroupIds = allGroupIds.filter((id) => !expanded.has(id));
+    writeWorkspaceViewState<BoqViewState>(
+      { projectId: projectId ?? null, page: `boq:${activeTenderId ?? "all"}` },
+      { activeSheet, collapsedGroupIds },
+    );
+  }, [activeSheet, expanded, activeRows, boqScopeKey, projectId, activeTenderId]);
 
   const tree = useMemo(
     () =>

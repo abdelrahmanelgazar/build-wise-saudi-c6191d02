@@ -21,6 +21,7 @@ const TYPE_LABEL_AR: Record<ResourceType, string> = {
   labor: "عمالة",
   equipment: "معدات",
   subcontractor: "مقاول باطن",
+  quality_control: "الاختبارات وضبط الجودة",
 };
 
 const TYPE_LABEL_EN: Record<ResourceType, string> = {
@@ -28,6 +29,7 @@ const TYPE_LABEL_EN: Record<ResourceType, string> = {
   labor: "Labour",
   equipment: "Equipment",
   subcontractor: "Subcontractor",
+  quality_control: "Quality Control & Tests",
 };
 
 function computePaLineDirectCost(r: Partial<PaItem>): number {
@@ -86,7 +88,7 @@ export function buildPriceAnalysisExportRows(
 
   const direct = computeDirectUnitCost(mappedInputs).directUnitCost;
 
-  (["material", "equipment", "labor", "subcontractor"] as ResourceType[]).forEach((t) => {
+  (["material", "equipment", "labor", "subcontractor", "quality_control"] as ResourceType[]).forEach((t) => {
     const rows = items.filter((i) => i.resource_type === t);
     if (rows.length === 0) return;
     let sub = 0;

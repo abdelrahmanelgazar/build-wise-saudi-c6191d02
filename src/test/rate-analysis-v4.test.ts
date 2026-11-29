@@ -26,6 +26,17 @@ import { buildPriceAnalysisExportRows, buildStructuredRateBuildUpWorkbook } from
 import { buildDualModeOwnerWorkbook, verifyNoInternalLeakage } from "@/lib/excel-roundtrip";
 import { executeUnifiedSearch } from "@/lib/unified-search";
 import { parseExternalAnalysisWorkbook } from "@/lib/pa-import-engine";
+import {
+  clearAllWorkspaceViewStates,
+  readWorkspaceViewState,
+  writeWorkspaceViewState,
+} from "@/lib/workspace-view-state";
+import {
+  computeNormalizedQuoteComparison,
+  detectOutlierAgainstSamples,
+  extractQuoteDraftFromText,
+  extractQuoteDraftFromXlsxBuffer,
+} from "@/lib/quote-document-extractor";
 
 describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
   it("1. Wall Calibration Fixture: verifies SHA-256 and exact 6-markup cascaded vs additive_v2 math", () => {
@@ -558,5 +569,209 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
     expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.domain_outbox_events");
     expect(sql).toContain("CREATE OR REPLACE FUNCTION public.save_price_analysis_atomic");
     expect(sql).toContain("numeric(38,12)");
+  });
+
+  it("17. Inclusive vs Exclusive Waste Reconciliation, 8900 qty scaling & Labor Crew Rate", () => {
+    // 248.00 SAR/m3 inclusive of 5% waste => net 236.190476... + waste 11.809523... = 248.00
+    const inclusive = computeMaterialSplitCosts({
+      quantity: 1,
+      unitPrice: 248,
+      wastePct: 5,
+      isWasteInclusive: true,
+    });
+    expect(roundTo(inclusive.netCost, 2)).toBe(236.19);
+    expect(roundTo(inclusive.wasteCost, 2)).toBe(11.81);
+    expect(roundTo(inclusive.totalCost, 2)).toBe(248.0);
+
+    // 8,900 m3 scaling: 8900 * 248 = 2,207,200.00
+    expect(roundTo(inclusive.totalCost * 8900, 2)).toBe(2207200.0);
+
+    // 248.00 SAR/m3 exclusive of 5% waste => net 248.00 + waste 12.40 = 260.40
+    const exclusive = computeMaterialSplitCosts({
+      quantity: 1,
+      unitPrice: 248,
+      wastePct: 5,
+      isWasteInclusive: false,
+    });
+    expect(roundTo(exclusive.netCost, 2)).toBe(248.0);
+    expect(roundTo(exclusive.wasteCost, 2)).toBe(12.4);
+    expect(roundTo(exclusive.totalCost, 2)).toBe(260.4);
+
+    // Labor crew daily cost 600 / 20 m3/day = 30.00 SAR/m3
+    const direct = computeDirectUnitCost([
+      {
+        resource_type: "material",
+        quantity: 1,
+        unit_price: 248,
+        waste_pct: 5,
+        is_waste_inclusive: true,
+      },
+      {
+        resource_type: "labor",
+        quantity: 0.05,
+        unit_price: 600,
+      },
+    ]);
+    expect(roundTo(direct.materialCost, 2)).toBe(248.0);
+    expect(roundTo(direct.laborCost, 2)).toBe(30.0);
+    expect(roundTo(direct.directUnitCost, 2)).toBe(278.0);
+  });
+
+  it("18. 5th Direct Cost Component (quality_control): Batch/Pour Lot & Supplier-Included & Migration 000010", () => {
+    // 120 m3 @ 50 m3/set = 3 sets * 300 = 900 => 7.50 SAR/m3
+    const qc120 = computeDirectUnitCost([
+      {
+        resource_type: "quality_control",
+        quantity: 1,
+        unit_price: 300,
+        test_lot_size: 50,
+        boq_quantity: 120,
+      },
+    ]);
+    expect(qc120.qualityControlCost).toBe(7.5);
+    expect(qc120.directUnitCost).toBe(7.5);
+
+    // 100 m3 @ 50 m3/set = 2 sets * 300 = 600 => 6.00 SAR/m3
+    const qc100 = computeDirectUnitCost([
+      {
+        resource_type: "quality_control",
+        quantity: 1,
+        unit_price: 300,
+        test_lot_size: 50,
+        boq_quantity: 100,
+      },
+    ]);
+    expect(qc100.qualityControlCost).toBe(6.0);
+
+    // Included in supplier price => 0 direct cost
+    const qcIncluded = computeDirectUnitCost([
+      {
+        resource_type: "quality_control",
+        quantity: 1,
+        unit_price: 300,
+        test_lot_size: 50,
+        boq_quantity: 120,
+        included_in_supplier: true,
+      },
+    ]);
+    expect(qcIncluded.qualityControlCost).toBe(0);
+    expect(qcIncluded.directUnitCost).toBe(0);
+
+    const sqlPath = path.join(
+      process.cwd(),
+      "supabase",
+      "migrations",
+      "20261129000010_quality_control_and_inclusive_waste.sql",
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+    expect(sql).toContain("'quality_control'");
+    expect(sql).toContain("quality_control_cost");
+    expect(sql).toContain("is_waste_inclusive");
+  });
+
+  it("19. Session View-State Persistence: restores selected item, collapsed groups, scope & row selection", () => {
+    const store = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: { sessionStorage?: Storage } }).window;
+    const mockStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear() {
+        store.clear();
+      },
+      getItem(k: string) {
+        return store.get(k) ?? null;
+      },
+      key(index: number) {
+        return Array.from(store.keys())[index] ?? null;
+      },
+      removeItem(k: string) {
+        store.delete(k);
+      },
+      setItem(k: string, v: string) {
+        store.set(k, v);
+      },
+    };
+    if (!prevWindow) {
+      (globalThis as { window?: { sessionStorage?: Storage } }).window = { sessionStorage: mockStorage };
+    }
+
+    try {
+      clearAllWorkspaceViewStates();
+      const scope = { userId: "u-1", projectId: "proj-qc", page: "price-analysis", itemId: "item-1" };
+      writeWorkspaceViewState(scope, {
+        selectedItemId: "item-1",
+        activeTab: "resources",
+        collapsedGroups: ["equipment", "quality_control"],
+        displayScope: "unit",
+        selectedResourceId: "row-42",
+      });
+      const restored = readWorkspaceViewState<{
+        selectedItemId?: string;
+        activeTab?: string;
+        collapsedGroups?: string[];
+        displayScope?: string;
+        selectedResourceId?: string;
+      }>(scope);
+      expect(restored?.selectedItemId).toBe("item-1");
+      expect(restored?.collapsedGroups).toEqual(["equipment", "quality_control"]);
+      expect(restored?.displayScope).toBe("unit");
+      expect(restored?.selectedResourceId).toBe("row-42");
+      clearAllWorkspaceViewStates();
+      expect(readWorkspaceViewState(scope)).toBeNull();
+    } finally {
+      if (!prevWindow) {
+        delete (globalThis as { window?: { sessionStorage?: Storage } }).window;
+      }
+    }
+  });
+
+  it("20. Supplier Quote Document Extraction: XLSX/Text provenance, unknown VAT guard, conditional fees & outliers", () => {
+    // Unknown tax_basis must leave netExclVatPrice & effectiveComparisonRate null until resolved
+    const unknownVat = computeNormalizedQuoteComparison({
+      rawUnitPrice: 245,
+      taxBasis: "unknown",
+    });
+    expect(unknownVat.netExclVatPrice).toBeNull();
+    expect(unknownVat.effectiveComparisonRate).toBeNull();
+
+    // Conditional fees: 245 concrete + 35 pump + 20 cooling = 300 SAR/m3
+    const textDraft = extractQuoteDraftFromText({
+      fileName: "concrete-quote.pdf",
+      sha256: "abc123",
+      text: "غير شامل الضريبة VAT Excluded\nخرسانة جاهزة 40 ميجا (ضخ +35 تبريد +20) | م3 | 120 | 245 SAR\nالإجمالي | م3 | 120 | 36000",
+      homogeneousSamples: [295, 305, 300],
+    });
+    expect(textDraft.taxBasis).toBe("excluded");
+    expect(textDraft.lines.length).toBe(1); // Summary row "الإجمالي" excluded
+    expect(textDraft.lines[0]!.rawUnitPrice).toBe(245);
+    expect(textDraft.lines[0]!.conditionalCharges.length).toBe(2);
+    expect(textDraft.lines[0]!.effectiveComparisonRate).toBe(300);
+    expect(textDraft.lines[0]!.isOutlier).toBe(false);
+
+    // Outlier detection (>35% deviation)
+    const outlierCheck = detectOutlierAgainstSamples(500, [295, 305, 300]);
+    expect(outlierCheck.isOutlier).toBe(true);
+
+    // XLSX extraction with Arabic numerals & cell evidence
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["المورد: مصنع الخرسانة", "شامل الضريبة"],
+      ["الوصف", "الوحدة", "الكمية", "السعر"],
+      ["خرسانة مسلحة ٤٠ ميجا", "م3", "١٠٠", "287.50"],
+      ["الإجمالي", "", "", "28750"],
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, "Quote");
+    const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    const xlsxDraft = extractQuoteDraftFromXlsxBuffer({
+      fileName: "quote.xlsx",
+      sha256: "def456",
+      buffer: buf,
+    });
+    expect(xlsxDraft.supplierName).toContain("مصنع الخرسانة");
+    expect(xlsxDraft.taxBasis).toBe("included");
+    expect(xlsxDraft.lines.length).toBe(1);
+    expect(xlsxDraft.lines[0]!.netExclVatPrice).toBeCloseTo(250, 2);
+    expect(xlsxDraft.lines[0]!.evidence.cellRef).toBe("D3");
   });
 });

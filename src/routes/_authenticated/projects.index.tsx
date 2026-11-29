@@ -59,6 +59,7 @@ import {
   TENDER_STATUS_META,
 } from "@/types/client-tender";
 import { transitionTenderStatus } from "@/lib/client-tender-service";
+import { readWorkspaceViewState, writeWorkspaceViewState } from "@/lib/workspace-view-state";
 
 type Project = Database["public"]["Tables"]["projects"]["Row"];
 type Status = Database["public"]["Enums"]["project_status"];
@@ -109,10 +110,19 @@ function ProjectsIndex() {
   const { company: urlCompany, new: urlNew } = Route.useSearch();
 
   // View mode: cards (default) | table | tenders | pipeline
-  const [viewMode, setViewMode] = useState<"table" | "cards" | "tenders" | "pipeline">("cards");
+  const savedProjectsView = readWorkspaceViewState<{
+    viewMode?: "table" | "cards" | "tenders" | "pipeline";
+    search?: string;
+    statusFilter?: Status | "all";
+    clientFilter?: string;
+    groupByClient?: boolean;
+  }>({ page: "projects" });
+  const [viewMode, setViewMode] = useState<"table" | "cards" | "tenders" | "pipeline">(savedProjectsView?.viewMode ?? "cards");
 
   // Filters
-  const [search, setSearch] = useState(urlCompany && urlCompany !== "شركة غير محددة" ? urlCompany : "");
+  const [search, setSearch] = useState(
+    urlCompany && urlCompany !== "شركة غير محددة" ? urlCompany : savedProjectsView?.search ?? "",
+  );
 
   useEffect(() => {
     if (urlCompany !== undefined) {
@@ -128,11 +138,18 @@ function ProjectsIndex() {
       await qc.invalidateQueries({ queryKey: ["projects"] });
     },
   });
-  const [statusFilter, setStatusFilter] = useState<Status | "all">("all");
-  const [clientFilter, setClientFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<Status | "all">(savedProjectsView?.statusFilter ?? "all");
+  const [clientFilter, setClientFilter] = useState<string>(savedProjectsView?.clientFilter ?? "all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
-  const [groupByClient, setGroupByClient] = useState(false);
+  const [groupByClient, setGroupByClient] = useState(savedProjectsView?.groupByClient ?? false);
+
+  useEffect(() => {
+    writeWorkspaceViewState(
+      { page: "projects" },
+      { viewMode, search, statusFilter, clientFilter, groupByClient },
+    );
+  }, [viewMode, search, statusFilter, clientFilter, groupByClient]);
   const [expandedClients, setExpandedClients] = useState<Set<string>>(new Set());
 
   // Transition dialog state

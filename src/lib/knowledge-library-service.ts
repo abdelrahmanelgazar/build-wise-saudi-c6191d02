@@ -99,7 +99,7 @@ export interface PriceEvidenceEntry {
   tender_id?: string | null;
   boq_item_id?: string | null;
   source_analysis_line_id?: string | null;
-  resource_type: "material" | "labor" | "equipment" | "subcontractor";
+  resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
   material_category?: "primary" | "accessory" | null;
   csi_division: string;
   title_ar: string;
@@ -337,13 +337,13 @@ export async function previewSaveAnalysisAsTemplate(params: {
     captured_at: new Date().toISOString(),
     ...(mk
       ? {
-          historical_markups: {
-            indirect_pct: Number(mk["indirect_pct"] ?? 0),
-            overhead_pct: Number(mk["overhead_pct"] ?? 0),
-            risk_pct: Number(mk["risk_pct"] ?? 0),
-            profit_pct: Number(mk["profit_pct"] ?? 0),
-          },
-        }
+        historical_markups: {
+          indirect_pct: Number(mk["indirect_pct"] ?? 0),
+          overhead_pct: Number(mk["overhead_pct"] ?? 0),
+          risk_pct: Number(mk["risk_pct"] ?? 0),
+          profit_pct: Number(mk["profit_pct"] ?? 0),
+        },
+      }
       : {}),
   };
 
@@ -773,7 +773,7 @@ export async function publishSelectedResourcesToPriceLibrary(
       resource_id?: string | null;
       supplier_quote_id?: string | null;
       quote_item_id?: string | null;
-      resource_type: "material" | "labor" | "equipment" | "subcontractor";
+      resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
       material_category?: "primary" | "accessory" | null;
       description_ar: string;
       description_en?: string | null;
@@ -1081,8 +1081,8 @@ export function queryKnowledgeTemplatesTree(params?: {
       case "by_project":
         return Boolean(
           r.categoryType === "project_item" ||
-            r.template.source_project_id ||
-            r.sourceContext?.project_id,
+          r.template.source_project_id ||
+          r.sourceContext?.project_id,
         );
       case "indirect_cost":
         return r.categoryType === "indirect_cost" || csiDivisionCode(r.template.division) === "01";

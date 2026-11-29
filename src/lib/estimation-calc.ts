@@ -14,14 +14,18 @@ import {
 } from "./decimal-math";
 
 export interface ResourceCostInput {
-  resource_type: "material" | "labor" | "equipment" | "subcontractor";
+  resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
   quantity: number;
   unit_price: number;
   waste_pct?: number; // e.g. 5 for 5%
+  is_waste_inclusive?: boolean; // When true, unit_price * quantity already includes waste_pct; net & waste are extracted from total
   reuse_cycles?: number; // Number of reuse cycles (e.g. 8 uses for formwork plywood); divides gross material consumption
   productivity?: number; // units per period
   material_category?: "primary" | "accessory"; // Subcategory for materials per Phase 2
   unit_conversion_factor?: number; // Purchase-to-consumption conversion applied before qty * price
+  test_lot_size?: number; // QC batch lot size (e.g. 1 set per 50 m³)
+  boq_quantity?: number; // BOQ item quantity for batch QC allocation per unit
+  included_in_supplier?: boolean; // QC test covered inside supplier/subcontractor offer (0 direct addition)
 }
 
 export type PriceAnalysisItemRow = ResourceCostInput & {
@@ -156,6 +160,7 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
   laborCost: number;
   equipmentCost: number;
   subcontractorCost: number;
+  qualityControlCost: number;
   directUnitCost: number;
 } {
   let materialCost = 0;
@@ -164,6 +169,7 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
   let laborCost = 0;
   let equipmentCost = 0;
   let subcontractorCost = 0;
+  let qualityControlCost = 0;
 
   for (const item of items) {
     const conv = Number(item.unit_conversion_factor) > 0 ? Number(item.unit_conversion_factor) : 1;
@@ -172,17 +178,20 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
     const waste = Number(item.waste_pct) || 0;
     const productivity = Number(item.productivity) || 0;
     const resType = item.resource_type || (item as any).cost_type;
-    const cat = item.material_category || (item as any).cell_styles?.material_category;
+    const cs = ((item as any).cell_styles ?? {}) as Record<string, unknown>;
+    const cat = item.material_category || cs["material_category"];
 
     let cost = 0;
     if (resType === "material") {
-      // Split net & waste from same record:
-      // netCost = (Q * P) / N, wasteCost = (Q * (waste/100) * P) / N
-      const rawCycles = Number(item.reuse_cycles ?? (item as any).cell_styles?.reuse_cycles ?? 1);
-      const reuseCycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
-      const netCost = (qty * price) / reuseCycles;
-      const wasteCost = (qty * (waste / 100) * price) / reuseCycles;
-      cost = netCost + wasteCost;
+      const split = computeMaterialSplitCosts({
+        quantity: Number(item.quantity) || 0,
+        unitPrice: price,
+        wastePct: waste,
+        isWasteInclusive: Boolean(item.is_waste_inclusive ?? cs["is_waste_inclusive"]),
+        reuseCycles: Number(item.reuse_cycles ?? cs["reuse_cycles"] ?? 1),
+        unitConversionFactor: conv,
+      });
+      cost = split.totalCost;
       materialCost += cost;
       if (cat === "accessory") {
         accessoryMaterialCost += cost;
@@ -200,10 +209,26 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
     } else if (resType === "subcontractor") {
       cost = qty * price;
       subcontractorCost += cost;
+    } else if (resType === "quality_control") {
+      const includedInSupplier = Boolean(item.included_in_supplier ?? cs["included_in_supplier"]);
+      if (includedInSupplier) {
+        cost = 0;
+      } else {
+        const lotSize = Number(item.test_lot_size ?? cs["test_lot_size"] ?? 0);
+        const boqQty = Number(item.boq_quantity ?? cs["boq_quantity"] ?? 0);
+        if (lotSize > 0 && boqQty > 0) {
+          const setsCount = Math.ceil(boqQty / lotSize);
+          cost = (setsCount * price) / boqQty;
+        } else {
+          cost = qty * price;
+        }
+      }
+      qualityControlCost += cost;
     }
   }
 
-  const directUnitCost = materialCost + laborCost + equipmentCost + subcontractorCost;
+  const directUnitCost =
+    materialCost + laborCost + equipmentCost + subcontractorCost + qualityControlCost;
 
   return {
     materialCost: roundTo(materialCost, 4),
@@ -212,18 +237,21 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
     laborCost: roundTo(laborCost, 4),
     equipmentCost: roundTo(equipmentCost, 4),
     subcontractorCost: roundTo(subcontractorCost, 4),
+    qualityControlCost: roundTo(qualityControlCost, 4),
     directUnitCost: roundTo(directUnitCost, 4),
   };
 }
 
 /**
- * Computes explicit split Net & Waste parts from a single material record (Line 191 of plan).
- * netCost = (Q * P) / N, wasteCost = (Q * (wastePct/100) * P) / N.
+ * Computes explicit split Net & Waste parts from a single material record (Lines 191 & 298 of plan).
+ * - Exclusive (`isWasteInclusive = false`): netCost = (Q * P) / N, wasteCost = (Q * w * P) / N.
+ * - Inclusive (`isWasteInclusive = true`): total = (Q * P) / N, netCost = total / (1 + w), wasteCost = total - netCost.
  */
 export function computeMaterialSplitCosts(params: {
   quantity: number;
   unitPrice: number;
   wastePct?: number;
+  isWasteInclusive?: boolean;
   reuseCycles?: number;
   unitConversionFactor?: number;
 }): {
@@ -241,6 +269,24 @@ export function computeMaterialSplitCosts(params: {
   const q = (Number(params.quantity) || 0) * conv;
   const p = Number(params.unitPrice) || 0;
   const w = Math.max(0, Number(params.wastePct ?? 0)) / 100;
+
+  if (params.isWasteInclusive && w > 0) {
+    const totalCost = (q * p) / reuseCycles;
+    const netCost = totalCost / (1 + w);
+    const wasteCost = totalCost - netCost;
+    const loadedQty = q / reuseCycles;
+    const netQty = loadedQty / (1 + w);
+    const wasteQty = loadedQty - netQty;
+    return {
+      netQty,
+      wasteQty,
+      loadedQty,
+      netCost,
+      wasteCost,
+      totalCost,
+      reuseCycles,
+    };
+  }
 
   const netQty = q / reuseCycles;
   const wasteQty = (q * w) / reuseCycles;

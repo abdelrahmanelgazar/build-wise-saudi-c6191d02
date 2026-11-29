@@ -13,6 +13,7 @@
 | 7 | — (جديد للتصليد وتجهيز التقديم) | `20261126000007_assurance_hardening_and_staging.sql` | جدول تجهيز التقديم `submission_stagings`، توحيد توقيع `submit_tender_version`، حماية الإصدار المقفل، وRPC حفظ المكتبة الذري |
 | 8 | — (جديد لمحرر التحليل ومقايسة المالك V4) | `20261128000008_rate_analysis_v4_and_owner_boq.sql` | معاملات التحليل والمراجعات، النسب الست، خرائط الاستيراد المرنة، وخط الأساس لرقابة التكلفة |
 | 9 | — (جديد للحفظ الذري والمخرجات) | `20261129000009_atomic_pa_save_and_outbox.sql` | جدول أحداث `domain_outbox_events` وRPC الخادم الذري `save_price_analysis_atomic` بدقة `NUMERIC(38,12)` |
+| 10 | — (جديد لضبط الجودة والهالك الشامل) | `20261129000010_quality_control_and_inclusive_waste.sql` | إضافة نوع المورد `quality_control` وعمود `quality_control_cost` ودعم الهالك الشامل في `save_price_analysis_atomic` |
 
 ## أوامر التنفيذ في بيئة التجربة ثم الإنتاج
 

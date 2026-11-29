@@ -88,6 +88,7 @@ import {
 import { ProjectHierarchyTree, type HierarchySelection } from "@/components/knowledge/project-hierarchy-tree";
 import type { Database } from "@/integrations/supabase/types";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
+import { readWorkspaceViewState, writeWorkspaceViewState } from "@/lib/workspace-view-state";
 
 type BoqRow = Database["public"]["Tables"]["boq_items"]["Row"];
 const resourceLabels = {
@@ -125,11 +126,27 @@ function ItemBreakdownLibraryPage() {
     queryKeys: [["boq_items", projectId]],
   });
 
-  const [search, setSearch] = useState("");
-  const [selectedDivision, setSelectedDivision] = useState<string>("all");
-  const [libraryView, setLibraryView] = useState<KnowledgeTemplateCategory>(urlView ?? "overview");
-  const [activeTab, setActiveTab] = useState<"library" | "qto" | "coverage">("library");
+  const savedLibView = readWorkspaceViewState<{
+    search?: string;
+    selectedDivision?: string;
+    libraryView?: KnowledgeTemplateCategory;
+    activeTab?: "library" | "qto" | "coverage";
+  }>({ page: "item-breakdown-library" });
+
+  const [search, setSearch] = useState(savedLibView?.search ?? "");
+  const [selectedDivision, setSelectedDivision] = useState<string>(savedLibView?.selectedDivision ?? "all");
+  const [libraryView, setLibraryView] = useState<KnowledgeTemplateCategory>(
+    urlView ?? savedLibView?.libraryView ?? "overview",
+  );
+  const [activeTab, setActiveTab] = useState<"library" | "qto" | "coverage">(savedLibView?.activeTab ?? "library");
   const [templates, setTemplates] = useState<BreakdownTemplate[]>(() => getAllBreakdownTemplates());
+
+  useEffect(() => {
+    writeWorkspaceViewState(
+      { page: "item-breakdown-library" },
+      { search, selectedDivision, libraryView, activeTab },
+    );
+  }, [search, selectedDivision, libraryView, activeTab]);
 
   useEffect(() => {
     if (urlView) {
@@ -1713,7 +1730,13 @@ function ItemBreakdownLibraryPage() {
                 <tbody>
                   {previewTemplate.items.map((item) => (
                     <tr key={item.id} className="border-t">
-                      <td className="p-2">{t(resourceLabels[item.resource_type])}</td>
+                      <td className="p-2">
+                        {item.resource_type === "quality_control"
+                          ? isEn
+                            ? "Quality Control & Testing"
+                            : "الاختبارات وضبط الجودة"
+                          : t(resourceLabels[item.resource_type])}
+                      </td>
                       <td className="p-2">
                         {(isEn ? item.description_en : item.description_ar) || item.description_ar || item.description_en}
                         {item.notes && <div className="text-xs text-muted-foreground">{item.notes}</div>}

@@ -45,6 +45,7 @@ export type Database = {
           sheet_name: string | null
           sort_order: number
           subcontractor_cost: number | null
+          quality_control_cost: number | null
           tender_id: string | null
           total_cell_ref: string | null
           unit: string | null
@@ -81,6 +82,7 @@ export type Database = {
           sheet_name?: string | null
           sort_order?: number
           subcontractor_cost?: number | null
+          quality_control_cost?: number | null
           tender_id?: string | null
           total_cell_ref?: string | null
           unit?: string | null
@@ -117,6 +119,7 @@ export type Database = {
           sheet_name?: string | null
           sort_order?: number
           subcontractor_cost?: number | null
+          quality_control_cost?: number | null
           tender_id?: string | null
           total_cell_ref?: string | null
           unit?: string | null
@@ -1336,7 +1339,7 @@ export type Database = {
         | "construction_complete"
         | "finished"
         | "closed"
-      resource_type: "material" | "labor" | "equipment" | "subcontractor"
+      resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control"
     }
     CompositeTypes: {
       [_ in never]: never
@@ -1479,7 +1482,7 @@ export const Constants = {
         "finished",
         "closed",
       ],
-      resource_type: ["material", "labor", "equipment", "subcontractor"],
+      resource_type: ["material", "labor", "equipment", "subcontractor", "quality_control"],
     },
   },
 } as const

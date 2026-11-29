@@ -8,7 +8,7 @@ import { CSI_V2_EXPANSION_ASSEMBLIES } from "./csi-v2-expansion-assemblies";
 import { CSI_CONCRETE_ELEMENTS_ASSEMBLIES } from "./csi-concrete-elements-assemblies";
 import type { Database } from "@/integrations/supabase/types";
 
-export type BreakdownResourceType = "material" | "labor" | "equipment" | "subcontractor";
+export type BreakdownResourceType = "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
 
 export interface BreakdownResourceItem {
   id: string;

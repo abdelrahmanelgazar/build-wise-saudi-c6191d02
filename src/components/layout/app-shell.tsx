@@ -1,6 +1,7 @@
 import taqdiriMark from "@/assets/taqdiri-mark.svg";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
+import { clearAllWorkspaceViewStates } from "@/lib/workspace-view-state";
 import {
   Calculator,
   LayoutDashboard,
@@ -367,6 +368,7 @@ function AppShellInner({ children }: { children: ReactNode }) {
   const recentProjects = useMemo(() => projects.slice(0, 5), [projects]);
 
   async function handleSignOut() {
+    clearAllWorkspaceViewStates();
     await queryClient.cancelQueries();
     queryClient.clear();
     await supabase.auth.signOut();

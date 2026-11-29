@@ -24,6 +24,11 @@ import { useLanguage } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
+import {
+  readWorkspaceViewState,
+  writeWorkspaceViewState,
+  type PriceAnalysisViewState,
+} from "@/lib/workspace-view-state";
 
 type BoqRow = Database["public"]["Tables"]["boq_items"]["Row"];
 
@@ -155,12 +160,19 @@ function PriceAnalysisPage() {
 
   const boqItems = scopeRowsByTender(allBoqItems, activeTenderId);
 
-  // Auto-pick first item if none selected and items exist
+  // Auto-pick saved session item (or first item) if none selected and items exist
   useEffect(() => {
     if (!selectedId && boqItems.length > 0) {
-      setSelectedId(boqItems[0]?.id ?? null);
+      const saved = readWorkspaceViewState<PriceAnalysisViewState>({
+        projectId,
+        page: "price-analysis",
+      });
+      const restored = saved?.selectedItemId
+        ? boqItems.find((b) => b.id === saved.selectedItemId)
+        : undefined;
+      setSelectedId(restored?.id ?? boqItems[0]?.id ?? null);
     }
-  }, [boqItems, selectedId]);
+  }, [boqItems, selectedId, projectId]);
 
   // Synchronize search param
   useEffect(() => {
@@ -174,6 +186,13 @@ function PriceAnalysisPage() {
 
   const handleSelectItem = (itemRow: BoqRow) => {
     setSelectedId(itemRow.id);
+    writeWorkspaceViewState<PriceAnalysisViewState>(
+      { projectId, page: "price-analysis" },
+      {
+        ...(readWorkspaceViewState<PriceAnalysisViewState>({ projectId, page: "price-analysis" }) ?? {}),
+        selectedItemId: itemRow.id,
+      },
+    );
     navigate({ search: { item: itemRow.id }, replace: true });
     setMobileSidebarOpen(false);
   };

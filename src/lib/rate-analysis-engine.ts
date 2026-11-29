@@ -495,7 +495,7 @@ export function computeCostControlVariance(params: {
 
 // ── 5. Loaded Resource Consumption & Dependent Parameter Preview ──────────────
 export function computeLoadedResourceConsumption(params: {
-  resourceType: "material" | "labor" | "equipment" | "subcontractor";
+  resourceType: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
   netQty: number;
   wastePct?: number;
   reuseCycles?: number;
@@ -535,7 +535,7 @@ export function previewParameterImpact(params: {
   items: Array<{
     id: string;
     description_ar: string;
-    resource_type: "material" | "labor" | "equipment" | "subcontractor";
+    resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
     quantity: number;
     waste_pct?: number | null;
     unit_price: number;

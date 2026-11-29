@@ -18,6 +18,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
   labor_cost: number;
   equipment_cost: number;
   subcontractor_cost: number;
+  quality_control_cost: number;
   rate_source: BoqRateSource;
   pricing_status: BoqPricingStatus;
 }> {
@@ -29,7 +30,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
     estimationClient
       .from("boq_items")
       .select(
-        "material_cost, labor_cost, equipment_cost, subcontractor_cost, manual_unit_price, is_included_elsewhere, rate_source, imported_unit_rate",
+        "quantity, material_cost, labor_cost, equipment_cost, subcontractor_cost, manual_unit_price, is_included_elsewhere, rate_source, imported_unit_rate",
       )
       .eq("id", boqItemId)
       .maybeSingle(),
@@ -38,8 +39,12 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
   if (paRes.error) throw paRes.error;
   if (boqRes.error) throw boqRes.error;
 
-  const rows = (paRes.data as ResourceCostInput[] | null) ?? [];
   const boq = (boqRes.data as Record<string, any> | null) ?? {};
+  const boqQty = Number(boq["quantity"] ?? 0);
+  const rows = ((paRes.data as ResourceCostInput[] | null) ?? []).map((r) => ({
+    ...r,
+    boq_quantity: boqQty,
+  }));
 
   const hasManual = Number(boq["manual_unit_price"] ?? 0) > 0;
   const isIncluded = Boolean(boq["is_included_elsewhere"]);
@@ -75,6 +80,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
     labor_cost: rows.length > 0 ? breakdown.laborCost : 0,
     equipment_cost: rows.length > 0 ? breakdown.equipmentCost : 0,
     subcontractor_cost: rows.length > 0 ? breakdown.subcontractorCost : 0,
+    quality_control_cost: rows.length > 0 ? breakdown.qualityControlCost : 0,
     rate_source,
     pricing_status,
     ...(preservedImported != null ? { imported_unit_rate: preservedImported } : {}),
@@ -82,7 +88,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
 
   const { error: updErr } = await estimationClient
     .from("boq_items")
-    .update(patch)
+    .update(patch as any)
     .eq("id", boqItemId);
 
   if (updErr) throw updErr;
@@ -91,6 +97,7 @@ export async function syncBoqItemBreakdownFromPa(boqItemId: string): Promise<{
     labor_cost: patch.labor_cost,
     equipment_cost: patch.equipment_cost,
     subcontractor_cost: patch.subcontractor_cost,
+    quality_control_cost: patch.quality_control_cost,
     rate_source,
     pricing_status,
   };

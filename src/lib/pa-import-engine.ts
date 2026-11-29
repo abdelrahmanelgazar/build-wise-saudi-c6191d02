@@ -21,7 +21,7 @@ import {
 } from "@/lib/rate-analysis-engine";
 import { computeSha256Hex } from "@/lib/submission-storage";
 
-export type ResourceType = "material" | "labor" | "equipment" | "subcontractor";
+export type ResourceType = "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
 export type ImportPurpose = "editable_direct" | "subcontractor_lump" | "historical_selling_reference";
 export type ImportRowClass = "parameter" | "resource" | "subtotal" | "commercial_summary" | "note";
 

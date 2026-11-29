@@ -1043,7 +1043,7 @@ export function computeQuoteRevisionImpact(
     id: string;
     boq_item_id: string;
     description_ar: string;
-    resource_type: "material" | "labor" | "equipment" | "subcontractor";
+    resource_type: "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
     quantity: number;
     waste_pct?: number | null;
     unit_price: number;
