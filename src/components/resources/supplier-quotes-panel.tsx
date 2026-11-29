@@ -60,14 +60,18 @@ export function SupplierQuotesPanel({
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
   const [extractingDraft, setExtractingDraft] = useState(false);
+  const [ocrProgressMessage, setOcrProgressMessage] = useState<string>("");
 
   async function handleSelectQuoteFile(file: File | null) {
     setQuoteAttachmentFile(file);
     setExtractedDraft(null);
+    setOcrProgressMessage("");
     if (!file) return;
     setExtractingDraft(true);
     try {
-      const draft = await extractQuoteDraftFromFile(file);
+      const draft = await extractQuoteDraftFromFile(file, [], (ev) => {
+        setOcrProgressMessage(ev.message);
+      });
       setExtractedDraft(draft);
       if (draft.supplierName && !supplierName.trim()) setSupplierName(draft.supplierName);
       if (draft.quoteNo && !quoteNo.trim()) setQuoteNo(draft.quoteNo);
@@ -77,6 +81,7 @@ export function SupplierQuotesPanel({
       toast.error("تعذر تحليل ملف العرض تلقائياً، يمكنك الحفظ وإدخال البنود يدوياً.");
     } finally {
       setExtractingDraft(false);
+      setOcrProgressMessage("");
     }
   }
 
@@ -439,7 +444,9 @@ export function SupplierQuotesPanel({
                   className="mt-1 h-8 text-xs"
                 />
                 {extractingDraft && (
-                  <p className="mt-1 text-[11px] text-primary">جاري استخراج بنود العرض وبصمة SHA-256...</p>
+                  <p className="mt-1 text-[11px] text-primary">
+                    {ocrProgressMessage || "جاري استخراج بنود العرض وبصمة SHA-256..."}
+                  </p>
                 )}
                 {extractedDraft && (
                   <div className="mt-2 rounded-md border border-border/60 bg-muted/20 p-2 text-[11px] space-y-1">
@@ -448,22 +455,61 @@ export function SupplierQuotesPanel({
                         المسودة المستخرجة ({extractedDraft.lines.length} سطر) ·{" "}
                         <span className="font-mono text-[10px]">SHA-256: {extractedDraft.sha256.slice(0, 12)}</span>
                       </span>
-                      <Badge variant="outline" className="text-[10px]">
-                        الضريبة: {extractedDraft.taxBasis === "included" ? "شاملة" : extractedDraft.taxBasis === "excluded" ? "غير شاملة" : "غير محددة"}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        {typeof extractedDraft.ocrConfidence === "number" && (
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] ${
+                              extractedDraft.ocrConfidence >= 80
+                                ? "border-emerald-500/40 text-emerald-600"
+                                : "border-amber-500/40 text-amber-600"
+                            }`}
+                          >
+                            دقة OCR: {extractedDraft.ocrConfidence}%
+                          </Badge>
+                        )}
+                        <Badge variant="outline" className="text-[10px]">
+                          الضريبة: {extractedDraft.taxBasis === "included" ? "شاملة" : extractedDraft.taxBasis === "excluded" ? "غير شاملة" : "غير محددة"}
+                        </Badge>
+                      </div>
                     </div>
                     {extractedDraft.warnings.map((w, i) => (
                       <p key={i} className="text-amber-600">{w}</p>
                     ))}
                     {extractedDraft.lines.length > 0 && (
-                      <div className="max-h-28 overflow-y-auto space-y-1 pt-1">
-                        {extractedDraft.lines.slice(0, 6).map((l) => (
-                          <div key={l.id} className="flex items-center justify-between gap-2 rounded bg-background/60 px-2 py-1">
-                            <span className="truncate">{l.description} ({l.unit})</span>
+                      <div className="max-h-36 overflow-y-auto space-y-1 pt-1">
+                        {extractedDraft.lines.map((l) => (
+                          <div
+                            key={l.id}
+                            className={`flex items-center justify-between gap-2 rounded px-2 py-1 ${
+                              l.needsReview ? "bg-amber-500/10 border border-amber-500/30" : "bg-background/60"
+                            }`}
+                            title={l.reviewReason ?? l.evidence.rawText}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium">
+                                {l.description} ({l.unit})
+                              </div>
+                              {l.reviewReason && (
+                                <div className="text-[10px] text-amber-600 truncate">{l.reviewReason}</div>
+                              )}
+                            </div>
                             <span className="shrink-0 font-mono">
                               {l.effectiveComparisonRate ?? l.rawUnitPrice ?? "—"} ر.س
-                              {l.evidence.cellRef ? ` [${l.evidence.cellRef}]` : ""}
+                              {l.evidence.cellRef ? ` [${l.evidence.cellRef}]` : l.evidence.pageNumber ? ` [ص${l.evidence.pageNumber}]` : ""}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExtractedDraft((prev) =>
+                                  prev ? { ...prev, lines: prev.lines.filter((x) => x.id !== l.id) } : prev,
+                                )
+                              }
+                              className="text-muted-foreground hover:text-destructive px-1"
+                              title="استبعاد السطر"
+                            >
+                              ×
+                            </button>
                           </div>
                         ))}
                       </div>

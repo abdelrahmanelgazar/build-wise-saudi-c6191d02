@@ -9,6 +9,7 @@
  */
 
 import * as XLSX from "xlsx";
+import type { OcrProgressEvent } from "./quote-ocr-worker";
 
 export type QuoteSourceKind = "xlsx" | "pdf_digital" | "image_ocr" | "text";
 export type TaxBasis = "included" | "excluded" | "unknown";
@@ -47,6 +48,7 @@ export interface ExtractedQuoteDraftLine {
   outlierReason?: string | null;
   needsReview: boolean;
   reviewReason?: string | null;
+  ocrConfidence?: number | null;
   evidence: QuoteFieldEvidence;
 }
 
@@ -63,6 +65,7 @@ export interface ExtractedQuoteDraft {
   taxBasis: TaxBasis;
   deliveryTerms?: string | null;
   paymentTerms?: string | null;
+  ocrConfidence?: number | null;
   needsOcrReview: boolean;
   lines: ExtractedQuoteDraftLine[];
   warnings: string[];
@@ -358,71 +361,168 @@ export function extractQuoteDraftFromXlsxBuffer(params: {
   };
 }
 
-export function extractQuoteDraftFromText(params: {
+const KNOWN_UOM_PATTERN =
+  "(م3|م³|م2|م²|م\\.ط|متر\\s*مكعب|متر\\s*مربع|متر\\s*طولي|م|كجم|طن|حبة|عدد|لتر|كيس|برميل|طقم|مقطوعية|m3|m³|m2|m²|lm|m|kg|ton|mt|pcs|pc|nos|no|ltr|bag|set|ls|day|hr)";
+
+function extractQuoteMetadataFromText(text: string): {
+  supplierName: string | null;
+  quoteNo: string | null;
+  revisionLabel: string | null;
+  validityDays: number | null;
+} {
+  const normalized = normalizeArabicNumerals(text);
+  const supM = normalized.match(/(?:المورد|الشركة|السادة|Supplier|Vendor|Company)\s*[:：]\s*([^\n|]{2,80})/i);
+  const qM = normalized.match(/(?:رقم العرض|رقم التسعيرة|Quote\s*No\.?|Quotation\s*#?|Ref\.?)\s*[:：#]?\s*([A-Za-z0-9\-_/]{2,40})/i);
+  const revM = normalized.match(/\b(Rev\.?\s*\d+|BAFO)\b/i);
+  const valM = normalized.match(/(?:صلاحية|صالح لمدة|Valid(?:ity)?)\s*[:：]?\s*(\d{1,3})\s*(?:يوم|أيام|days?)/i);
+  return {
+    supplierName: supM ? supM[1]!.trim() : null,
+    quoteNo: qM ? qM[1]!.trim() : null,
+    revisionLabel: revM ? revM[1]!.trim() : null,
+    validityDays: valM ? Number(valM[1]) : null,
+  };
+}
+
+function parseOcrOrTextLine(line: string): {
+  description: string;
+  unit: string;
+  quantity: number | null;
+  unitPrice: number | null;
+  lineTotal: number | null;
+} | null {
+  // 1. Delimited format: "Description | Unit | [Qty] | Price [| Total]"
+  const sepMatch = line.match(
+    /^(.+?)\s*[|\t;—–]+\s*([A-Za-z\u0600-\u06FF0-9²³./%]+)\s*[|\t;—–]+\s*(?:(\d+(?:[.,]\d+)?)\s*[|\t;—–]+\s*)?(\d+(?:[.,]\d+)?)(?:\s*[|\t;—–]+\s*(\d+(?:[.,]\d+)?))?(?:\s*(?:ر\.?س|SAR))?/i,
+  );
+  if (sepMatch) {
+    return {
+      description: sepMatch[1]!.trim(),
+      unit: sepMatch[2]!.trim() || "وحدة",
+      quantity: sepMatch[3] ? parseLocalizedNumber(sepMatch[3]) : null,
+      unitPrice: parseLocalizedNumber(sepMatch[4]),
+      lineTotal: sepMatch[5] ? parseLocalizedNumber(sepMatch[5]) : null,
+    };
+  }
+
+  // 2. Space-aligned OCR table row using known construction UOM token:
+  // e.g. "1 خرسانة جاهزة C40 م3 120 248.00 29,760.00" or "Ready Mix Concrete m3 100 245.00 SAR"
+  const uomRegex = new RegExp(
+    `^(?:\\d+[.)\\s-]+)?(.+?)\\s+${KNOWN_UOM_PATTERN}\\s+(\\d[\\d.,]*(?:\\s+\\d[\\d.,]*){0,2})(?:\\s*(?:ر\\.?س|SAR))?\\s*$`,
+    "i",
+  );
+  const ocrMatch = line.match(uomRegex);
+  if (!ocrMatch) return null;
+
+  const desc = ocrMatch[1]!.trim();
+  const unit = ocrMatch[2]!.trim();
+  const nums = ocrMatch[3]!
+    .trim()
+    .split(/\s+/)
+    .map((tok) => parseLocalizedNumber(tok))
+    .filter((n): n is number => n !== null);
+
+  if (nums.length === 0) return null;
+  if (nums.length === 1) {
+    return { description: desc, unit, quantity: null, unitPrice: nums[0]!, lineTotal: null };
+  }
+  if (nums.length === 2) {
+    return { description: desc, unit, quantity: nums[0]!, unitPrice: nums[1]!, lineTotal: null };
+  }
+  return {
+    description: desc,
+    unit,
+    quantity: nums[0]!,
+    unitPrice: nums[1]!,
+    lineTotal: nums[2]!,
+  };
+}
+
+export function extractQuoteDraftFromPages(params: {
   fileName: string;
   sha256: string;
-  text: string;
+  pages: Array<{ pageNumber: number; text: string; confidence?: number; isScanned?: boolean }>;
   sourceKind?: QuoteSourceKind;
   homogeneousSamples?: number[];
 }): ExtractedQuoteDraft {
-  const normalized = normalizeArabicNumerals(params.text);
-  const rawLines = normalized.split(/\r?\n/);
-  const taxBasis = detectTaxBasisFromText(normalized);
+  const fullText = normalizeArabicNumerals(params.pages.map((p) => p.text).join("\n"));
+  const taxBasis = detectTaxBasisFromText(fullText);
+  const meta = extractQuoteMetadataFromText(fullText);
   const lines: ExtractedQuoteDraftLine[] = [];
   const warnings: string[] = [];
 
-  for (let i = 0; i < rawLines.length; i++) {
-    const line = rawLines[i]!.trim();
-    if (!line || line.length < 4 || isSummaryOrTotalText(line)) continue;
+  for (const page of params.pages) {
+    const normalized = normalizeArabicNumerals(page.text);
+    const rawLines = normalized.split(/\r?\n/);
 
-    // Match patterns like: "خرسانة جاهزة 40 ميجا | م3 | 120 | 245" or "Concrete 40 MPa - m3 - 245 SAR"
-    const sepMatch = line.match(
-      /^(.+?)\s*[|\t;—–-]+\s*([A-Za-z\u0600-\u06FF0-9²³/%]+)\s*[|\t;—–-]+\s*(?:(\d+(?:[.,]\d+)?)\s*[|\t;—–-]+\s*)?(\d+(?:[.,]\d+)?)(?:\s*(?:ر\.?س|SAR))?/i,
-    );
-    if (!sepMatch) continue;
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i]!.trim();
+      if (!line || line.length < 4 || isSummaryOrTotalText(line)) continue;
 
-    const desc = sepMatch[1]!.trim();
-    const unit = sepMatch[2]!.trim() || "وحدة";
-    const qty = sepMatch[3] ? parseLocalizedNumber(sepMatch[3]) : null;
-    const price = parseLocalizedNumber(sepMatch[4]);
-    const charges = extractConditionalChargesFromText(line);
-    const comp = computeNormalizedQuoteComparison({
-      rawUnitPrice: price,
-      taxBasis,
-      conditionalCharges: charges,
-    });
-    const outlier = detectOutlierAgainstSamples(
-      comp.effectiveComparisonRate,
-      params.homogeneousSamples ?? [],
-    );
+      const parsed = parseOcrOrTextLine(line);
+      if (!parsed) continue;
 
-    lines.push({
-      id: `line-${i + 1}`,
-      description: desc,
-      unit,
-      quantity: qty,
-      rawUnitPrice: price,
-      taxBasis,
-      netExclVatPrice: comp.netExclVatPrice,
-      discountPct: 0,
-      conditionalCharges: charges,
-      effectiveComparisonRate: comp.effectiveComparisonRate,
-      isLumpSum: /(مقطوعية|lump\s*sum|\bls\b)/i.test(line),
-      isAlternative: /(بديل|اختياري|alternative|option)/i.test(line),
-      isOutlier: outlier.isOutlier,
-      outlierReason: outlier.reason,
-      needsReview: price === null || taxBasis === "unknown",
-      reviewReason: taxBasis === "unknown" ? "حالة الضريبة غير محددة" : null,
-      evidence: {
-        pageNumber: 1,
-        rowNumber: i + 1,
-        rawText: line,
-      },
-    });
+      const charges = extractConditionalChargesFromText(line);
+      const comp = computeNormalizedQuoteComparison({
+        rawUnitPrice: parsed.unitPrice,
+        taxBasis,
+        conditionalCharges: charges,
+      });
+      const outlier = detectOutlierAgainstSamples(
+        comp.effectiveComparisonRate,
+        params.homogeneousSamples ?? [],
+      );
+
+      let arithmeticMismatch = false;
+      if (parsed.quantity !== null && parsed.unitPrice !== null && parsed.lineTotal !== null && parsed.lineTotal > 0) {
+        const expected = parsed.quantity * parsed.unitPrice;
+        arithmeticMismatch = Math.abs(expected - parsed.lineTotal) > Math.max(1, parsed.lineTotal * 0.02);
+      }
+      const lowOcrConf = typeof page.confidence === "number" && page.confidence < 70;
+      const reviewReasons: string[] = [];
+      if (parsed.unitPrice === null) reviewReasons.push("السعر مفقود");
+      if (taxBasis === "unknown") reviewReasons.push("حالة الضريبة غير محددة");
+      if (arithmeticMismatch) reviewReasons.push("عدم تطابق (الكمية × السعر ≠ الإجمالي) في قراءة OCR");
+      if (lowOcrConf) reviewReasons.push(`ثقة OCR منخفضة (${Math.round(page.confidence!)}%)`);
+
+      lines.push({
+        id: `p${page.pageNumber}-line-${i + 1}`,
+        description: parsed.description,
+        unit: parsed.unit,
+        quantity: parsed.quantity,
+        rawUnitPrice: parsed.unitPrice,
+        taxBasis,
+        netExclVatPrice: comp.netExclVatPrice,
+        discountPct: 0,
+        conditionalCharges: charges,
+        effectiveComparisonRate: comp.effectiveComparisonRate,
+        isLumpSum: /(مقطوعية|lump\s*sum|\bls\b)/i.test(line),
+        isAlternative: /(بديل|اختياري|alternative|option)/i.test(line),
+        isOutlier: outlier.isOutlier,
+        outlierReason: outlier.reason,
+        needsReview: reviewReasons.length > 0,
+        reviewReason: reviewReasons.length > 0 ? reviewReasons.join(" · ") : null,
+        ocrConfidence: page.confidence ?? null,
+        evidence: {
+          pageNumber: page.pageNumber,
+          rowNumber: i + 1,
+          rawText: line,
+        },
+      });
+    }
   }
 
+  const avgConfidence =
+    params.pages.length > 0 && params.pages.some((p) => typeof p.confidence === "number")
+      ? Number(
+          (
+            params.pages.reduce((s, p) => s + (p.confidence ?? 0), 0) /
+            params.pages.length
+          ).toFixed(1),
+        )
+      : null;
+
   if (lines.length === 0) {
-    warnings.push("المستند مصوّر أو لا يحتوي على نص جدولي واضح — يتطلب مراجعة يدوية أو OCR.");
+    warnings.push("لم يتم العثور على سطور جدولية واضحة بعد التحليل؛ يرجى مراجعة المستند أو إدخال البنود يدوياً.");
   }
 
   return {
@@ -430,17 +530,39 @@ export function extractQuoteDraftFromText(params: {
     sha256: params.sha256,
     sourceKind: params.sourceKind ?? "pdf_digital",
     extractorVersion: EXTRACTOR_VERSION,
+    supplierName: meta.supplierName,
+    quoteNo: meta.quoteNo,
+    revisionLabel: meta.revisionLabel,
+    validityDays: meta.validityDays,
     currency: "SAR",
     taxBasis,
-    needsOcrReview: lines.length === 0,
+    ocrConfidence: avgConfidence,
+    needsOcrReview: lines.length === 0 || (avgConfidence !== null && avgConfidence < 75),
     lines,
     warnings,
   };
 }
 
+export function extractQuoteDraftFromText(params: {
+  fileName: string;
+  sha256: string;
+  text: string;
+  sourceKind?: QuoteSourceKind;
+  homogeneousSamples?: number[];
+}): ExtractedQuoteDraft {
+  return extractQuoteDraftFromPages({
+    fileName: params.fileName,
+    sha256: params.sha256,
+    pages: [{ pageNumber: 1, text: params.text }],
+    ...(params.sourceKind ? { sourceKind: params.sourceKind } : {}),
+    ...(params.homogeneousSamples ? { homogeneousSamples: params.homogeneousSamples } : {}),
+  });
+}
+
 export async function extractQuoteDraftFromFile(
   file: File,
   homogeneousSamples: number[] = [],
+  onProgress?: (ev: OcrProgressEvent) => void,
 ): Promise<ExtractedQuoteDraft> {
   const buffer = await file.arrayBuffer();
   const sha256 = await computeBufferSha256(buffer);
@@ -466,29 +588,26 @@ export async function extractQuoteDraftFromFile(
     });
   }
 
-  // Digital PDF best-effort text stream scan; scanned PDF/images flag needsOcrReview
   if (lower.endsWith(".pdf")) {
-    const rawLatin = new TextDecoder("latin1").decode(buffer);
-    const textMatches = Array.from(rawLatin.matchAll(/\(([^()]{3,160})\)\s*Tj/g)).map((m) => m[1] ?? "");
-    const extracted = textMatches.join("\n");
-    return extractQuoteDraftFromText({
+    const { extractPdfDocumentPages } = await import("./quote-ocr-worker");
+    const pdfRes = await extractPdfDocumentPages(buffer, onProgress);
+    return extractQuoteDraftFromPages({
       fileName: file.name,
       sha256,
-      text: extracted,
-      sourceKind: "pdf_digital",
+      pages: pdfRes.pages,
+      sourceKind: pdfRes.usedOcr ? "image_ocr" : "pdf_digital",
       homogeneousSamples,
     });
   }
 
-  return {
+  // Image files (PNG / JPG / JPEG / WEBP / BMP / TIFF) -> Local Tesseract ara+eng OCR
+  const { runLocalOcrOnImageFile } = await import("./quote-ocr-worker");
+  const ocrRes = await runLocalOcrOnImageFile(file, onProgress);
+  return extractQuoteDraftFromPages({
     fileName: file.name,
     sha256,
+    pages: ocrRes.pages,
     sourceKind: "image_ocr",
-    extractorVersion: EXTRACTOR_VERSION,
-    currency: "SAR",
-    taxBasis: "unknown",
-    needsOcrReview: true,
-    lines: [],
-    warnings: ["ملف صورة: تم تسجيل البصمة SHA-256، ويرجى مراجعة البنود أو إدخالها قبل النشر."],
-  };
+    homogeneousSamples,
+  });
 }

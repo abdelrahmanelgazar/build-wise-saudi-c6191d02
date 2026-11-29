@@ -34,6 +34,7 @@ import {
 import {
   computeNormalizedQuoteComparison,
   detectOutlierAgainstSamples,
+  extractQuoteDraftFromPages,
   extractQuoteDraftFromText,
   extractQuoteDraftFromXlsxBuffer,
 } from "@/lib/quote-document-extractor";
@@ -773,5 +774,58 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
     expect(xlsxDraft.lines.length).toBe(1);
     expect(xlsxDraft.lines[0]!.netExclVatPrice).toBeCloseTo(250, 2);
     expect(xlsxDraft.lines[0]!.evidence.cellRef).toBe("D3");
+  });
+
+  it("21. OCR Space-Aligned Arabic/English Table Parsing, Arithmetic Verification & Confidence Flags", () => {
+    const ocrDraft = extractQuoteDraftFromPages({
+      fileName: "scanned-quote.jpg",
+      sha256: "ocr-sha256",
+      sourceKind: "image_ocr",
+      pages: [
+        {
+          pageNumber: 1,
+          confidence: 88,
+          isScanned: true,
+          text: [
+            "المورد: شركة الخرسانة المتطورة",
+            "رقم العرض: Q-2026-91 BAFO صالح لمدة 30 يوم",
+            "غير شامل الضريبة",
+            "1 خرسانة جاهزة C40 م3 120 248.00 29,760.00",
+            "2 حديد تسليح 16 مم طن 10 2850.00 99,999.00",
+            "Ready Mix Pump Service m3 100 35.00 SAR",
+          ].join("\n"),
+        },
+      ],
+    });
+
+    expect(ocrDraft.supplierName).toContain("شركة الخرسانة المتطورة");
+    expect(ocrDraft.quoteNo).toBe("Q-2026-91");
+    expect(ocrDraft.revisionLabel).toBe("BAFO");
+    expect(ocrDraft.validityDays).toBe(30);
+    expect(ocrDraft.ocrConfidence).toBe(88);
+    expect(ocrDraft.needsOcrReview).toBe(false);
+    expect(ocrDraft.lines.length).toBe(3);
+
+    // Line 1: 120 * 248.00 = 29,760.00 -> exact arithmetic match
+    expect(ocrDraft.lines[0]!.rawUnitPrice).toBe(248);
+    expect(ocrDraft.lines[0]!.needsReview).toBe(false);
+
+    // Line 2: 10 * 2850 != 99999 -> flagged for OCR review
+    expect(ocrDraft.lines[1]!.needsReview).toBe(true);
+    expect(ocrDraft.lines[1]!.reviewReason).toContain("عدم تطابق");
+
+    // Line 3: English row parsed cleanly
+    expect(ocrDraft.lines[2]!.unit).toBe("m3");
+    expect(ocrDraft.lines[2]!.rawUnitPrice).toBe(35);
+
+    // Low confidence (<70%) triggers needsOcrReview
+    const lowConf = extractQuoteDraftFromPages({
+      fileName: "blurry.png",
+      sha256: "blur-sha",
+      sourceKind: "image_ocr",
+      pages: [{ pageNumber: 1, confidence: 58, isScanned: true, text: "غير شامل الضريبة\nخرسانة م3 10 250" }],
+    });
+    expect(lowConf.needsOcrReview).toBe(true);
+    expect(lowConf.lines[0]!.reviewReason).toContain("ثقة OCR منخفضة");
   });
 });
