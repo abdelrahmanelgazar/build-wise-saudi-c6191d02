@@ -658,6 +658,7 @@ export async function applyTemplateToBoqItem({
         assembly_version: template.version_no ?? 1,
         source_project_name: template.source_project_name ?? null,
         price_date: template.price_date ?? null,
+        reuse_cycles: Number((item as any).reuse_cycles ?? 1) > 1 ? Number((item as any).reuse_cycles) : 1,
       },
     }));
 
@@ -696,6 +697,7 @@ export async function applyTemplateToBoqItem({
             material_category: it.material_category ?? it.cell_styles?.material_category,
             quantity: Number(it.quantity) || 0,
             waste_pct: Number(it.waste_pct ?? 0),
+            reuse_cycles: Number(it.cell_styles?.reuse_cycles ?? 1) || 1,
             unit_price: Number(it.unit_price) || 0,
           })),
           ...template.items,
@@ -706,6 +708,7 @@ export async function applyTemplateToBoqItem({
         quantity: Number(item.quantity) || 0,
         unit_price: Number(item.unit_price) || 0,
         ...(Number(item.waste_pct ?? 0) > 0 ? { waste_pct: Number(item.waste_pct ?? 0) } : {}),
+        ...(Number((item as any).reuse_cycles ?? 1) > 1 ? { reuse_cycles: Number((item as any).reuse_cycles) } : {}),
         ...((item as any).material_category
           ? { material_category: (item as any).material_category as "primary" | "accessory" }
           : {}),
@@ -713,6 +716,7 @@ export async function applyTemplateToBoqItem({
     );
 
     // 4. Update boq_item cached direct cost values + explicit rate_source
+    // BOQ IDENTITY PROTECTION (Line 203): Never overwrite item_no, description_ar, description_en, or unit from a template!
     const { error: boqUpdErr } = await client
       .from("boq_items")
       .update({

@@ -14,7 +14,11 @@
 
 import * as XLSX from "xlsx";
 import { computeDirectUnitCost, roundTo } from "@/lib/estimation-calc";
-import { normalizeImportedResourceQuantity, type AnalysisParameter } from "@/lib/rate-analysis-engine";
+import {
+  evaluateParameterFormula,
+  normalizeImportedResourceQuantity,
+  type AnalysisParameter,
+} from "@/lib/rate-analysis-engine";
 import { computeSha256Hex } from "@/lib/submission-storage";
 
 export type ResourceType = "material" | "labor" | "equipment" | "subcontractor";
@@ -53,6 +57,7 @@ export interface ParsedImportedLine {
   sourceTotal: number | null;
   originalFormula?: string | null;
   cachedValue?: number | null;
+  formulaCachedMismatch?: boolean;
   notes?: string;
 }
 
@@ -79,6 +84,10 @@ export interface ExternalAnalysisPreview {
     risk_pct?: number;
     profit_pct?: number;
   };
+}
+
+function labelOrDefault(lbl: string, rIdx: number): string {
+  return lbl || `معامل ${rIdx + 1}`;
 }
 
 function norm(v: unknown): string {
@@ -211,6 +220,7 @@ export async function parseExternalAnalysisWorkbook(params: {
   unitConversionFactor?: number;
   importPurpose?: ImportPurpose;
   expectedHeaderFingerprint?: string;
+  extraRegions?: Array<{ sheetName: string; startRow: number; endRow: number; kind: "parameter" | "resource" }>;
 }): Promise<ExternalAnalysisPreview> {
   const fileSha256 = await computeSha256Hex(params.bytes);
   const { workbook, candidates } = inspectExternalWorkbookForAnalysis(params.bytes);
@@ -355,6 +365,27 @@ export async function parseExternalAnalysisWorkbook(params: {
     const qtyCol = colByField.get("quantity");
     const qtyCoord = qtyCol !== undefined ? XLSX.utils.encode_cell({ r: i, c: qtyCol }) : null;
     const qtyCellObj = qtyCoord ? (ws[qtyCoord] as XLSX.CellObject | undefined) : undefined;
+    const rawFormula = qtyCellObj?.f ? `=${qtyCellObj.f}` : null;
+    const cachedVal = typeof qtyCellObj?.v === "number" ? qtyCellObj.v : null;
+    let formulaCachedMismatch = false;
+
+    if (qtyCellObj?.f && cachedVal === null) {
+      warnings.push(`الصف ${i + 1} (${desc}): يحتوي على صيغة (${qtyCellObj.f}) بدون قيمة مخبأة — يرجى المراجعة.`);
+    } else if (qtyCellObj?.f && cachedVal !== null && !/[A-Z]+\d+/i.test(qtyCellObj.f)) {
+      try {
+        const paramMap: Record<string, AnalysisParameter> = {};
+        for (const p of parameters) paramMap[p.name] = p;
+        const evalVal = evaluateParameterFormula(qtyCellObj.f, paramMap);
+        if (Math.abs(evalVal - cachedVal) > 1e-3) {
+          formulaCachedMismatch = true;
+          warnings.push(
+            `الصف ${i + 1} (${desc}): تعارض بين القيمة المخبأة (${cachedVal}) وإعادة حساب الصيغة (${evalVal}).`,
+          );
+        }
+      } catch {
+        // Non-parameter formula preserved as audited text
+      }
+    }
 
     const normalized = normalizeImportedResourceQuantity({
       rawQty: Number.isFinite(rawQty) ? rawQty : 0,
@@ -379,10 +410,37 @@ export async function parseExternalAnalysisWorkbook(params: {
       waste_pct: normalized.effectiveWastePct,
       unit_price: Number.isFinite(rate) ? rate : 0,
       sourceTotal: sourceAmount,
-      originalFormula: qtyCellObj?.f ? `=${qtyCellObj.f}` : null,
-      cachedValue: typeof qtyCellObj?.v === "number" ? qtyCellObj.v : null,
+      originalFormula: rawFormula,
+      cachedValue: cachedVal,
+      formulaCachedMismatch,
       ...(byField.notes ? { notes: String(byField.notes) } : {}),
     });
+  }
+
+  // Extract additional user-specified multi-sheet regions (parameters or notes)
+  for (const reg of params.extraRegions ?? []) {
+    const regWs = workbook.Sheets[reg.sheetName];
+    if (!regWs) continue;
+    const regRows = XLSX.utils.sheet_to_json<unknown[]>(regWs, { header: 1, defval: null });
+    const startIdx = Math.max(0, reg.startRow - 1);
+    const endIdx = Math.min(regRows.length - 1, reg.endRow - 1);
+    for (let rIdx = startIdx; rIdx <= endIdx; rIdx++) {
+      const rr = regRows[rIdx] ?? [];
+      if (reg.kind === "parameter") {
+        const lbl = String(rr[0] ?? rr[1] ?? "").trim();
+        const num = rr.find((c, ci) => ci > 0 && typeof c === "number" && Number.isFinite(c));
+        if (lbl && typeof num === "number") {
+          const u = String(rr.find((c, ci) => ci > 0 && typeof c === "string" && c.trim().length <= 12) ?? "وحدة");
+          parameters.push({
+            name: lbl.replace(/[^a-zA-Z0-9_\u0600-\u06FF]+/g, "_").replace(/^_+|_+$/g, "") || `P_${rIdx + 1}`,
+            label_ar: labelOrDefault(lbl, rIdx),
+            value: num,
+            unit: u,
+            source: `${reg.sheetName}!R${rIdx + 1}`,
+          });
+        }
+      }
+    }
   }
 
   const engineDirectTotal = computeDirectUnitCost(

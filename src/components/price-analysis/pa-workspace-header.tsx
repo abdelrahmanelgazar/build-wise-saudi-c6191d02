@@ -61,6 +61,7 @@ export interface PaWorkspaceHeaderProps {
   approvedUnitRate: number;
   itemsCount: number;
   isSaving: boolean;
+  saveState?: "saved" | "dirty" | "saving" | "error" | undefined;
   onSaveRevision: () => void;
   onUpdateBoqSpecs: (patch: { description_ar?: string; note?: string }) => Promise<void> | void;
   onClickSellingCard: () => void;
@@ -90,6 +91,7 @@ export function PaWorkspaceHeader({
   approvedUnitRate,
   itemsCount,
   isSaving,
+  saveState,
   onSaveRevision,
   onUpdateBoqSpecs,
   onClickSellingCard,
@@ -252,15 +254,27 @@ export function PaWorkspaceHeader({
             {isEn ? "Qty:" : "الكمية:"} {fmtNumber(qty, 2)} {unitLabel}
           </Badge>
           <Badge
-            variant={isPriced ? "secondary" : "outline"}
+            variant={saveState === "error" ? "destructive" : isPriced ? "secondary" : "outline"}
             className={cn(
               "text-[10px] px-1.5 py-0.5 shrink-0 font-mono",
-              isPriced
-                ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
-                : "text-amber-500 border-amber-500/30",
+              saveState === "error"
+                ? ""
+                : saveState === "dirty"
+                  ? "bg-amber-500/15 text-amber-500 border-amber-500/30"
+                  : isPriced
+                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                    : "text-amber-500 border-amber-500/30",
             )}
           >
-            {isPriced ? (isEn ? `Saved v${revision}` : `محفوظ v${revision}`) : (isEn ? "Unpriced" : "غير مسعّر")}
+            {saveState === "saving"
+              ? (isEn ? "Saving…" : "جاري الحفظ…")
+              : saveState === "error"
+                ? (isEn ? "Save failed — Retry" : "فشل الحفظ")
+                : saveState === "dirty"
+                  ? (isEn ? `Draft v${revision}` : `مسودة v${revision}`)
+                  : isPriced
+                    ? (isEn ? `Saved v${revision}` : `محفوظ v${revision}`)
+                    : (isEn ? "Unpriced" : "غير مسعّر")}
           </Badge>
         </div>
 
@@ -310,11 +324,11 @@ export function PaWorkspaceHeader({
         </div>
       </div>
 
-      {/* 4 KPI Result Cards Strip (Unit Direct · Total Direct · Unit Selling · Total Selling) */}
+      {/* 4 KPI Result Cards Strip (Line 185: Direct Cost · Total Item Direct · Selling Rate · Total Amount) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{isEn ? "Unit Direct Cost" : "مباشر الوحدة"}</span>
+            <span>{isEn ? "Direct Cost" : "التكلفة المباشرة"}</span>
             <Calculator className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
@@ -327,7 +341,7 @@ export function PaWorkspaceHeader({
 
         <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{isEn ? "Total Direct Cost" : "إجمالي المباشر"}</span>
+            <span>{isEn ? "Total Item Direct Cost" : "إجمالي التكلفة المباشرة للبند"}</span>
             <Layers className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
@@ -343,7 +357,7 @@ export function PaWorkspaceHeader({
           className="text-start rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-colors"
         >
           <div className="flex items-center justify-between w-full text-[11px] text-muted-foreground">
-            <span>{isEn ? "Selling Unit Rate" : "فئة البيع"}</span>
+            <span>{isEn ? "Selling Rate" : "فئة البيع"}</span>
             <Tag className="h-3.5 w-3.5 text-emerald-500" />
           </div>
           <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
@@ -356,7 +370,7 @@ export function PaWorkspaceHeader({
 
         <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>{isEn ? "Total Selling" : "إجمالي البيع"}</span>
+            <span>{isEn ? "Total Amount" : "إجمالي قيمة البند (Amount)"}</span>
             <Coins className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">

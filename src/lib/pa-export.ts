@@ -34,11 +34,13 @@ function computePaLineDirectCost(r: Partial<PaItem>): number {
   const qty = Number(r.quantity) || 0;
   const price = Number(r.unit_price) || 0;
   const waste = r.resource_type === "material" ? Number(r.waste_pct ?? 0) : 0;
+  const rawCycles = Number((r.cell_styles as any)?.reuse_cycles ?? 1);
+  const cycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
   const productivity = Number(r.productivity ?? 0);
   if ((r.resource_type === "labor" || r.resource_type === "equipment") && productivity > 0) {
     return roundTo(price / productivity, 4);
   }
-  return roundTo(qty * (1 + waste / 100) * price, 4);
+  return roundTo(((qty * (1 + waste / 100)) / cycles) * price, 4);
 }
 
 export function buildPriceAnalysisExportRows(
@@ -69,17 +71,22 @@ export function buildPriceAnalysisExportRows(
       : ["النوع", "النطاق", "التوصيف (Description)", "الوحدة", "الكمية الصافية", "الهالك %", "التكلفة المباشرة", "إجمالي المباشر", "% من المباشر", "الملاحظات (Notes)"],
   );
 
-  const mappedInputs: ResourceCostInput[] = items.map((r) => ({
-    resource_type: (r.resource_type ?? "material") as ResourceCostInput["resource_type"],
-    quantity: Number(r.quantity ?? 0),
-    unit_price: Number(r.unit_price ?? 0),
-    waste_pct: r.resource_type === "material" ? Number(r.waste_pct ?? 0) : 0,
-    ...(Number(r.productivity ?? 0) > 0 ? { productivity: Number(r.productivity) } : {}),
-  }));
+  const mappedInputs: ResourceCostInput[] = items.map((r) => {
+    const rawCycles = Number((r.cell_styles as any)?.reuse_cycles ?? 1);
+    const cycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
+    return {
+      resource_type: (r.resource_type ?? "material") as ResourceCostInput["resource_type"],
+      quantity: Number(r.quantity ?? 0),
+      unit_price: Number(r.unit_price ?? 0),
+      waste_pct: r.resource_type === "material" ? Number(r.waste_pct ?? 0) : 0,
+      ...(cycles > 1 ? { reuse_cycles: cycles } : {}),
+      ...(Number(r.productivity ?? 0) > 0 ? { productivity: Number(r.productivity) } : {}),
+    };
+  });
 
   const direct = computeDirectUnitCost(mappedInputs).directUnitCost;
 
-  (["material", "labor", "equipment", "subcontractor"] as ResourceType[]).forEach((t) => {
+  (["material", "equipment", "labor", "subcontractor"] as ResourceType[]).forEach((t) => {
     const rows = items.filter((i) => i.resource_type === t);
     if (rows.length === 0) return;
     let sub = 0;
@@ -90,25 +97,63 @@ export function buildPriceAnalysisExportRows(
         ? (r.description_en?.trim() || r.description_ar || "")
         : (r.description_ar || "");
       const cs = (r.cell_styles ?? {}) as Record<string, unknown>;
+      const rawCycles = Number(cs["reuse_cycles"] ?? 1);
+      const cycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
       const rawScope = (r as any).scope_tag ?? (cs["scope_tag"] as string | undefined) ?? "";
       const scopeDisplay = rawScope
         ? (isEn ? rawScope : (SCOPE_LABELS_AR[rawScope as AssemblyScopeTag] ?? rawScope))
         : "";
       const wasteVal = r.resource_type === "material" ? Number(r.waste_pct ?? 0) : 0;
-      const pctOfDirect = direct > 0 ? roundTo((total / direct) * 100, 2) : 0;
+      const q = Number(r.quantity ?? 0);
+      const p = Number(r.unit_price ?? 0);
 
-      aoa.push([
-        typeLabel[t],
-        scopeDisplay,
-        itemDesc,
-        r.unit ?? "",
-        Number(r.quantity ?? 0),
-        wasteVal,
-        Number(r.unit_price ?? 0),
-        roundTo(total, 2),
-        pctOfDirect,
-        String((r as any).line_note ?? ""),
-      ]);
+      if (r.resource_type === "material" && wasteVal > 0) {
+        const netQtyPerUnit = q / cycles;
+        const netCost = roundTo((q * p) / cycles, 4);
+        const wasteQtyPerUnit = (q * (wasteVal / 100)) / cycles;
+        const wasteCost = roundTo((q * (wasteVal / 100) * p) / cycles, 4);
+        const netPct = direct > 0 ? roundTo((netCost / direct) * 100, 2) : 0;
+        const wastePctOfDirect = direct > 0 ? roundTo((wasteCost / direct) * 100, 2) : 0;
+
+        aoa.push([
+          typeLabel[t],
+          scopeDisplay,
+          itemDesc,
+          r.unit ?? "",
+          roundTo(netQtyPerUnit, 4),
+          0,
+          p,
+          roundTo(netCost, 2),
+          netPct,
+          String((r as any).line_note ?? ""),
+        ]);
+        aoa.push([
+          typeLabel[t],
+          scopeDisplay,
+          isEn ? `Waste — ${itemDesc}` : `هالك — ${itemDesc}`,
+          r.unit ?? "",
+          roundTo(wasteQtyPerUnit, 4),
+          wasteVal,
+          p,
+          roundTo(wasteCost, 2),
+          wastePctOfDirect,
+          isEn ? `Linked waste (${wasteVal}%)` : `هالك مرتبط (${wasteVal}%)`,
+        ]);
+      } else {
+        const pctOfDirect = direct > 0 ? roundTo((total / direct) * 100, 2) : 0;
+        aoa.push([
+          typeLabel[t],
+          scopeDisplay,
+          itemDesc,
+          r.unit ?? "",
+          roundTo(q / cycles, 4),
+          wasteVal,
+          p,
+          roundTo(total, 2),
+          pctOfDirect,
+          String((r as any).line_note ?? ""),
+        ]);
+      }
     });
     aoa.push([
       isEn ? `Total ${typeLabel[t]}` : `مجموع ${typeLabel[t]}`,

@@ -10,7 +10,8 @@ export type UnifiedSearchEntityKind =
   | "boq_item"
   | "resource"
   | "quote"
-  | "template";
+  | "template"
+  | "attachment";
 
 export interface UnifiedSearchResult {
   id: string;
@@ -60,6 +61,7 @@ export function executeUnifiedSearch(params: {
   resources?: Array<{ id: string; project_id: string; code?: string | null; name_ar: string; name_en?: string | null; type?: string }>;
   quotes?: Array<{ id: string; project_id: string; quote_no?: string | null; supplier_name: string }>;
   templates?: Array<{ id: string; code: string; title_ar: string; title_en?: string | null; source_project_id?: string | null }>;
+  attachments?: Array<{ id: string; project_id: string; file_name: string; sheet_or_page?: string | null; extracted_text: string }>;
   limit?: number;
 }): UnifiedSearchResult[] {
   const qNorm = normalizeSearchText(params.query);
@@ -165,6 +167,23 @@ export function executeUnifiedSearch(params: {
         subtitle: `نموذج مكتبة · ${tpl.code}`,
         projectId: tpl.source_project_id ?? null,
         route: `/item-breakdown-library`,
+        score,
+      });
+    }
+  }
+
+  for (const att of params.attachments ?? []) {
+    if (!auth.has(att.project_id)) continue;
+    const score = scoreMatch(qNorm, att.file_name, [att.extracted_text]);
+    if (score > 0) {
+      results.push({
+        id: `att-${att.id}`,
+        kind: "attachment",
+        code: att.sheet_or_page || "DOC",
+        title: att.file_name,
+        subtitle: att.sheet_or_page ? `مرفق · ${att.sheet_or_page}` : "مرفق مشروع مفهرس",
+        projectId: att.project_id,
+        route: `/projects/${att.project_id}`,
         score,
       });
     }

@@ -29,8 +29,12 @@ import {
   computeCostControlVariance,
   evaluateParameterFormula,
   findParameterDependents,
+  listCostControlMeasurements,
   previewParameterImpact,
+  recordCostControlMeasurement,
+  saveProjectCostBaseline,
   type AnalysisParameter,
+  type CostControlMeasurementRecord,
 } from "@/lib/rate-analysis-engine";
 import { cn } from "@/lib/utils";
 import type { Database } from "@/integrations/supabase/types";
@@ -488,39 +492,108 @@ export function PaReviewControlTab({
   const importedDirect = Number(boqItem.imported_unit_rate ?? 0);
   const importDiff = importedDirect > 0 ? directUnitCost - importedDirect : 0;
 
-  // Field Cost-Control variance state
+  // Field Cost-Control variance state (explicit string preserves 0 vs blank/missing measurement + inventory/returns)
+  const [selectedResourceKey, setSelectedResourceKey] = useState<string>(() => items[0]?.id ?? "");
   const [measurementDate, setMeasurementDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [periodLabel, setPeriodLabel] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [costCode, setCostCode] = useState<string>(boqItem.item_no || "03-01");
   const [completedQty, setCompletedQty] = useState<number>(100);
-  const [actualConsumedQty, setActualConsumedQty] = useState<number>(0);
-  const [actualAvgPrice, setActualAvgPrice] = useState<number>(0);
+  const [actualConsumedInput, setActualConsumedInput] = useState<string>("");
+  const [returnedQtyInput, setReturnedQtyInput] = useState<string>("0");
+  const [actualAvgPriceInput, setActualAvgPriceInput] = useState<string>("");
+  const [savedMeasurements, setSavedMeasurements] = useState<CostControlMeasurementRecord[]>([]);
+  const [savingMeasurement, setSavingMeasurement] = useState(false);
 
-  const primaryResource = items[0];
-  const variancePreview = useMemo(() => {
-    if (!primaryResource) return null;
-    const baseRate = Number(primaryResource.unit_price ?? 0);
-    const cycles = Math.max(1, Number((primaryResource.cell_styles as any)?.reuse_cycles ?? 1) || 1);
+  useEffect(() => {
+    void listCostControlMeasurements(boqItem.id).then(setSavedMeasurements);
+  }, [boqItem.id]);
+
+  const activeResource = items.find((i) => i.id === selectedResourceKey) ?? items[0];
+  const isMissingActualQty = actualConsumedInput.trim() === "";
+  const issuedQty = isMissingActualQty ? 0 : Math.max(0, Number(actualConsumedInput));
+  const returnedQty = Math.max(0, Number(returnedQtyInput) || 0);
+  const parsedActualQty = Math.max(0, issuedQty - returnedQty);
+  const parsedActualPrice =
+    actualAvgPriceInput.trim() === ""
+      ? Number(activeResource?.unit_price ?? 0)
+      : Number(actualAvgPriceInput);
+
+  const handleSaveBaseline = async () => {
+    if (!activeResource || !boqItem.project_id) return;
+    const cycles = Math.max(1, Number((activeResource.cell_styles as any)?.reuse_cycles ?? 1) || 1);
     const baseQty =
-      (Number(primaryResource.quantity ?? 0) * (1 + Number(primaryResource.waste_pct ?? 0) / 100)) / cycles;
+      (Number(activeResource.quantity ?? 0) * (1 + Number(activeResource.waste_pct ?? 0) / 100)) / cycles;
+    await saveProjectCostBaseline({
+      projectId: boqItem.project_id,
+      boqItemId: boqItem.id,
+      resourceKey: activeResource.id,
+      titleAr: activeResource.description_ar,
+      unit: activeResource.unit,
+      approvedQtyPerWorkUnit: baseQty,
+      baseUnitPriceSar: Number(activeResource.unit_price ?? 0),
+    });
+    toast.success("تم اعتماد خط الأساس للرقابة الميدانية");
+  };
+
+  const handleRecordMeasurement = async () => {
+    if (!activeResource || !boqItem.project_id || isMissingActualQty) {
+      toast.error("أدخل الكمية المصروفة الفعلية أولاً (0 يقبل كصفر فعلي)");
+      return;
+    }
+    setSavingMeasurement(true);
+    try {
+      const cycles = Math.max(1, Number((activeResource.cell_styles as any)?.reuse_cycles ?? 1) || 1);
+      const baseQty =
+        (Number(activeResource.quantity ?? 0) * (1 + Number(activeResource.waste_pct ?? 0) / 100)) / cycles;
+      const rec = await recordCostControlMeasurement({
+        projectId: boqItem.project_id,
+        boqItemId: boqItem.id,
+        resourceKey: activeResource.id,
+        titleAr: activeResource.description_ar,
+        unit: activeResource.unit,
+        approvedQtyPerWorkUnit: baseQty,
+        baseUnitPriceSar: Number(activeResource.unit_price ?? 0),
+        costCode,
+        periodLabel,
+        measurementDate,
+        completedWorkQty: completedQty,
+        issuedQty,
+        returnedQty,
+        actualAvgUnitPrice: Number.isFinite(parsedActualPrice) ? parsedActualPrice : Number(activeResource.unit_price ?? 0),
+      });
+      setSavedMeasurements((prev) => [rec, ...prev.filter((m) => m.id !== rec.id)]);
+      toast.success(`تم تسجيل قياس الفترة (${periodLabel}) بصافي استهلاك ${rec.actual_qty_consumed} ${activeResource.unit}`);
+    } finally {
+      setSavingMeasurement(false);
+    }
+  };
+
+  const variancePreview = useMemo(() => {
+    if (!activeResource || isMissingActualQty) return null;
+    const baseRate = Number(activeResource.unit_price ?? 0);
+    const cycles = Math.max(1, Number((activeResource.cell_styles as any)?.reuse_cycles ?? 1) || 1);
+    const baseQty =
+      (Number(activeResource.quantity ?? 0) * (1 + Number(activeResource.waste_pct ?? 0) / 100)) / cycles;
     return computeCostControlVariance({
       completedWorkQty: completedQty,
       baselines: [
         {
-          resourceKey: primaryResource.id,
-          title_ar: primaryResource.description_ar,
-          unit: primaryResource.unit,
+          resourceKey: activeResource.id,
+          title_ar: activeResource.description_ar,
+          unit: activeResource.unit,
           approvedQtyPerWorkUnit: baseQty,
           baseUnitPriceSar: baseRate,
         },
       ],
       actuals: [
         {
-          resourceKey: primaryResource.id,
-          actualQtyConsumed: actualConsumedQty || completedQty * baseQty,
-          actualAvgUnitPriceSar: actualAvgPrice || baseRate,
+          resourceKey: activeResource.id,
+          actualQtyConsumed: Number.isFinite(parsedActualQty) ? parsedActualQty : 0,
+          actualAvgUnitPriceSar: Number.isFinite(parsedActualPrice) ? parsedActualPrice : baseRate,
         },
       ],
     });
-  }, [primaryResource, completedQty, actualConsumedQty, actualAvgPrice]);
+  }, [activeResource, isMissingActualQty, completedQty, parsedActualQty, parsedActualPrice]);
 
   const quotedCount = items.filter((i) => Boolean(i.quote_item_id || i.supplier_quote_id)).length;
   const zeroRateCount = items.filter((i) => Number(i.unit_price ?? 0) <= 0).length;
@@ -672,22 +745,41 @@ export function PaReviewControlTab({
       </div>
 
       {/* 4. Cost-Control Baseline vs Actual Field Measurement */}
-      {primaryResource && variancePreview && (
+      {activeResource && (
         <div className="rounded-lg border border-border bg-card p-3.5 space-y-2.5">
-          <div className="flex items-center gap-2 font-bold text-sm text-foreground">
-            <BarChart3 className="h-4 w-4 text-primary" />
-            <span>رقابة التكاليف: خط الأساس مقابل الاستهلاك والقياس الفعلي</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-sm text-foreground">
+              <BarChart3 className="h-4 w-4 text-primary" />
+              <span>رقابة التكاليف: خط الأساس مقابل الاستهلاك والقياس الفعلي</span>
+            </div>
+            <Select value={activeResource.id} onValueChange={setSelectedResourceKey}>
+              <SelectTrigger className="h-7 w-64 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {items.map((it, idx) => (
+                  <SelectItem key={it.id} value={it.id} className="text-xs">
+                    #{idx + 1} · {it.description_ar} ({it.unit})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-          <div className="text-[11px] text-muted-foreground">
-            المورد المقاس: <strong className="text-foreground">{primaryResource.description_ar}</strong> ({primaryResource.unit})
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
             <div>
               <Label className="text-[10px] text-muted-foreground">تاريخ القياس</Label>
               <Input
                 type="date"
                 value={measurementDate}
                 onChange={(e) => setMeasurementDate(e.target.value)}
+                className="mt-0.5 h-7 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <Label className="text-[10px] text-muted-foreground">كود التكلفة</Label>
+              <Input
+                value={costCode}
+                onChange={(e) => setCostCode(e.target.value)}
                 className="mt-0.5 h-7 text-xs font-mono"
               />
             </div>
@@ -701,12 +793,23 @@ export function PaReviewControlTab({
               />
             </div>
             <div>
-              <Label className="text-[10px] text-muted-foreground">الاستهلاك الفعلي ({primaryResource.unit})</Label>
+              <Label className="text-[10px] text-muted-foreground">المصروف الفعلي ({activeResource.unit})</Label>
               <Input
                 type="number"
-                value={actualConsumedQty}
-                onChange={(e) => setActualConsumedQty(Number(e.target.value) || 0)}
-                placeholder="تلقائي = المسموح"
+                step="any"
+                value={actualConsumedInput}
+                onChange={(e) => setActualConsumedInput(e.target.value)}
+                placeholder="أدخل الكمية (0 يقبل كصفر فعلي)"
+                className="mt-0.5 h-7 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <Label className="text-[10px] text-muted-foreground">المرتجع للمخزن</Label>
+              <Input
+                type="number"
+                step="any"
+                value={returnedQtyInput}
+                onChange={(e) => setReturnedQtyInput(e.target.value)}
                 className="mt-0.5 h-7 text-xs font-mono"
               />
             </div>
@@ -714,31 +817,84 @@ export function PaReviewControlTab({
               <Label className="text-[10px] text-muted-foreground">متوسط سعر الشراء الفعلي</Label>
               <Input
                 type="number"
-                value={actualAvgPrice}
-                onChange={(e) => setActualAvgPrice(Number(e.target.value) || 0)}
-                placeholder={String(primaryResource.unit_price)}
+                step="any"
+                value={actualAvgPriceInput}
+                onChange={(e) => setActualAvgPriceInput(e.target.value)}
+                placeholder={String(activeResource.unit_price)}
                 className="mt-0.5 h-7 text-xs font-mono"
               />
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono pt-2 border-t border-border/50">
-            <span>التكلفة المسموحة للإنجاز: <strong>{fmtSAR(variancePreview.allowedCostTotalSar, language)}</strong></span>
-            <span>
-              انحراف الاستهلاك:{" "}
-              <strong className={variancePreview.consumptionVarianceTotalSar > 0 ? "text-destructive" : "text-emerald-600"}>
-                {fmtSAR(variancePreview.consumptionVarianceTotalSar, language)}
-              </strong>
-            </span>
-            <span>
-              انحراف السعر:{" "}
-              <strong className={variancePreview.priceVarianceTotalSar > 0 ? "text-destructive" : "text-emerald-600"}>
-                {fmtSAR(variancePreview.priceVarianceTotalSar, language)}
-              </strong>
-            </span>
-            <span>
-              صافي الانحراف ({measurementDate}): <strong className="text-primary">{fmtSAR(variancePreview.netVarianceTotalSar, language)}</strong>
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]" onClick={handleSaveBaseline}>
+              اعتماد خط الأساس للمورد
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="h-7 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={savingMeasurement || isMissingActualQty}
+              onClick={handleRecordMeasurement}
+            >
+              {savingMeasurement ? "جاري التسجيل…" : `حفظ قياس الفترة (${periodLabel})`}
+            </Button>
           </div>
+          {isMissingActualQty ? (
+            <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-300">
+              قياس ناقص — أدخل الكمية المستهلكة الفعلية (يُحفظ 0 كاستهلاك فعلي صفري دون استبداله بالمخطط).
+            </div>
+          ) : variancePreview ? (
+            <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono pt-2 border-t border-border/50">
+              <span>التكلفة المسموحة للإنجاز: <strong>{fmtSAR(variancePreview.allowedCostTotalSar, language)}</strong></span>
+              <span>
+                انحراف الاستهلاك:{" "}
+                <strong className={variancePreview.consumptionVarianceTotalSar > 0 ? "text-destructive" : "text-emerald-600"}>
+                  {fmtSAR(variancePreview.consumptionVarianceTotalSar, language)}
+                </strong>
+              </span>
+              <span>
+                انحراف السعر:{" "}
+                <strong className={variancePreview.priceVarianceTotalSar > 0 ? "text-destructive" : "text-emerald-600"}>
+                  {fmtSAR(variancePreview.priceVarianceTotalSar, language)}
+                </strong>
+              </span>
+              <span>
+                صافي الانحراف ({measurementDate}): <strong className="text-primary">{fmtSAR(variancePreview.netVarianceTotalSar, language)}</strong>
+              </span>
+            </div>
+          ) : null}
+
+          {savedMeasurements.length > 0 && (
+            <div className="pt-2 border-t border-border/50 space-y-1">
+              <div className="text-[11px] font-semibold text-foreground">
+                سجل قياسات الفترات المحفوظ ({savedMeasurements.length})
+              </div>
+              <div className="max-h-36 overflow-y-auto rounded border border-border">
+                <table className="w-full text-[11px] tabular-nums">
+                  <thead className="bg-muted/40 text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1 text-start">التاريخ</th>
+                      <th className="px-2 py-1 text-center">الإنجاز</th>
+                      <th className="px-2 py-1 text-center">صافي الفعلي</th>
+                      <th className="px-2 py-1 text-center">انحراف الاستهلاك</th>
+                      <th className="px-2 py-1 text-center">انحراف السعر</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/40">
+                    {savedMeasurements.map((m) => (
+                      <tr key={m.id}>
+                        <td className="px-2 py-1 font-mono">{m.measurement_date}</td>
+                        <td className="px-2 py-1 text-center font-mono">{fmtNumber(m.completed_work_qty, 2)}</td>
+                        <td className="px-2 py-1 text-center font-mono">{fmtNumber(m.actual_qty_consumed, 2)}</td>
+                        <td className="px-2 py-1 text-center font-mono">{fmtSAR(m.consumption_variance_sar, language)}</td>
+                        <td className="px-2 py-1 text-center font-mono">{fmtSAR(m.price_variance_sar, language)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

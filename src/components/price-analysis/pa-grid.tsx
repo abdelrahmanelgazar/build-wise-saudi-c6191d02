@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlignJustify,
@@ -11,13 +11,13 @@ import {
   Database as DatabaseIcon,
   Download,
   FileSpreadsheet,
-  Hammer,
   Handshake,
   HardHat,
   Layers,
   LayoutTemplate,
   MoreVertical,
   Plus,
+  RotateCcw,
   ShoppingBag,
   SlidersHorizontal,
   Tag,
@@ -45,6 +45,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -57,11 +58,14 @@ import { cn } from "@/lib/utils";
 import { fmtNumber, fmtSAR } from "@/lib/format";
 import { toast } from "sonner";
 import { useActiveProjectId } from "@/lib/active-project";
-import { computeDirectUnitCost, computePricingPhase2, roundTo } from "@/lib/estimation-calc";
+import {
+  computeDirectUnitCost,
+  computeMaterialSplitCosts,
+  computePricingPhase2,
+  roundTo,
+} from "@/lib/estimation-calc";
 import {
   analyzeAssemblyScopes,
-  SCOPE_LABELS_AR,
-  type AssemblyScopeTag,
   type ScopedAnalysisLine,
 } from "@/lib/csi-assemblies-engine";
 import {
@@ -82,6 +86,7 @@ import { SelectQuoteDialog } from "./select-quote-dialog";
 import { SaveAnalysisTemplateDialog, PublishPriceEvidenceDialog } from "./knowledge-capture-dialogs";
 import { PaBasisTab, PaReviewControlTab } from "./pa-parameters-panel";
 import { PaWorkspaceHeader } from "./pa-workspace-header";
+import { UomPicker } from "./uom-picker";
 import { exportPriceAnalysis } from "@/lib/pa-export";
 import { useLanguage } from "@/lib/i18n";
 
@@ -90,7 +95,14 @@ type PaItem = Database["public"]["Tables"]["price_analysis_items"]["Row"];
 type Markup = Database["public"]["Tables"]["price_analysis_markup"]["Row"];
 type ResourceType = Database["public"]["Enums"]["resource_type"];
 
-type GroupKey = "material_primary" | "material_accessory" | "labor" | "equipment" | "subcontractor";
+type GroupKey =
+  | "materials_root"
+  | "material_primary"
+  | "material_accessory"
+  | "equipment"
+  | "labor"
+  | "subcontractor";
+
 type CellStyles = Record<
   string,
   {
@@ -124,11 +136,44 @@ export interface PaGridProps {
 
 const PREF_STORAGE_KEY = "taqdiri:pa-workspace-prefs:v4";
 
+const DEFAULT_COL_WIDTHS = {
+  resource: 280,
+  unit: 80,
+  net: 105,
+  waste: 85,
+  loaded: 120,
+  rate: 105,
+  cost: 120,
+  notes: 170,
+  actions: 44,
+};
+
+interface SheetDims {
+  colWidths: Partial<typeof DEFAULT_COL_WIDTHS>;
+  rowHeight: number;
+  groupHeight: number;
+  dirOverride: "auto" | "rtl" | "ltr";
+}
+
 function readWorkspacePrefs(): { displayScope?: "unit" | "total" } {
   try {
     return JSON.parse(localStorage.getItem(PREF_STORAGE_KEY) ?? "{}");
   } catch {
     return {};
+  }
+}
+
+function readSheetDims(boqItemId: string): SheetDims {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`taqdiri:pa-sheet-dims:v4:${boqItemId}`) ?? "{}");
+    return {
+      colWidths: raw.colWidths ?? {},
+      rowHeight: Number(raw.rowHeight) || 38,
+      groupHeight: Number(raw.groupHeight) || 34,
+      dirOverride: raw.dirOverride === "rtl" || raw.dirOverride === "ltr" ? raw.dirOverride : "auto",
+    };
+  } catch {
+    return { colWidths: {}, rowHeight: 38, groupHeight: 34, dirOverride: "auto" };
   }
 }
 
@@ -183,6 +228,24 @@ export function PaGrid({
     return prefs.displayScope === "total" ? "total" : "unit";
   });
   const [sellingDrawerOpen, setSellingDrawerOpen] = useState(false);
+  const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
+
+  // Sheet dimensions & direction preferences persisted locally per boqItem
+  const [sheetDims, setSheetDims] = useState<SheetDims>(() => readSheetDims(boqItem.id));
+  useEffect(() => {
+    setSheetDims(readSheetDims(boqItem.id));
+  }, [boqItem.id]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`taqdiri:pa-sheet-dims:v4:${boqItem.id}`, JSON.stringify(sheetDims));
+    } catch {
+      // ignore storage errors
+    }
+  }, [boqItem.id, sheetDims]);
+
+  const effectiveSheetDir: "rtl" | "ltr" =
+    sheetDims.dirOverride === "auto" ? direction : sheetDims.dirOverride;
 
   const [quoteDialogOpen, setQuoteDialogOpen] = useState(false);
   const [quoteDialogType, setQuoteDialogType] = useState<ResourceType>("material");
@@ -203,6 +266,21 @@ export function PaGrid({
       // ignore storage quota errors
     }
   }, [displayScope]);
+
+  // Cross-tab synchronization listener
+  useEffect(() => {
+    if (typeof window === "undefined" || !("BroadcastChannel" in window)) return;
+    const ch = new BroadcastChannel("taqdiri:domain-events");
+    ch.onmessage = (ev) => {
+      const msg = ev.data as { entity?: string; entityId?: string; projectId?: string };
+      if (msg?.entity === "rate_analysis" && msg.entityId === boqItem.id) {
+        void qc.invalidateQueries({ queryKey: ["pa_items", boqItem.id] });
+        void qc.invalidateQueries({ queryKey: ["pa_markup", boqItem.id] });
+        void qc.invalidateQueries({ queryKey: ["boq_items"] });
+      }
+    };
+    return () => ch.close();
+  }, [boqItem.id, qc]);
 
   const { data: items = [] } = useQuery({
     queryKey: ["pa_items", boqItem.id],
@@ -245,9 +323,8 @@ export function PaGrid({
     },
   });
 
-  // Auto-open groups that actually contain rows on item switch; keep empty sections collapsed
   const [collapsedGroups, setCollapsedGroups] = useState<Set<GroupKey>>(
-    new Set(["labor", "equipment", "subcontractor"]),
+    new Set(["equipment", "labor", "subcontractor"]),
   );
   const initCollapsedForItemRef = useRef<string>("");
 
@@ -262,14 +339,14 @@ export function PaGrid({
         i.resource_type === "material" &&
         ((i.material_category ?? (i.cell_styles as any)?.material_category) === "accessory"),
     );
-    const labor = items.filter((i) => i.resource_type === "labor");
     const equipment = items.filter((i) => i.resource_type === "equipment");
+    const labor = items.filter((i) => i.resource_type === "labor");
     const subcontractor = items.filter((i) => i.resource_type === "subcontractor");
     return {
       material_primary: primaryMat,
       material_accessory: accessoryMat,
-      labor,
       equipment,
+      labor,
       subcontractor,
     };
   }, [items]);
@@ -279,9 +356,11 @@ export function PaGrid({
     if (initCollapsedForItemRef.current === `${boqItem.id}:${items.length > 0}`) return;
     initCollapsedForItemRef.current = `${boqItem.id}:${items.length > 0}`;
     const nextCollapsed = new Set<GroupKey>();
-    (Object.keys(groupedItems) as GroupKey[]).forEach((k) => {
-      if (groupedItems[k].length === 0) nextCollapsed.add(k);
-    });
+    if (groupedItems.material_primary.length === 0) nextCollapsed.add("material_primary");
+    if (groupedItems.material_accessory.length === 0) nextCollapsed.add("material_accessory");
+    if (groupedItems.equipment.length === 0) nextCollapsed.add("equipment");
+    if (groupedItems.labor.length === 0) nextCollapsed.add("labor");
+    if (groupedItems.subcontractor.length === 0) nextCollapsed.add("subcontractor");
     setCollapsedGroups(nextCollapsed);
   }, [boqItem.id, items.length, groupedItems]);
 
@@ -345,9 +424,15 @@ export function PaGrid({
     [items, boqQuantity],
   );
 
+  const analysisParams: AnalysisParameter[] = useMemo(() => {
+    const raw = (boqItem as any).analysis_parameters;
+    return Array.isArray(raw) ? (raw as AnalysisParameter[]) : [];
+  }, [boqItem]);
+
   // Mutations
   const updateMut = useMutation({
     mutationFn: async (vars: { id: string; patch: Partial<PaItem> }) => {
+      setSaveState("saving");
       const { error } = await estimationClient
         .from("price_analysis_items")
         .update(vars.patch as any)
@@ -356,15 +441,20 @@ export function PaGrid({
       await syncBoqItemBreakdownFromPa(boqItem.id);
     },
     onSuccess: () => {
+      setSaveState("saved");
       qc.invalidateQueries({ queryKey: ["pa_items", boqItem.id] });
       qc.invalidateQueries({ queryKey: ["pa_items_project", activeProjectId] });
       qc.invalidateQueries({ queryKey: ["boq_items"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      setSaveState("error");
+      toast.error(e.message);
+    },
   });
 
   const addMut = useMutation({
     mutationFn: async (opts: { type: ResourceType; materialCategory?: "primary" | "accessory" }) => {
+      setSaveState("saving");
       const { type, materialCategory } = opts;
       const { data: u } = await estimationClient.auth.getUser();
       const userId = u.user?.id;
@@ -397,8 +487,10 @@ export function PaGrid({
       };
     },
     onSuccess: ({ row, groupKey }) => {
+      setSaveState("saved");
       setCollapsedGroups((prev) => {
         const next = new Set(prev);
+        next.delete("materials_root");
         next.delete(groupKey);
         return next;
       });
@@ -408,21 +500,29 @@ export function PaGrid({
       qc.invalidateQueries({ queryKey: ["pa_items_project", activeProjectId] });
       qc.invalidateQueries({ queryKey: ["boq_items"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      setSaveState("error");
+      toast.error(e.message);
+    },
   });
 
   const deleteMut = useMutation({
     mutationFn: async (id: string) => {
+      setSaveState("saving");
       const { error } = await estimationClient.from("price_analysis_items").delete().eq("id", id);
       if (error) throw error;
       await syncBoqItemBreakdownFromPa(boqItem.id);
     },
     onSuccess: () => {
+      setSaveState("saved");
       qc.invalidateQueries({ queryKey: ["pa_items", boqItem.id] });
       qc.invalidateQueries({ queryKey: ["pa_items_project", activeProjectId] });
       qc.invalidateQueries({ queryKey: ["boq_items"] });
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      setSaveState("error");
+      toast.error(e.message);
+    },
   });
 
   const toggleMaterialCategoryMut = useMutation({
@@ -468,19 +568,26 @@ export function PaGrid({
 
   const saveRevisionMut = useMutation({
     mutationFn: async () => {
+      setSaveState("saving");
       const expectedRev = Number((boqItem as any).analysis_revision ?? 1);
       return saveProjectAnalysisRevision({
         boqItemId: boqItem.id,
         expectedAnalysisRevision: expectedRev,
+        projectId: activeProjectId,
+        idempotencyKey: `pa-rev:${boqItem.id}:${expectedRev}:${items.length}:${roundTo(directCost, 4)}`,
       });
     },
     onSuccess: (res) => {
+      setSaveState("saved");
       qc.invalidateQueries({ queryKey: ["boq_items"] });
       qc.invalidateQueries({ queryKey: ["pa_items", boqItem.id] });
       qc.invalidateQueries({ queryKey: ["pa_markup", boqItem.id] });
       toast.success(isEn ? `Saved revision v${res.newRevision}` : `تم حفظ مراجعة التحليل بنجاح (v${res.newRevision})`);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (e: Error) => {
+      setSaveState("error");
+      toast.error(e.message);
+    },
   });
 
   const updateBoqSpecs = async ({ description_ar, note }: { description_ar?: string; note?: string }) => {
@@ -513,11 +620,8 @@ export function PaGrid({
 
     const expr = rowFormulaDraft.trim();
     if (expr) {
-      const rawParams = Array.isArray((boqItem as any).analysis_parameters)
-        ? ((boqItem as any).analysis_parameters as AnalysisParameter[])
-        : [];
       const pMap: Record<string, AnalysisParameter> = {};
-      for (const p of rawParams) pMap[p.name] = p;
+      for (const p of analysisParams) pMap[p.name] = p;
       nextQty = evaluateParameterFormula(expr, pMap);
     }
 
@@ -564,55 +668,111 @@ export function PaGrid({
     },
   });
 
-  const GROUPS: Array<{
-    key: GroupKey;
-    labelAr: string;
-    labelEn: string;
-    icon: React.ReactNode;
-    addOpts: { type: ResourceType; materialCategory?: "primary" | "accessory" };
-  }> = [
-      {
-        key: "material_primary",
-        labelAr: "مواد أساسية",
-        labelEn: "Primary Materials",
-        icon: <Box className="h-4 w-4 text-slate-300" />,
-        addOpts: { type: "material", materialCategory: "primary" },
-      },
-      {
-        key: "material_accessory",
-        labelAr: "إكسسوارات ومواد استهلاكية",
-        labelEn: "Accessories & Consumables",
-        icon: <Layers className="h-4 w-4 text-amber-300" />,
-        addOpts: { type: "material", materialCategory: "accessory" },
-      },
-      {
-        key: "labor",
-        labelAr: "عمالة",
-        labelEn: "Labor",
-        icon: <HardHat className="h-4 w-4 text-sky-400" />,
-        addOpts: { type: "labor" },
-      },
-      {
-        key: "equipment",
-        labelAr: "معدات",
-        labelEn: "Equipment",
-        icon: <Tractor className="h-4 w-4 text-amber-400" />,
-        addOpts: { type: "equipment" },
-      },
-      {
-        key: "subcontractor",
-        labelAr: "مقاول باطن",
-        labelEn: "Subcontractor",
-        icon: <Handshake className="h-4 w-4 text-purple-400" />,
-        addOpts: { type: "subcontractor" },
-      },
-    ];
+  // Column & Row Resize Handlers (Mouse + Keyboard arrows: 1px, Shift+Arrow: 10px)
+  const getColW = (key: keyof typeof DEFAULT_COL_WIDTHS) =>
+    sheetDims.colWidths[key] ?? DEFAULT_COL_WIDTHS[key];
 
-  const paramCount = Array.isArray((boqItem as any).analysis_parameters)
-    ? ((boqItem as any).analysis_parameters as unknown[]).length
-    : 0;
+  const startColResize = (key: keyof typeof DEFAULT_COL_WIDTHS, e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = getColW(key);
+    const dirFactor = effectiveSheetDir === "rtl" ? -1 : 1;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(44, Math.min(600, startW + (ev.clientX - startX) * dirFactor));
+      setSheetDims((d) => ({ ...d, colWidths: { ...d.colWidths, [key]: next } }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleColResizeKey = (key: keyof typeof DEFAULT_COL_WIDTHS, e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 10 : 1;
+    const dirFactor = effectiveSheetDir === "rtl" ? -1 : 1;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const delta = (e.key === "ArrowRight" ? 1 : -1) * dirFactor * step;
+      setSheetDims((d) => ({
+        ...d,
+        colWidths: { ...d.colWidths, [key]: Math.max(44, Math.min(600, getColW(key) + delta)) },
+      }));
+    }
+  };
+
+  const startRowHeightResize = (target: "row" | "group", e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = target === "row" ? sheetDims.rowHeight : sheetDims.groupHeight;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(28, Math.min(96, startH + (ev.clientY - startY)));
+      setSheetDims((d) =>
+        target === "row" ? { ...d, rowHeight: next } : { ...d, groupHeight: next },
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleRowResizeKey = (target: "row" | "group", e: React.KeyboardEvent) => {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const step = e.shiftKey ? 10 : 1;
+      const delta = e.key === "ArrowDown" ? step : -step;
+      setSheetDims((d) => {
+        const cur = target === "row" ? d.rowHeight : d.groupHeight;
+        const next = Math.max(28, Math.min(96, cur + delta));
+        return target === "row" ? { ...d, rowHeight: next } : { ...d, groupHeight: next };
+      });
+    }
+  };
+
+  const resetSheetDims = () => {
+    setSheetDims({ colWidths: {}, rowHeight: 38, groupHeight: 34, dirOverride: "auto" });
+    toast.success(isEn ? "Sheet dimensions restored" : "تمت استعادة أبعاد الجدول الافتراضية");
+  };
+
+  // Subtotals for groups (always computed so collapsed headers show totals!)
+  const calcRowGroupTotal = (rows: PaItem[]) =>
+    rows.reduce((s, r) => {
+      const cycles = Number((r.cell_styles as any)?.reuse_cycles ?? 1) || 1;
+      if (r.resource_type === "material") {
+        const split = computeMaterialSplitCosts({
+          quantity: Number(r.quantity ?? 0),
+          unitPrice: Number(r.unit_price ?? 0),
+          wastePct: Number(r.waste_pct ?? 0),
+          reuseCycles: cycles,
+        });
+        return s + split.totalCost * multiplier;
+      }
+      const calc = computeLoadedResourceConsumption({
+        resourceType: r.resource_type,
+        netQty: Number(r.quantity ?? 0),
+        wastePct: 0,
+        reuseCycles: 1,
+      });
+      return s + calc.loadedQty * Number(r.unit_price ?? 0) * multiplier;
+    }, 0);
+
+  const primaryMatTotal = calcRowGroupTotal(groupedItems.material_primary);
+  const accessoryMatTotal = calcRowGroupTotal(groupedItems.material_accessory);
+  const allMaterialsTotal = primaryMatTotal + accessoryMatTotal;
+  const equipmentTotal = calcRowGroupTotal(groupedItems.equipment);
+  const laborTotal = calcRowGroupTotal(groupedItems.labor);
+  const subcontractorTotal = calcRowGroupTotal(groupedItems.subcontractor);
+
   const totalMarkupPct = indirect + overhead + financing + insurance + risk + profit;
-  const CollapseChevron = direction === "rtl" ? ChevronLeft : ChevronRight;
+  const CollapseChevron = effectiveSheetDir === "rtl" ? ChevronLeft : ChevronRight;
+  const basisNote =
+    displayScope === "total"
+      ? isEn ? `for ${fmtNumber(boqQuantity, 0)} ${boqItem.unit}` : `لكامل الكمية`
+      : isEn ? `per ${boqItem.unit}` : `لكل وحدة`;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-background">
@@ -621,22 +781,23 @@ export function PaGrid({
         boqItem={boqItem}
         projects={projects}
         activeProjectId={activeProjectId}
-        onSelectProject={onSelectProject ?? (() => { })}
+        onSelectProject={onSelectProject ?? (() => {})}
         language={language}
         direction={direction}
         isStandalone={isStandalone}
         from={from}
         sidebarCollapsed={sidebarCollapsed}
-        onToggleSidebar={onToggleSidebar ?? (() => { })}
+        onToggleSidebar={onToggleSidebar ?? (() => {})}
         onOpenMobileSidebar={onOpenMobileSidebar}
         hasPrevItem={hasPrevItem}
         hasNextItem={hasNextItem}
-        onPrevItem={onPrevItem ?? (() => { })}
-        onNextItem={onNextItem ?? (() => { })}
+        onPrevItem={onPrevItem ?? (() => {})}
+        onNextItem={onNextItem ?? (() => {})}
         directUnitCost={directCost}
         approvedUnitRate={phase2.approvedUnitRate}
         itemsCount={items.length}
         isSaving={saveRevisionMut.isPending}
+        saveState={saveState}
         onSaveRevision={() => saveRevisionMut.mutate()}
         onUpdateBoqSpecs={updateBoqSpecs}
         onClickSellingCard={() => {
@@ -675,9 +836,9 @@ export function PaGrid({
             )}
           >
             <span>{isEn ? "Analysis Basis" : "أساس التحليل"}</span>
-            {paramCount > 0 && (
+            {analysisParams.length > 0 && (
               <Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-mono">
-                {paramCount}
+                {analysisParams.length}
               </Badge>
             )}
           </Button>
@@ -701,7 +862,6 @@ export function PaGrid({
           </Button>
         </div>
 
-        {/* Manual or imported pricing status chip if active */}
         <div className="hidden sm:flex items-center gap-1.5 text-[11px]">
           {Number(boqItem.manual_unit_price ?? 0) > 0 && (
             <Button
@@ -774,7 +934,7 @@ export function PaGrid({
 
       {activeTab === "resources" && (
         <>
-          {/* Action Strip matching reference: + إضافة مورد · اختيار من عروض الأسعار · استيراد Excel · استدعاء نموذج ··· | لكل وحدة / لكامل الكمية */}
+          {/* Action Strip */}
           <div className="border-b border-border bg-card/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <DropdownMenu>
@@ -791,23 +951,23 @@ export function PaGrid({
                 <DropdownMenuContent align="start">
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "material", materialCategory: "primary" })}>
                     <Box className="me-2 h-3.5 w-3.5 text-primary" />
-                    {isEn ? "Primary Material" : "مادة أساسية (خرسانة / حديد)"}
+                    {isEn ? "Primary Materials" : "مواد أساسية"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}>
                     <Layers className="me-2 h-3.5 w-3.5 text-amber-500" />
                     {isEn ? "Accessories & Consumables" : "إكسسوارات ومواد استهلاكية"}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => addMut.mutate({ type: "labor" })}>
-                    <HardHat className="me-2 h-3.5 w-3.5 text-sky-500" />
-                    {isEn ? "Labor" : "عمالة"}
-                  </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "equipment" })}>
                     <Tractor className="me-2 h-3.5 w-3.5 text-amber-500" />
-                    {isEn ? "Equipment" : "معدات"}
+                    {isEn ? "Equipment" : "المعدات"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addMut.mutate({ type: "labor" })}>
+                    <HardHat className="me-2 h-3.5 w-3.5 text-sky-500" />
+                    {isEn ? "Labor" : "العمالة"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "subcontractor" })}>
                     <Handshake className="me-2 h-3.5 w-3.5 text-purple-500" />
-                    {isEn ? "Subcontractor" : "مقاول باطن"}
+                    {isEn ? "Subcontractor" : "مقاول الباطن (Subcontractor)"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -841,7 +1001,6 @@ export function PaGrid({
                 </Button>
               )}
 
-              {/* Secondary Save/Publish/Export Menu */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -849,10 +1008,10 @@ export function PaGrid({
                     size="sm"
                     variant="outline"
                     className="h-8 px-2 text-xs gap-1"
-                    title={isEn ? "More Actions" : "حفظ نموذج والتصدير"}
+                    title={isEn ? "Save & Export" : "حفظ نموذج والتصدير"}
                   >
                     <MoreVertical className="h-3.5 w-3.5" />
-                    <span className="hidden xl:inline">{isEn ? "Save & Export" : "المكتبة والتصدير"}</span>
+                    <span className="hidden xl:inline">{isEn ? "Library & Export" : "المكتبة والتصدير"}</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
@@ -889,45 +1048,75 @@ export function PaGrid({
               </DropdownMenu>
             </div>
 
-            {/* Unit vs Total Quantity Toggle */}
-            <div
-              role="group"
-              aria-label={isEn ? "Quantity Display Basis" : "نطاق عرض الكمية"}
-              className="flex items-center rounded-md border border-border bg-background/80 p-0.5 text-[11px]"
-            >
-              <button
-                type="button"
-                onClick={() => setDisplayScope("unit")}
-                className={cn(
-                  "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
-                  displayScope === "unit"
-                    ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+            {/* Right controls: Sheet Direction + Restore Dims + Per Unit / Total Qty */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Select
+                value={sheetDims.dirOverride}
+                onValueChange={(v) =>
+                  setSheetDims((d) => ({ ...d, dirOverride: v as "auto" | "rtl" | "ltr" }))
+                }
               >
-                <span className={cn("h-2 w-2 rounded-full", displayScope === "unit" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
-                <span>{isEn ? "Per Unit" : "لكل وحدة"}</span>
-              </button>
-              <button
+                <SelectTrigger className="h-7 w-24 text-[11px] bg-background" title="اتجاه ورقة الموارد">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">تلقائي</SelectItem>
+                  <SelectItem value="rtl">RTL عربي</SelectItem>
+                  <SelectItem value="ltr">LTR English</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Button
                 type="button"
-                onClick={() => setDisplayScope("total")}
-                className={cn(
-                  "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
-                  displayScope === "total"
-                    ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-foreground"
+                onClick={resetSheetDims}
+                title="استعادة الأبعاد الافتراضية"
               >
-                <span className={cn("h-2 w-2 rounded-full", displayScope === "total" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
-                <span>
-                  {isEn ? `Total Qty (${fmtNumber(boqQuantity, 0)})` : `لكامل الكمية (${fmtNumber(boqQuantity, 0)})`}
-                </span>
-              </button>
+                <RotateCcw className="h-3 w-3" />
+                <span className="hidden xl:inline">استعادة الأبعاد</span>
+              </Button>
+
+              <div
+                role="group"
+                aria-label={isEn ? "Quantity Display Basis" : "نطاق عرض الكمية"}
+                className="flex items-center rounded-md border border-border bg-background/80 p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setDisplayScope("unit")}
+                  className={cn(
+                    "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
+                    displayScope === "unit"
+                      ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span className={cn("h-2 w-2 rounded-full", displayScope === "unit" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                  <span>{isEn ? "Per Unit" : "لكل وحدة"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisplayScope("total")}
+                  className={cn(
+                    "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
+                    displayScope === "total"
+                      ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span className={cn("h-2 w-2 rounded-full", displayScope === "total" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                  <span>
+                    {isEn ? `Total Qty (${fmtNumber(boqQuantity, 0)})` : `لكامل الكمية (${fmtNumber(boqQuantity, 0)})`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Resource Scrollable Table — Immediately Visible Above the Fold at 1366x768 */}
-          <div className="flex-1 overflow-auto">
+          {/* Resource Tree Grid */}
+          <div className="flex-1 overflow-auto" dir={effectiveSheetDir}>
             {items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-3 py-12 text-center px-4">
                 <p className="text-sm font-semibold text-foreground">
@@ -935,71 +1124,120 @@ export function PaGrid({
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "primary" })}>
-                    <Plus className="h-3.5 w-3.5 text-primary" /> مادة أساسية
+                    <Plus className="h-3.5 w-3.5 text-primary" /> مواد أساسية
                   </Button>
                   <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}>
                     <Plus className="h-3.5 w-3.5 text-amber-500" /> إكسسوارات ومواد استهلاكية
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "labor" })}>
-                    <Plus className="h-3.5 w-3.5 text-sky-500" /> عمالة
-                  </Button>
                   <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "equipment" })}>
-                    <Plus className="h-3.5 w-3.5 text-amber-500" /> معدات
+                    <Plus className="h-3.5 w-3.5 text-amber-500" /> المعدات
+                  </Button>
+                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "labor" })}>
+                    <Plus className="h-3.5 w-3.5 text-sky-500" /> العمالة
                   </Button>
                   <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "subcontractor" })}>
-                    <Plus className="h-3.5 w-3.5 text-purple-500" /> مقاول باطن
+                    <Plus className="h-3.5 w-3.5 text-purple-500" /> مقاول الباطن
                   </Button>
                 </div>
               </div>
             ) : (
-              <table className="w-full min-w-[920px] border-collapse text-xs tabular-nums">
+              <table className="w-full min-w-[960px] border-collapse text-xs tabular-nums">
                 <thead className="sticky top-0 z-20 bg-slate-900 text-slate-100 border-b border-border text-[11px] font-bold">
                   <tr>
-                    <th className="px-3 py-2 text-start w-[28%]">{isEn ? "Resource" : "المورد"}</th>
-                    <th className="px-2 py-2 text-center w-[7%]">{isEn ? "Unit" : "الوحدة"}</th>
-                    <th className="px-2 py-2 text-center w-[10%]">{isEn ? "Net Qty" : "الصافي"}</th>
-                    <th className="px-2 py-2 text-center w-[8%]">{isEn ? "Waste" : "الهالك"}</th>
-                    <th className="px-2 py-2 text-center w-[12%]">
-                      {isEn ? "Loaded Qty" : displayScope === "total" ? "الكمية المحمّلة" : "الاستهلاك المحمّل"}
-                    </th>
-                    <th className="px-2 py-2 text-center w-[10%]">{isEn ? "Rate" : "سعر المورد"}</th>
-                    <th className="px-2 py-2 text-center w-[11%]">
-                      {isEn
-                        ? displayScope === "total" ? "Total Cost" : "Unit Cost"
-                        : displayScope === "total" ? "إجمالي التكلفة" : "تكلفة الوحدة"}
-                    </th>
-                    <th className="px-2 py-2 text-start w-[14%]">{isEn ? "Notes" : "ملاحظات"}</th>
-                    <th className="px-1 py-2 text-center w-8"></th>
+                    {(
+                      [
+                        { key: "resource", label: isEn ? "Resource" : "المورد", align: "text-start" },
+                        { key: "unit", label: isEn ? "UOM" : "الوحدة", align: "text-center" },
+                        { key: "net", label: isEn ? "Net Qty" : "الصافي", align: "text-center" },
+                        { key: "waste", label: isEn ? "Waste" : "الهالك", align: "text-center" },
+                        { key: "loaded", label: isEn ? "Loaded Qty" : displayScope === "total" ? "الكمية المحمّلة" : "الاستهلاك المحمّل", align: "text-center" },
+                        { key: "rate", label: isEn ? "Unit Price" : "سعر المورد", align: "text-center" },
+                        { key: "cost", label: isEn ? (displayScope === "total" ? "Total Cost" : "Unit Cost") : (displayScope === "total" ? "إجمالي التكلفة" : "تكلفة الوحدة"), align: "text-center" },
+                        { key: "notes", label: isEn ? "Notes" : "ملاحظات", align: "text-start" },
+                      ] as const
+                    ).map((col) => (
+                      <th
+                        key={col.key}
+                        style={{ width: getColW(col.key), minWidth: getColW(col.key) }}
+                        className={cn("relative px-2.5 py-2 select-none", col.align)}
+                      >
+                        {col.label}
+                        <span
+                          role="separator"
+                          tabIndex={0}
+                          aria-label={`تحجيم عمود ${col.label}`}
+                          onMouseDown={(e) => startColResize(col.key, e)}
+                          onKeyDown={(e) => handleColResizeKey(col.key, e)}
+                          className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-emerald-500/60 focus:bg-emerald-500 outline-none"
+                        />
+                      </th>
+                    ))}
+                    <th style={{ width: getColW("actions") }} className="px-1 py-2 text-center"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {GROUPS.map((grp) => {
-                    const rows = groupedItems[grp.key];
-                    const isCollapsed = collapsedGroups.has(grp.key);
-                    const groupTotal = rows.reduce((s, r) => {
-                      const cycles = Number((r.cell_styles as any)?.reuse_cycles ?? 1) || 1;
-                      const calc = computeLoadedResourceConsumption({
-                        resourceType: r.resource_type,
-                        netQty: Number(r.quantity ?? 0),
-                        wastePct: Number(r.waste_pct ?? 0),
-                        reuseCycles: cycles,
-                      });
-                      return s + calc.loadedQty * Number(r.unit_price ?? 0) * multiplier;
-                    }, 0);
+                  {/* 1. Top-level Materials Root Group */}
+                  <tr
+                    style={{ height: sheetDims.groupHeight }}
+                    className="bg-slate-900/70 border-y border-border"
+                  >
+                    <td colSpan={6} className="px-3 py-1">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup("materials_root")}
+                        aria-expanded={!collapsedGroups.has("materials_root")}
+                        className="flex items-center gap-2 font-bold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
+                      >
+                        {collapsedGroups.has("materials_root") ? (
+                          <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 text-primary shrink-0" />
+                        )}
+                        <Box className="h-4 w-4 text-emerald-400 shrink-0" />
+                        <span>{isEn ? "Materials" : "المواد"}</span>
+                        <span className="text-[11px] font-normal text-muted-foreground">
+                          ({groupedItems.material_primary.length + groupedItems.material_accessory.length}) · {basisNote}
+                        </span>
+                      </button>
+                    </td>
+                    <td className="px-2 py-1 text-center font-mono font-bold text-emerald-400">
+                      {fmtNumber(allMaterialsTotal, 2)}
+                    </td>
+                    <td colSpan={2} className="px-2 py-1 text-end relative">
+                      <span
+                        role="separator"
+                        tabIndex={0}
+                        aria-label="تحجيم ارتفاع المجموعات"
+                        onMouseDown={(e) => startRowHeightResize("group", e)}
+                        onKeyDown={(e) => handleRowResizeKey("group", e)}
+                        className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-emerald-500/50 outline-none"
+                      />
+                    </td>
+                  </tr>
 
-                    return (
+                  {!collapsedGroups.has("materials_root") && (
+                    <>
                       <GroupRowsFragment
-                        key={grp.key}
-                        group={grp}
-                        rows={rows}
-                        isCollapsed={isCollapsed}
-                        onToggle={() => toggleGroup(grp.key)}
+                        group={{
+                          key: "material_primary",
+                          labelAr: "مواد أساسية",
+                          labelEn: "Primary Materials",
+                          icon: <Box className="h-3.5 w-3.5 text-slate-300" />,
+                        }}
+                        isSubGroup
+                        rows={groupedItems.material_primary}
+                        isCollapsed={collapsedGroups.has("material_primary")}
+                        onToggle={() => toggleGroup("material_primary")}
                         CollapseChevron={CollapseChevron}
-                        groupTotal={groupTotal}
+                        groupTotal={primaryMatTotal}
+                        basisNote={basisNote}
+                        groupHeight={sheetDims.groupHeight}
+                        rowHeight={sheetDims.rowHeight}
                         multiplier={multiplier}
                         displayScope={displayScope}
                         isEn={isEn}
                         language={language}
+                        analysisParams={analysisParams}
                         focusedRowId={focusedRowId}
                         selectedLineIds={selectedLineIds}
                         onToggleLine={(id, checked) => {
@@ -1014,10 +1252,120 @@ export function PaGrid({
                         onToggleMatCategory={(id, cat) => toggleMaterialCategoryMut.mutate({ id, currentCat: cat })}
                         onDeleteRow={(id) => deleteMut.mutate(id)}
                         onOpenDetail={openRowDetail}
-                        onQuickAdd={() => addMut.mutate(grp.addOpts)}
+                        onQuickAdd={() => addMut.mutate({ type: "material", materialCategory: "primary" })}
+                        onStartRowResize={(e) => startRowHeightResize("row", e)}
+                        onKeyRowResize={(e) => handleRowResizeKey("row", e)}
                       />
-                    );
-                  })}
+
+                      <GroupRowsFragment
+                        group={{
+                          key: "material_accessory",
+                          labelAr: "إكسسوارات ومواد استهلاكية",
+                          labelEn: "Accessories & Consumables",
+                          icon: <Layers className="h-3.5 w-3.5 text-amber-300" />,
+                        }}
+                        isSubGroup
+                        rows={groupedItems.material_accessory}
+                        isCollapsed={collapsedGroups.has("material_accessory")}
+                        onToggle={() => toggleGroup("material_accessory")}
+                        CollapseChevron={CollapseChevron}
+                        groupTotal={accessoryMatTotal}
+                        basisNote={basisNote}
+                        groupHeight={sheetDims.groupHeight}
+                        rowHeight={sheetDims.rowHeight}
+                        multiplier={multiplier}
+                        displayScope={displayScope}
+                        isEn={isEn}
+                        language={language}
+                        analysisParams={analysisParams}
+                        focusedRowId={focusedRowId}
+                        selectedLineIds={selectedLineIds}
+                        onToggleLine={(id, checked) => {
+                          setSelectedLineIds((prev) => {
+                            const next = new Set(prev);
+                            if (checked) next.add(id);
+                            else next.delete(id);
+                            return next;
+                          });
+                        }}
+                        onUpdateRow={(id, patch) => updateMut.mutate({ id, patch })}
+                        onToggleMatCategory={(id, cat) => toggleMaterialCategoryMut.mutate({ id, currentCat: cat })}
+                        onDeleteRow={(id) => deleteMut.mutate(id)}
+                        onOpenDetail={openRowDetail}
+                        onQuickAdd={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}
+                        onStartRowResize={(e) => startRowHeightResize("row", e)}
+                        onKeyRowResize={(e) => handleRowResizeKey("row", e)}
+                      />
+                    </>
+                  )}
+
+                  {/* 2. Equipment -> 3. Labor -> 4. Subcontractor (Exact Line 189 order) */}
+                  {(
+                    [
+                      {
+                        key: "equipment" as GroupKey,
+                        labelAr: "المعدات",
+                        labelEn: "Equipment",
+                        icon: <Tractor className="h-4 w-4 text-amber-400" />,
+                        rows: groupedItems.equipment,
+                        total: equipmentTotal,
+                        addOpts: { type: "equipment" as ResourceType },
+                      },
+                      {
+                        key: "labor" as GroupKey,
+                        labelAr: "العمالة",
+                        labelEn: "Labor",
+                        icon: <HardHat className="h-4 w-4 text-sky-400" />,
+                        rows: groupedItems.labor,
+                        total: laborTotal,
+                        addOpts: { type: "labor" as ResourceType },
+                      },
+                      {
+                        key: "subcontractor" as GroupKey,
+                        labelAr: "مقاول الباطن (Subcontractor)",
+                        labelEn: "Subcontractor",
+                        icon: <Handshake className="h-4 w-4 text-purple-400" />,
+                        rows: groupedItems.subcontractor,
+                        total: subcontractorTotal,
+                        addOpts: { type: "subcontractor" as ResourceType },
+                      },
+                    ] as const
+                  ).map((grp) => (
+                    <GroupRowsFragment
+                      key={grp.key}
+                      group={grp}
+                      rows={grp.rows}
+                      isCollapsed={collapsedGroups.has(grp.key)}
+                      onToggle={() => toggleGroup(grp.key)}
+                      CollapseChevron={CollapseChevron}
+                      groupTotal={grp.total}
+                      basisNote={basisNote}
+                      groupHeight={sheetDims.groupHeight}
+                      rowHeight={sheetDims.rowHeight}
+                      multiplier={multiplier}
+                      displayScope={displayScope}
+                      isEn={isEn}
+                      language={language}
+                      analysisParams={analysisParams}
+                      focusedRowId={focusedRowId}
+                      selectedLineIds={selectedLineIds}
+                      onToggleLine={(id, checked) => {
+                        setSelectedLineIds((prev) => {
+                          const next = new Set(prev);
+                          if (checked) next.add(id);
+                          else next.delete(id);
+                          return next;
+                        });
+                      }}
+                      onUpdateRow={(id, patch) => updateMut.mutate({ id, patch })}
+                      onToggleMatCategory={(id, cat) => toggleMaterialCategoryMut.mutate({ id, currentCat: cat })}
+                      onDeleteRow={(id) => deleteMut.mutate(id)}
+                      onOpenDetail={openRowDetail}
+                      onQuickAdd={() => addMut.mutate(grp.addOpts)}
+                      onStartRowResize={(e) => startRowHeightResize("row", e)}
+                      onKeyRowResize={(e) => handleRowResizeKey("row", e)}
+                    />
+                  ))}
                 </tbody>
               </table>
             )}
@@ -1025,7 +1373,7 @@ export function PaGrid({
         </>
       )}
 
-      {/* 4. Bottom Collapsible Selling Strip ("تفاصيل سعر البيع" — Collapsed by Default) */}
+      {/* 4. Bottom Collapsible Selling Strip */}
       <div className="border-t border-border bg-card/90 shrink-0">
         <button
           type="button"
@@ -1144,11 +1492,11 @@ export function PaGrid({
               </div>
 
               <div className="grid gap-1.5">
-                <Label>معادلة الكمية الصافية (مثال: 2 / thickness)</Label>
+                <Label>معادلة الكمية الصافية (مثال: =2/thickness أو =2*(3+0.5))</Label>
                 <Input
                   value={rowFormulaDraft}
                   onChange={(e) => setRowFormulaDraft(e.target.value)}
-                  placeholder="مثال: 2 / thickness أو 1.00"
+                  placeholder="مثال: =2/thickness"
                   className="h-8 font-mono text-xs"
                   dir="ltr"
                 />
@@ -1196,15 +1544,20 @@ export function PaGrid({
 
 function GroupRowsFragment({
   group,
+  isSubGroup = false,
   rows,
   isCollapsed,
   onToggle,
   CollapseChevron,
   groupTotal,
+  basisNote,
+  groupHeight,
+  rowHeight,
   multiplier,
   displayScope,
   isEn,
   language,
+  analysisParams,
   focusedRowId,
   selectedLineIds,
   onToggleLine,
@@ -1213,17 +1566,24 @@ function GroupRowsFragment({
   onDeleteRow,
   onOpenDetail,
   onQuickAdd,
+  onStartRowResize,
+  onKeyRowResize,
 }: {
   group: { key: GroupKey; labelAr: string; labelEn: string; icon: React.ReactNode };
+  isSubGroup?: boolean;
   rows: PaItem[];
   isCollapsed: boolean;
   onToggle: () => void;
   CollapseChevron: typeof ChevronLeft;
   groupTotal: number;
+  basisNote: string;
+  groupHeight: number;
+  rowHeight: number;
   multiplier: number;
   displayScope: "unit" | "total";
   isEn: boolean;
   language: "ar" | "en";
+  analysisParams: AnalysisParameter[];
   focusedRowId: string | null;
   selectedLineIds: Set<string>;
   onToggleLine: (id: string, checked: boolean) => void;
@@ -1232,11 +1592,19 @@ function GroupRowsFragment({
   onDeleteRow: (id: string) => void;
   onOpenDetail: (row: PaItem) => void;
   onQuickAdd: () => void;
+  onStartRowResize: (e: React.MouseEvent) => void;
+  onKeyRowResize: (e: React.KeyboardEvent) => void;
 }) {
   return (
     <>
-      <tr className="bg-slate-800/45 border-y border-border/70">
-        <td colSpan={6} className="px-3 py-1.5">
+      <tr
+        style={{ height: groupHeight }}
+        className={cn(
+          "border-y border-border/70",
+          isSubGroup ? "bg-slate-800/35" : "bg-slate-800/55",
+        )}
+      >
+        <td colSpan={6} className={cn("py-1", isSubGroup ? "ps-7 pe-3" : "px-3")}>
           <button
             type="button"
             onClick={onToggle}
@@ -1250,13 +1618,15 @@ function GroupRowsFragment({
             )}
             {group.icon}
             <span>{isEn ? group.labelEn : group.labelAr}</span>
-            <span className="text-[11px] font-normal text-muted-foreground">({rows.length})</span>
+            <span className="text-[11px] font-normal text-muted-foreground">
+              ({rows.length}) · {basisNote}
+            </span>
           </button>
         </td>
-        <td className="px-2 py-1.5 text-center font-mono font-bold text-foreground">
-          {groupTotal > 0 ? fmtNumber(groupTotal, 2) : ""}
+        <td className="px-2 py-1 text-center font-mono font-bold text-foreground">
+          {fmtNumber(groupTotal, 2)}
         </td>
-        <td colSpan={2} className="px-2 py-1.5 text-end">
+        <td colSpan={2} className="px-2 py-1 text-end">
           <Button
             type="button"
             size="sm"
@@ -1274,195 +1644,287 @@ function GroupRowsFragment({
         rows.map((row) => {
           const cs = (row.cell_styles ?? {}) as CellStyles;
           const cycles = Number((cs as any)?.reuse_cycles ?? 1) || 1;
-          const waste = row.resource_type === "material" ? Number(row.waste_pct ?? 0) : 0;
+          const isMaterial = row.resource_type === "material";
+          const waste = isMaterial ? Number(row.waste_pct ?? 0) : 0;
           const net = Number(row.quantity ?? 0);
-          const loaded = computeLoadedResourceConsumption({
-            resourceType: row.resource_type,
-            netQty: net,
-            wastePct: waste,
-            reuseCycles: cycles,
-          }).loadedQty;
-          const displayedNet = net * multiplier;
-          const displayedLoaded = loaded * multiplier;
           const unitRate = Number(row.unit_price ?? 0);
-          const displayedCost = displayedLoaded * unitRate;
+          const split = isMaterial
+            ? computeMaterialSplitCosts({
+                quantity: net,
+                unitPrice: unitRate,
+                wastePct: waste,
+                reuseCycles: cycles,
+              })
+            : null;
+
+          const loaded = split
+            ? split.loadedQty
+            : computeLoadedResourceConsumption({
+                resourceType: row.resource_type,
+                netQty: net,
+                wastePct: 0,
+                reuseCycles: 1,
+              }).loadedQty;
+
+          const displayedNet = (net / cycles) * multiplier;
+          const displayedLoaded = loaded * multiplier;
+          const displayedPrimaryCost = (split ? split.netCost : loaded * unitRate) * multiplier;
+          const displayedWasteQty = (split ? split.wasteQty : 0) * multiplier;
+          const displayedWasteCost = (split ? split.wasteCost : 0) * multiplier;
+
           const noteVal = (cs as any)?.note || row.line_note || "";
           const formulaExpr = (row as any).formula_expression as string | null | undefined;
           const matCat = row.material_category ?? ((cs as any)?.material_category as string | undefined) ?? "primary";
 
-          const loadedTooltip =
-            row.resource_type === "material"
-              ? `${fmtNumber(net, 3)} × (1 + ${waste}%)${cycles > 1 ? ` ÷ ${cycles} استخدامات` : ""}${displayScope === "total" ? ` × ${fmtNumber(multiplier, 2)}` : ""
+          const loadedTooltip = isMaterial
+            ? `${fmtNumber(net, 3)} × (1 + ${waste}%)${cycles > 1 ? ` ÷ ${cycles} استخدامات` : ""}${
+                displayScope === "total" ? ` × ${fmtNumber(multiplier, 2)}` : ""
               } = ${fmtNumber(displayedLoaded, 3)}`
-              : `${fmtNumber(displayedLoaded, 3)}`;
+            : `${fmtNumber(displayedLoaded, 3)}`;
 
-          const costTooltip = `${fmtNumber(displayedLoaded, 3)} × ${fmtNumber(unitRate, 2)} = ${fmtSAR(displayedCost, language)}`;
+          const costTooltip = split
+            ? `صافي: ${fmtSAR(displayedPrimaryCost, language)}${waste > 0 ? ` + هالك: ${fmtSAR(displayedWasteCost, language)}` : ""}`
+            : `${fmtNumber(displayedLoaded, 3)} × ${fmtNumber(unitRate, 2)} = ${fmtSAR(displayedPrimaryCost, language)}`;
 
           return (
-            <tr
-              key={row.id}
-              data-row-id={row.id}
-              className={cn(
-                "group border-b border-border/40 hover:bg-muted/20 transition-colors",
-                focusedRowId === row.id && "ring-1 ring-inset ring-emerald-500 bg-emerald-500/5",
-              )}
-            >
-              {/* 1. Resource */}
-              <td className="px-2.5 py-1.5">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    checked={selectedLineIds.has(row.id)}
-                    onCheckedChange={(checked) => onToggleLine(row.id, Boolean(checked))}
-                    aria-label={`تحديد ${row.description_ar}`}
-                    className="h-3.5 w-3.5 shrink-0"
-                  />
-                  {getResourceRowIcon(row, group.key)}
-                  <InlineTextCell
-                    value={row.description_ar}
-                    onCommit={(val) => onUpdateRow(row.id, { description_ar: val || "—" })}
-                    className="font-medium text-foreground flex-1"
-                  />
-                  {formulaExpr && (
-                    <Badge
-                      variant="outline"
-                      title={`معادلة: ${formulaExpr}`}
-                      className="text-[9px] px-1 py-0 h-4 font-mono text-sky-400 border-sky-400/40 shrink-0"
-                    >
-                      fx
-                    </Badge>
-                  )}
-                </div>
-              </td>
-
-              {/* 2. Unit */}
-              <td className="px-1.5 py-1.5 text-center">
-                <InlineTextCell
-                  value={row.unit}
-                  onCommit={(val) => onUpdateRow(row.id, { unit: val || "وحدة" })}
-                  className="text-center text-muted-foreground"
-                />
-              </td>
-
-              {/* 3. Net Qty (Editable, light-blue numeric pill) */}
-              <td className="px-1.5 py-1.5 text-center">
-                <InlineNumericPill
-                  value={displayedNet}
-                  readOnly={displayScope === "total"}
-                  decimals={3}
-                  onCommit={(val) => onUpdateRow(row.id, { quantity: val })}
-                  title={formulaExpr ? `نابع من معادلة: ${formulaExpr}` : undefined}
-                />
-              </td>
-
-              {/* 4. Waste % */}
-              <td className="px-1.5 py-1.5 text-center">
-                {row.resource_type === "material" ? (
-                  <InlineNumericPill
-                    value={waste}
-                    decimals={1}
-                    suffix="%"
-                    onCommit={(val) => onUpdateRow(row.id, { waste_pct: Math.max(0, val) })}
-                  />
-                ) : (
-                  <span className="text-muted-foreground">—</span>
+            <Fragment key={row.id}>
+              <tr
+                data-row-id={row.id}
+                style={{ height: rowHeight }}
+                className={cn(
+                  "group border-b border-border/40 hover:bg-muted/20 transition-colors",
+                  focusedRowId === row.id && "ring-1 ring-inset ring-emerald-500 bg-emerald-500/5",
                 )}
-              </td>
+              >
+                {/* 1. Resource */}
+                <td className="px-2.5 py-1">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      checked={selectedLineIds.has(row.id)}
+                      onCheckedChange={(checked) => onToggleLine(row.id, Boolean(checked))}
+                      aria-label={`تحديد ${row.description_ar}`}
+                      className="h-3.5 w-3.5 shrink-0"
+                    />
+                    {getResourceRowIcon(row, group.key)}
+                    <InlineTextCell
+                      value={row.description_ar}
+                      onCommit={(val) => onUpdateRow(row.id, { description_ar: val || "—" })}
+                      className="font-medium text-foreground flex-1"
+                    />
+                    {formulaExpr && (
+                      <Badge
+                        variant="outline"
+                        title={`معادلة: ${formulaExpr}`}
+                        className="text-[9px] px-1 py-0 h-4 font-mono text-sky-400 border-sky-400/40 shrink-0"
+                      >
+                        fx
+                      </Badge>
+                    )}
+                  </div>
+                </td>
 
-              {/* 5. Loaded Consumption (Calculated, read-only with explanatory tooltip) */}
-              <td className="px-1.5 py-1.5 text-center">
-                <div
-                  title={loadedTooltip}
-                  className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-sky-400/40 bg-sky-200/90 dark:bg-sky-200 text-slate-900 font-mono text-xs font-bold cursor-help select-all"
-                >
-                  {fmtNumber(displayedLoaded, 3)}
-                </div>
-              </td>
-
-              {/* 6. Unit Price (Editable, light-blue numeric pill) */}
-              <td className="px-1.5 py-1.5 text-center">
-                <InlineNumericPill
-                  value={unitRate}
-                  decimals={2}
-                  onCommit={(val) => onUpdateRow(row.id, { unit_price: Math.max(0, val) })}
-                />
-              </td>
-
-              {/* 7. Unit / Total Cost (Calculated, read-only with explanatory tooltip) */}
-              <td className="px-1.5 py-1.5 text-center">
-                <div
-                  title={costTooltip}
-                  className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-sky-400/40 bg-sky-200/90 dark:bg-sky-200 text-slate-900 font-mono text-xs font-bold cursor-help select-all"
-                >
-                  {fmtNumber(displayedCost, 2)}
-                </div>
-              </td>
-
-              {/* 8. Notes + Reuse Cycles Pill */}
-              <td className="px-1.5 py-1.5">
-                <div className="flex items-center gap-1">
-                  {cycles > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenDetail(row)}
-                      className="rounded border border-sky-400/40 bg-sky-200/90 px-2 py-0.5 text-[10px] font-bold text-slate-900 shrink-0"
-                    >
-                      {cycles} استخدامات
-                    </button>
-                  )}
-                  <InlineTextCell
-                    value={noteVal}
-                    placeholder="—"
-                    onCommit={(val) => {
-                      const nextStyles = { ...cs, note: val };
-                      onUpdateRow(row.id, { line_note: val || null, cell_styles: nextStyles as any });
+                {/* 2. Unit (Shared UOM Picker) */}
+                <td className="px-1 py-1 text-center">
+                  <UomPicker
+                    value={row.unit}
+                    quantity={net}
+                    unitPrice={unitRate}
+                    language={language}
+                    onSelect={(next) => {
+                      const patch: Partial<PaItem> = { unit: next.unit };
+                      if (next.quantity !== undefined) patch.quantity = next.quantity;
+                      if (next.unitPrice !== undefined) patch.unit_price = next.unitPrice;
+                      onUpdateRow(row.id, patch);
                     }}
-                    className="text-muted-foreground flex-1 text-[11px]"
                   />
-                </div>
-              </td>
+                </td>
 
-              {/* 9. Row Menu */}
-              <td className="px-1 py-1.5 text-center">
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
+                {/* 3. Net Qty (Number or =Formula + fx picker) */}
+                <td className="px-1.5 py-1 text-center">
+                  <InlineFormulaNumericPill
+                    value={displayedNet}
+                    formulaExpression={formulaExpr ?? null}
+                    analysisParams={analysisParams}
+                    readOnly={displayScope === "total"}
+                    decimals={3}
+                    onCommit={(val, expr) =>
+                      onUpdateRow(row.id, {
+                        quantity: val * cycles,
+                        formula_expression: expr ?? null,
+                      } as any)
+                    }
+                    title={formulaExpr ? `نابع من معادلة: ${formulaExpr}` : undefined}
+                  />
+                </td>
+
+                {/* 4. Waste % */}
+                <td className="px-1.5 py-1 text-center">
+                  {isMaterial ? (
+                    <InlineFormulaNumericPill
+                      value={waste}
+                      decimals={1}
+                      suffix="%"
+                      analysisParams={analysisParams}
+                      onCommit={(val) => onUpdateRow(row.id, { waste_pct: Math.max(0, val) })}
+                    />
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </td>
+
+                {/* 5. Loaded Consumption */}
+                <td className="px-1.5 py-1 text-center">
+                  <div
+                    title={loadedTooltip}
+                    className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-sky-400/40 bg-sky-200/90 dark:bg-sky-200 text-slate-900 font-mono text-xs font-bold cursor-help select-all"
+                  >
+                    {fmtNumber(displayedLoaded, 3)}
+                  </div>
+                </td>
+
+                {/* 6. Unit Price */}
+                <td className="px-1.5 py-1 text-center">
+                  <InlineFormulaNumericPill
+                    value={unitRate}
+                    decimals={2}
+                    analysisParams={analysisParams}
+                    onCommit={(val) => onUpdateRow(row.id, { unit_price: Math.max(0, val) })}
+                  />
+                </td>
+
+                {/* 7. Net Cost (or Unit Cost when no split waste) */}
+                <td className="px-1.5 py-1 text-center">
+                  <div
+                    title={costTooltip}
+                    className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-sky-400/40 bg-sky-200/90 dark:bg-sky-200 text-slate-900 font-mono text-xs font-bold cursor-help select-all"
+                  >
+                    {fmtNumber(displayedPrimaryCost, 2)}
+                  </div>
+                </td>
+
+                {/* 8. Notes + Reuse Cycles */}
+                <td className="px-1.5 py-1">
+                  <div className="flex items-center gap-1">
+                    {cycles > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetail(row)}
+                        className="rounded border border-sky-400/40 bg-sky-200/90 px-2 py-0.5 text-[10px] font-bold text-slate-900 shrink-0"
+                      >
+                        {cycles} استخدامات
+                      </button>
+                    )}
+                    <InlineTextCell
+                      value={noteVal}
+                      placeholder="—"
+                      onCommit={(val) => {
+                        const nextStyles = { ...cs, note: val };
+                        onUpdateRow(row.id, { line_note: val || null, cell_styles: nextStyles as any });
+                      }}
+                      className="text-muted-foreground flex-1 text-[11px]"
+                    />
+                  </div>
+                </td>
+
+                {/* 9. Actions + Row Height Resize Handle */}
+                <td className="px-1 py-1 text-center relative">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                        aria-label="خيارات السطر"
+                      >
+                        <MoreVertical className="h-3.5 w-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => onOpenDetail(row)}>
+                        <SlidersHorizontal className="me-2 h-3.5 w-3.5 text-primary" />
+                        تفاصيل المعادلة والمصدر والدورات
+                      </DropdownMenuItem>
+                      {isMaterial && (
+                        <DropdownMenuItem onClick={() => onToggleMatCategory(row.id, matCat)}>
+                          <ArrowLeftRight className="me-2 h-3.5 w-3.5" />
+                          {matCat === "accessory" ? "نقل إلى مواد أساسية" : "نقل إلى إكسسوارات ومواد استهلاكية"}
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem className="text-destructive" onClick={() => onDeleteRow(row.id)}>
+                        <Trash2 className="me-2 h-3.5 w-3.5" />
+                        حذف المورد
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <span
+                    role="separator"
+                    tabIndex={0}
+                    aria-label="تحجيم ارتفاع الصف"
+                    onMouseDown={onStartRowResize}
+                    onKeyDown={onKeyRowResize}
+                    className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-emerald-500/60 focus:bg-emerald-500 outline-none"
+                  />
+                </td>
+              </tr>
+
+              {/* Linked Split Waste Sub-row ("هالك — اسم المادة", Line 189–193) */}
+              {isMaterial && waste > 0 && (
+                <tr className="bg-amber-500/5 border-b border-border/40 text-[11px]">
+                  <td className="ps-9 pe-2.5 py-1 text-amber-600 dark:text-amber-300 font-medium">
+                    ↳ {isEn ? `Waste — ${row.description_ar}` : `هالك — ${row.description_ar}`}
+                  </td>
+                  <td className="px-1 py-1 text-center text-muted-foreground">{row.unit}</td>
+                  <td className="px-1.5 py-1 text-center font-mono text-muted-foreground">
+                    {fmtNumber(displayedWasteQty, 3)}
+                  </td>
+                  <td className="px-1.5 py-1 text-center">
+                    <InlineFormulaNumericPill
+                      value={waste}
+                      decimals={1}
+                      suffix="%"
+                      analysisParams={analysisParams}
+                      onCommit={(val) => onUpdateRow(row.id, { waste_pct: Math.max(0, val) })}
+                    />
+                  </td>
+                  <td className="px-1.5 py-1 text-center font-mono text-muted-foreground">
+                    {fmtNumber(displayedWasteQty, 3)}
+                  </td>
+                  <td className="px-1.5 py-1 text-center font-mono text-muted-foreground" title="سعر الهالك مرتبط بسعر المادة">
+                    {fmtNumber(unitRate, 2)}
+                  </td>
+                  <td className="px-1.5 py-1 text-center font-mono font-bold text-amber-600 dark:text-amber-300">
+                    {fmtNumber(displayedWasteCost, 2)}
+                  </td>
+                  <td className="px-1.5 py-1 text-[10px] text-muted-foreground">
+                    {isEn ? "Linked waste (clear % to zero)" : "مرتبط بسعر المادة (امسح النسبة للتصفير)"}
+                  </td>
+                  <td className="px-1 py-1 text-center">
                     <Button
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="h-6 w-6 text-muted-foreground hover:text-foreground"
-                      aria-label="خيارات السطر"
+                      className="h-5 w-5 text-muted-foreground hover:text-amber-600"
+                      title="تصفير الهالك"
+                      onClick={() => onUpdateRow(row.id, { waste_pct: 0 })}
                     >
-                      <MoreVertical className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3 w-3" />
                     </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => onOpenDetail(row)}>
-                      <SlidersHorizontal className="me-2 h-3.5 w-3.5 text-primary" />
-                      تفاصيل المعادلة والمصدر والدورات
-                    </DropdownMenuItem>
-                    {row.resource_type === "material" && (
-                      <DropdownMenuItem onClick={() => onToggleMatCategory(row.id, matCat)}>
-                        <ArrowLeftRight className="me-2 h-3.5 w-3.5" />
-                        {matCat === "accessory" ? "نقل إلى مواد أساسية" : "نقل إلى إكسسوارات ومواد استهلاكية"}
-                      </DropdownMenuItem>
-                    )}
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="text-destructive" onClick={() => onDeleteRow(row.id)}>
-                      <Trash2 className="me-2 h-3.5 w-3.5" />
-                      حذف المورد
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </td>
-            </tr>
+                  </td>
+                </tr>
+              )}
+            </Fragment>
           );
         })}
     </>
   );
 }
 
-function InlineNumericPill({
+function InlineFormulaNumericPill({
   value,
+  formulaExpression = null,
+  analysisParams = [],
   decimals = 2,
   suffix = "",
   readOnly = false,
@@ -1470,40 +1932,114 @@ function InlineNumericPill({
   title,
 }: {
   value: number;
+  formulaExpression?: string | null | undefined;
+  analysisParams?: AnalysisParameter[] | undefined;
   decimals?: number;
   suffix?: string;
   readOnly?: boolean | undefined;
-  onCommit: (next: number) => void;
+  onCommit: (next: number, nextFormula?: string | null) => void;
   title?: string | undefined;
 }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+  const [draft, setDraft] = useState(formulaExpression || String(value));
+  const [fxOpen, setFxOpen] = useState(false);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(formulaExpression || String(value));
+    }
+  }, [value, formulaExpression, editing]);
+
+  const commitDraft = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (trimmed === "") {
+      onCommit(0, null);
+      setEditing(false);
+      return;
+    }
+    if (trimmed.startsWith("=")) {
+      const expr = trimmed.slice(1).trim();
+      try {
+        const pMap: Record<string, AnalysisParameter> = {};
+        for (const p of analysisParams) pMap[p.name] = p;
+        const evaluated = evaluateParameterFormula(expr, pMap);
+        onCommit(evaluated, `=${expr}`);
+        setEditing(false);
+      } catch (e: any) {
+        toast.error(e?.message || "صيغة معادلة غير صالحة");
+      }
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      toast.error("أدخل رقماً صالحاً أو معادلة تبدأ بـ =");
+      return;
+    }
+    if (Math.abs(parsed - value) > 1e-9 || formulaExpression) {
+      onCommit(parsed, null);
+    }
+    setEditing(false);
+  };
 
   if (editing && !readOnly) {
     return (
-      <Input
-        autoFocus
-        type="number"
-        step="any"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          setEditing(false);
-          const parsed = Number(draft);
-          if (Number.isFinite(parsed) && Math.abs(parsed - value) > 1e-9) {
-            onCommit(parsed);
-          }
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-          if (e.key === "Escape") {
-            setDraft(String(value));
-            setEditing(false);
-          }
-        }}
-        className="h-7 w-24 mx-auto text-center font-mono text-xs font-bold bg-white text-slate-900 border-primary"
-      />
+      <div className="mx-auto flex items-center justify-center gap-0.5 w-28">
+        <Input
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            if (!fxOpen) commitDraft(draft);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitDraft(draft);
+            }
+            if (e.key === "Escape") {
+              setDraft(formulaExpression || String(value));
+              setEditing(false);
+            }
+          }}
+          className="h-7 flex-1 px-1 text-center font-mono text-xs font-bold bg-white text-slate-900 border-primary"
+          dir="ltr"
+        />
+        {analysisParams.length > 0 && (
+          <Popover open={fxOpen} onOpenChange={setFxOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                className="h-7 px-1 rounded bg-sky-600 text-white font-mono text-[10px] font-bold shrink-0"
+                title="إدراج معامل (fx)"
+              >
+                fx
+              </button>
+            </PopoverTrigger>
+            <PopoverContent className="w-44 p-1.5 text-xs" align="center">
+              <div className="text-[10px] font-semibold text-muted-foreground px-1.5 py-1">
+                اختر معاملاً لإدراجه:
+              </div>
+              {analysisParams.map((p) => (
+                <button
+                  key={p.name}
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const next = draft.startsWith("=") ? `${draft}${p.name}` : `=${p.name}`;
+                    setDraft(next);
+                    setFxOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between rounded px-2 py-1 hover:bg-accent text-start font-mono text-[11px]"
+                >
+                  <span className="text-primary font-bold">{`{${p.name}}`}</span>
+                  <span className="text-muted-foreground">{p.value}</span>
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+        )}
+      </div>
     );
   }
 
@@ -1512,7 +2048,7 @@ function InlineNumericPill({
       type="button"
       disabled={readOnly}
       onClick={() => !readOnly && setEditing(true)}
-      title={title ?? (readOnly ? "بدّل إلى «لكل وحدة» للتعديل" : "انقر للتعديل")}
+      title={title ?? (readOnly ? "بدّل إلى «لكل وحدة» للتعديل" : "انقر لتعديل الرقم أو كتابة صيغة (=...)")}
       className={cn(
         "mx-auto flex h-7 min-w-[64px] w-24 items-center justify-center rounded border border-sky-400/50 bg-sky-100/95 dark:bg-sky-200 px-1.5 font-mono text-xs font-bold text-slate-900 transition-colors",
         !readOnly && "hover:border-primary hover:bg-sky-50 cursor-pointer",

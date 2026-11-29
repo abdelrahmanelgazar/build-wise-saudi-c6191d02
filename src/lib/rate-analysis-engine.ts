@@ -6,6 +6,8 @@
  */
 
 import { estimationClient } from "@/lib/estimation-client";
+import { supabase } from "@/integrations/supabase/client";
+import { isLocalDevelopment } from "@/lib/local-development";
 import { roundTo, roundUpRate } from "@/lib/estimation-calc";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
 
@@ -292,17 +294,75 @@ export function normalizeImportedResourceQuantity(params: {
   };
 }
 
-// ── 3. Optimistic Revision Save ───────────────────────────────────────────────
+// ── 3. Optimistic Revision Save & Cross-Tab Domain Event ──────────────────────
+const completedRevisionSaves = new Map<string, { newRevision: number; directUnitCost: number }>();
+
+export function emitRateAnalysisDomainEvent(event: {
+  entity: "rate_analysis" | "boq_item" | "uom";
+  entityId: string;
+  projectId?: string | null;
+  revision?: number;
+}) {
+  if (typeof window === "undefined") return;
+  const payload = { ...event, timestamp: Date.now() };
+  try {
+    if ("BroadcastChannel" in window) {
+      const ch = new BroadcastChannel("taqdiri:domain-events");
+      ch.postMessage(payload);
+      ch.close();
+    }
+    localStorage.setItem("taqdiri:last-domain-event", JSON.stringify(payload));
+  } catch {
+    // non-fatal cross-tab notification
+  }
+}
+
 export async function saveProjectAnalysisRevision(params: {
   boqItemId: string;
   expectedAnalysisRevision: number;
   parameters?: AnalysisParameter[];
   executionMode?: "self_performed" | "subcontracted" | "mixed";
   idempotencyKey?: string;
-}): Promise<{ newRevision: number }> {
-  const { data: cur, error: readErr } = await estimationClient
+  projectId?: string | null;
+  client?: typeof estimationClient;
+}): Promise<{ newRevision: number; directUnitCost: number }> {
+  if (params.idempotencyKey && completedRevisionSaves.has(params.idempotencyKey)) {
+    return completedRevisionSaves.get(params.idempotencyKey)!;
+  }
+
+  // Hosted PostgreSQL atomic RPC path (single server-side transaction + NUMERIC(38,12) + outbox)
+  if (!params.client && !isLocalDevelopment() && typeof window !== "undefined") {
+    const { data: sess } = await supabase.auth.getSession();
+    if (sess.session?.access_token) {
+      const { data: rpcRes, error: rpcErr } = await (supabase as any).rpc("save_price_analysis_atomic", {
+        p_boq_item_id: params.boqItemId,
+        p_expected_revision: params.expectedAnalysisRevision,
+        p_parameters: (params.parameters ?? null) as any,
+        p_execution_mode: params.executionMode ?? null,
+        p_idempotency_key: params.idempotencyKey ?? null,
+      });
+      if (rpcErr) throw new Error(rpcErr.message);
+      if (rpcRes) {
+        const result = {
+          newRevision: Number(rpcRes.newRevision ?? params.expectedAnalysisRevision + 1),
+          directUnitCost: Number(rpcRes.directUnitCost ?? 0),
+        };
+        if (params.idempotencyKey) completedRevisionSaves.set(params.idempotencyKey, result);
+        emitRateAnalysisDomainEvent({
+          entity: "rate_analysis",
+          entityId: params.boqItemId,
+          projectId: params.projectId ?? null,
+          revision: result.newRevision,
+        });
+        return result;
+      }
+    }
+  }
+
+  const db = params.client ?? estimationClient;
+  const { data: cur, error: readErr } = await db
     .from("boq_items")
-    .select("analysis_revision, updated_at")
+    .select("analysis_revision, project_id, updated_at")
     .eq("id", params.boqItemId)
     .maybeSingle();
 
@@ -314,19 +374,51 @@ export async function saveProjectAnalysisRevision(params: {
     );
   }
 
+  const synced =
+    db === estimationClient
+      ? await syncBoqItemBreakdownFromPa(params.boqItemId)
+      : { material_cost: 0, labor_cost: 0, equipment_cost: 0, subcontractor_cost: 0 };
+
   const nextRevision = currentRev + 1;
-  await syncBoqItemBreakdownFromPa(params.boqItemId);
-  await estimationClient
+  const { data: updatedRows, error: updErr } = await (db as any)
     .from("boq_items")
     .update({
       analysis_revision: nextRevision,
       ...(params.executionMode ? { execution_mode: params.executionMode } : {}),
       ...(params.parameters ? { analysis_parameters: params.parameters as any } : {}),
       updated_at: new Date().toISOString(),
-    } as any)
-    .eq("id", params.boqItemId);
+    })
+    .eq("id", params.boqItemId)
+    .eq("analysis_revision", currentRev)
+    .select("id, analysis_revision");
 
-  return { newRevision: nextRevision };
+  if (updErr) throw updErr;
+  if (!updatedRows || updatedRows.length === 0) {
+    throw new Error(
+      `CONCURRENT_EDIT_CONFLICT: تغيرت مراجعة البند أثناء الحفظ؛ أعد المزامنة قبل إعادة المحاولة.`,
+    );
+  }
+
+  const directUnitCost = roundTo(
+    Number(synced.material_cost ?? 0) +
+    Number(synced.labor_cost ?? 0) +
+    Number(synced.equipment_cost ?? 0) +
+    Number(synced.subcontractor_cost ?? 0),
+    4,
+  );
+  const result = { newRevision: nextRevision, directUnitCost };
+  if (params.idempotencyKey) {
+    completedRevisionSaves.set(params.idempotencyKey, result);
+  }
+
+  emitRateAnalysisDomainEvent({
+    entity: "rate_analysis",
+    entityId: params.boqItemId,
+    projectId: params.projectId ?? (cur as any)?.project_id ?? null,
+    revision: nextRevision,
+  });
+
+  return result;
 }
 
 // ── 4. Cost-Control Baseline vs Actual Variance Engine ────────────────────────
@@ -511,4 +603,217 @@ export function previewParameterImpact(params: {
     }
   }
   return impacted;
+}
+
+// ── 6. Persisted Cost-Control Baselines & Measurements (with Inventory/Returns) ─
+export interface CostControlMeasurementRecord {
+  id: string;
+  project_id: string;
+  boq_item_id: string;
+  resource_key: string;
+  cost_code: string | null;
+  period_label: string;
+  measurement_date: string;
+  completed_work_qty: number;
+  issued_qty: number;
+  returned_qty: number;
+  actual_qty_consumed: number;
+  actual_avg_unit_price: number;
+  allowed_cost_sar: number;
+  consumption_variance_sar: number;
+  price_variance_sar: number;
+  net_variance_sar: number;
+}
+
+const CC_LOCAL_KEY = "taqdiri:cost_control_measurements:v1";
+const memCostControlMeasurements: CostControlMeasurementRecord[] = [];
+
+function readLocalMeasurements(boqItemId: string): CostControlMeasurementRecord[] {
+  const mem = memCostControlMeasurements.filter((m) => m.boq_item_id === boqItemId);
+  if (typeof window === "undefined") return mem;
+  try {
+    const all = JSON.parse(localStorage.getItem(CC_LOCAL_KEY) ?? "[]") as CostControlMeasurementRecord[];
+    const filtered = all.filter((m) => m.boq_item_id === boqItemId);
+    return filtered.length > 0 ? filtered : mem;
+  } catch {
+    return mem;
+  }
+}
+
+function writeLocalMeasurement(rec: CostControlMeasurementRecord) {
+  memCostControlMeasurements.unshift(rec);
+  if (typeof window === "undefined") return;
+  try {
+    const all = JSON.parse(localStorage.getItem(CC_LOCAL_KEY) ?? "[]") as CostControlMeasurementRecord[];
+    const next = [rec, ...all.filter((m) => m.id !== rec.id)];
+    localStorage.setItem(CC_LOCAL_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function saveProjectCostBaseline(params: {
+  projectId: string;
+  boqItemId: string;
+  resourceKey: string;
+  titleAr: string;
+  unit: string;
+  approvedQtyPerWorkUnit: number;
+  baseUnitPriceSar: number;
+  client?: typeof estimationClient;
+}): Promise<{ id: string }> {
+  const db = params.client ?? estimationClient;
+  const id = crypto.randomUUID();
+  try {
+    const { data: u } = await db.auth.getUser();
+    const userId = u.user?.id;
+    if (userId) {
+      await (db as any).from("project_cost_baselines").insert({
+        id,
+        project_id: params.projectId,
+        boq_item_id: params.boqItemId,
+        approved_by: userId,
+        baseline_version: 1,
+        snapshot_rows: [
+          {
+            resourceKey: params.resourceKey,
+            title_ar: params.titleAr,
+            unit: params.unit,
+            approvedQtyPerWorkUnit: params.approvedQtyPerWorkUnit,
+            baseUnitPriceSar: params.baseUnitPriceSar,
+          },
+        ],
+      });
+    }
+  } catch {
+    // offline/test mode fallback
+  }
+  return { id };
+}
+
+export async function recordCostControlMeasurement(params: {
+  projectId: string;
+  boqItemId: string;
+  resourceKey: string;
+  titleAr: string;
+  unit: string;
+  approvedQtyPerWorkUnit: number;
+  baseUnitPriceSar: number;
+  costCode?: string | null;
+  periodLabel: string;
+  measurementDate: string;
+  completedWorkQty: number;
+  issuedQty: number;
+  returnedQty?: number;
+  actualAvgUnitPrice: number;
+  client?: typeof estimationClient;
+}): Promise<CostControlMeasurementRecord> {
+  const returnedQty = Math.max(0, Number(params.returnedQty ?? 0));
+  const issuedQty = Math.max(0, Number(params.issuedQty));
+  const netActualQty = Math.max(0, roundTo(issuedQty - returnedQty, 4));
+
+  const variance = computeCostControlVariance({
+    completedWorkQty: params.completedWorkQty,
+    baselines: [
+      {
+        resourceKey: params.resourceKey,
+        title_ar: params.titleAr,
+        unit: params.unit,
+        approvedQtyPerWorkUnit: params.approvedQtyPerWorkUnit,
+        baseUnitPriceSar: params.baseUnitPriceSar,
+      },
+    ],
+    actuals: [
+      {
+        resourceKey: params.resourceKey,
+        actualQtyConsumed: netActualQty,
+        actualAvgUnitPriceSar: params.actualAvgUnitPrice,
+      },
+    ],
+  });
+
+  const rec: CostControlMeasurementRecord = {
+    id: crypto.randomUUID(),
+    project_id: params.projectId,
+    boq_item_id: params.boqItemId,
+    resource_key: params.resourceKey,
+    cost_code: params.costCode ?? null,
+    period_label: params.periodLabel,
+    measurement_date: params.measurementDate,
+    completed_work_qty: params.completedWorkQty,
+    issued_qty: issuedQty,
+    returned_qty: returnedQty,
+    actual_qty_consumed: netActualQty,
+    actual_avg_unit_price: params.actualAvgUnitPrice,
+    allowed_cost_sar: variance.allowedCostTotalSar,
+    consumption_variance_sar: variance.consumptionVarianceTotalSar,
+    price_variance_sar: variance.priceVarianceTotalSar,
+    net_variance_sar: variance.netVarianceTotalSar,
+  };
+
+  writeLocalMeasurement(rec);
+
+  const db = params.client ?? estimationClient;
+  try {
+    const { data: u } = await db.auth.getUser();
+    const userId = u.user?.id;
+    if (userId) {
+      await (db as any).from("cost_control_measurements").insert({
+        id: rec.id,
+        project_id: rec.project_id,
+        boq_item_id: rec.boq_item_id,
+        resource_key: rec.resource_key,
+        period_label: rec.period_label,
+        measurement_date: rec.measurement_date,
+        completed_work_qty: rec.completed_work_qty,
+        actual_qty_consumed: rec.actual_qty_consumed,
+        actual_avg_unit_price: rec.actual_avg_unit_price,
+        consumption_variance_sar: rec.consumption_variance_sar,
+        price_variance_sar: rec.price_variance_sar,
+        created_by: userId,
+      });
+    }
+  } catch {
+    // local mirror already persisted
+  }
+
+  return rec;
+}
+
+export async function listCostControlMeasurements(
+  boqItemId: string,
+  client: typeof estimationClient = estimationClient,
+): Promise<CostControlMeasurementRecord[]> {
+  const local = readLocalMeasurements(boqItemId);
+  try {
+    const { data, error } = await (client as any)
+      .from("cost_control_measurements")
+      .select("*")
+      .eq("boq_item_id", boqItemId)
+      .order("measurement_date", { ascending: false });
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const dbRows: CostControlMeasurementRecord[] = data.map((r: any) => ({
+        id: String(r.id),
+        project_id: String(r.project_id),
+        boq_item_id: String(r.boq_item_id),
+        resource_key: String(r.resource_key),
+        cost_code: r.cost_code ?? null,
+        period_label: String(r.period_label ?? ""),
+        measurement_date: String(r.measurement_date ?? ""),
+        completed_work_qty: Number(r.completed_work_qty ?? 0),
+        issued_qty: Number(r.actual_qty_consumed ?? 0),
+        returned_qty: 0,
+        actual_qty_consumed: Number(r.actual_qty_consumed ?? 0),
+        actual_avg_unit_price: Number(r.actual_avg_unit_price ?? 0),
+        allowed_cost_sar: 0,
+        consumption_variance_sar: Number(r.consumption_variance_sar ?? 0),
+        price_variance_sar: Number(r.price_variance_sar ?? 0),
+        net_variance_sar: Number(r.consumption_variance_sar ?? 0) + Number(r.price_variance_sar ?? 0),
+      }));
+      return dbRows;
+    }
+  } catch {
+    // fallback to local
+  }
+  return local;
 }

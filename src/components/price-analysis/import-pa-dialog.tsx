@@ -135,7 +135,14 @@ export function ImportPaDialog({
         throw new Error("لا توجد سطور صالحة للاستيراد.");
       }
 
+      let previousRows: Array<Record<string, unknown>> = [];
       if (replace) {
+        const { data: prevData } = await estimationClient
+          .from("price_analysis_items")
+          .select("*")
+          .eq("boq_item_id", boqItemId);
+        previousRows = (prevData as Array<Record<string, unknown>> | null) ?? [];
+
         const { error: delErr } = await estimationClient
           .from("price_analysis_items")
           .delete()
@@ -144,7 +151,12 @@ export function ImportPaDialog({
       }
 
       const { error: insErr } = await estimationClient.from("price_analysis_items").insert(rowsToInsert as any);
-      if (insErr) throw insErr;
+      if (insErr) {
+        if (replace && previousRows.length > 0) {
+          await estimationClient.from("price_analysis_items").insert(previousRows as any);
+        }
+        throw insErr;
+      }
 
       // Save reusable import map fingerprint
       try {
@@ -165,6 +177,12 @@ export function ImportPaDialog({
 
       // Direct cost ONLY from Excel — target tender markup rules stay owned by the tender!
       await syncBoqItemBreakdownFromPa(boqItemId);
+      if (parsed.parameters.length > 0) {
+        await estimationClient
+          .from("boq_items")
+          .update({ analysis_parameters: parsed.parameters as any } as any)
+          .eq("id", boqItemId);
+      }
       await syncCoverageRecordFromAnalysis({
         projectId,
         boqItemId,

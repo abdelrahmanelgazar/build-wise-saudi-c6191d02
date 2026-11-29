@@ -3,6 +3,15 @@
  * Platform: Taqdiri - BuildWise Saudi
  * Conforming to: PLATFORM_DEVELOPMENT_AUDIT.md & ESTIMATION_IMPLEMENTATION_PLAN.md
  */
+import {
+  decimalAdd,
+  decimalDiv,
+  decimalMul,
+  decimalRoundHalfAway,
+  decimalRoundUpInt,
+  fromScaledDecimal,
+  toScaledDecimal,
+} from "./decimal-math";
 
 export interface ResourceCostInput {
   resource_type: "material" | "labor" | "equipment" | "subcontractor";
@@ -167,10 +176,13 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
 
     let cost = 0;
     if (resType === "material") {
-      // Net consumption * (1 + waste%) / reuseCycles * price
+      // Split net & waste from same record:
+      // netCost = (Q * P) / N, wasteCost = (Q * (waste/100) * P) / N
       const rawCycles = Number(item.reuse_cycles ?? (item as any).cell_styles?.reuse_cycles ?? 1);
       const reuseCycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
-      cost = ((qty * (1 + waste / 100)) / reuseCycles) * price;
+      const netCost = (qty * price) / reuseCycles;
+      const wasteCost = (qty * (waste / 100) * price) / reuseCycles;
+      cost = netCost + wasteCost;
       materialCost += cost;
       if (cat === "accessory") {
         accessoryMaterialCost += cost;
@@ -205,6 +217,49 @@ export function computeDirectUnitCost(items: ResourceCostInput[]): {
 }
 
 /**
+ * Computes explicit split Net & Waste parts from a single material record (Line 191 of plan).
+ * netCost = (Q * P) / N, wasteCost = (Q * (wastePct/100) * P) / N.
+ */
+export function computeMaterialSplitCosts(params: {
+  quantity: number;
+  unitPrice: number;
+  wastePct?: number;
+  reuseCycles?: number;
+  unitConversionFactor?: number;
+}): {
+  netQty: number;
+  wasteQty: number;
+  loadedQty: number;
+  netCost: number;
+  wasteCost: number;
+  totalCost: number;
+  reuseCycles: number;
+} {
+  const conv = Number(params.unitConversionFactor ?? 1) > 0 ? Number(params.unitConversionFactor ?? 1) : 1;
+  const rawCycles = Number(params.reuseCycles ?? 1);
+  const reuseCycles = Number.isFinite(rawCycles) && rawCycles > 1 ? rawCycles : 1;
+  const q = (Number(params.quantity) || 0) * conv;
+  const p = Number(params.unitPrice) || 0;
+  const w = Math.max(0, Number(params.wastePct ?? 0)) / 100;
+
+  const netQty = q / reuseCycles;
+  const wasteQty = (q * w) / reuseCycles;
+  const loadedQty = netQty + wasteQty;
+  const netCost = (q * p) / reuseCycles;
+  const wasteCost = (q * w * p) / reuseCycles;
+
+  return {
+    netQty,
+    wasteQty,
+    loadedQty,
+    netCost,
+    wasteCost,
+    totalCost: netCost + wasteCost,
+    reuseCycles,
+  };
+}
+
+/**
  * Phase 2 Rounding Contract: ROUNDUP to the next whole integer rate.
  * Standard boundary checks:
  * 6.25 -> 7
@@ -235,11 +290,11 @@ export function roundUpRate(val: number): number {
 export function computePricingPhase2(
   paramsOrDirect:
     | {
-        directUnitCost: number;
-        quantity?: number;
-        markups?: MarkupSettings;
-        manualSellingPrice?: number | null;
-      }
+      directUnitCost: number;
+      quantity?: number;
+      markups?: MarkupSettings;
+      manualSellingPrice?: number | null;
+    }
     | number,
   maybeMarkups?: MarkupSettings,
   maybeQty?: number,
@@ -269,21 +324,40 @@ export function computePricingPhase2(
   const risk_pct = Number(m?.risk_pct ?? 0);
   const profit_pct = Number(m?.profit_pct ?? 0);
 
-  const indirectVal = (directUnitCost * indirect_pct) / 100;
-  const overheadVal = (directUnitCost * overhead_pct) / 100;
-  const financingVal = (directUnitCost * financing_pct) / 100;
-  const insuranceVal = (directUnitCost * insurance_pct) / 100;
+  const dDirect = toScaledDecimal(directUnitCost);
+  const dQty = toScaledDecimal(qty);
+  const d100 = toScaledDecimal(100);
 
-  const loadedBase =
+  const indirectValScaled = decimalDiv(decimalMul(dDirect, toScaledDecimal(indirect_pct)), d100);
+  const overheadValScaled = decimalDiv(decimalMul(dDirect, toScaledDecimal(overhead_pct)), d100);
+  const financingValScaled = decimalDiv(decimalMul(dDirect, toScaledDecimal(financing_pct)), d100);
+  const insuranceValScaled = decimalDiv(decimalMul(dDirect, toScaledDecimal(insurance_pct)), d100);
+
+  const loadedBaseScaled =
     m?.pricing_policy === "cascaded_sheet_v1"
-      ? directUnitCost + indirectVal + overheadVal + financingVal + insuranceVal
-      : directUnitCost;
+      ? decimalAdd(
+          decimalAdd(decimalAdd(dDirect, indirectValScaled), overheadValScaled),
+          decimalAdd(financingValScaled, insuranceValScaled),
+        )
+      : dDirect;
 
-  const riskVal = (loadedBase * risk_pct) / 100;
-  const profitVal = (loadedBase * profit_pct) / 100;
-  const totalAdditions = indirectVal + overheadVal + financingVal + insuranceVal + riskVal + profitVal;
+  const riskValScaled = decimalDiv(decimalMul(loadedBaseScaled, toScaledDecimal(risk_pct)), d100);
+  const profitValScaled = decimalDiv(decimalMul(loadedBaseScaled, toScaledDecimal(profit_pct)), d100);
+  const totalAdditionsScaled = decimalAdd(
+    decimalAdd(decimalAdd(indirectValScaled, overheadValScaled), decimalAdd(financingValScaled, insuranceValScaled)),
+    decimalAdd(riskValScaled, profitValScaled),
+  );
 
-  const rawUnitSellingPrice = directUnitCost + totalAdditions;
+  const rawUnitSellingScaled = decimalAdd(dDirect, totalAdditionsScaled);
+  const rawUnitSellingPrice = fromScaledDecimal(rawUnitSellingScaled);
+
+  const indirectVal = fromScaledDecimal(indirectValScaled);
+  const overheadVal = fromScaledDecimal(overheadValScaled);
+  const financingVal = fromScaledDecimal(financingValScaled);
+  const insuranceVal = fromScaledDecimal(insuranceValScaled);
+  const riskVal = fromScaledDecimal(riskValScaled);
+  const profitVal = fromScaledDecimal(profitValScaled);
+  const totalAdditions = fromScaledDecimal(totalAdditionsScaled);
 
   let approvedUnitRate = 0;
   let roundingDifferencePerUnit = 0;
@@ -295,19 +369,23 @@ export function computePricingPhase2(
     manualSellingPrice > 0;
 
   if (hasManual) {
-    const manual = Number(manualSellingPrice);
-    approvedUnitRate = m?.round_up_rate === false ? roundTo(manual, 2) : roundUpRate(manual);
-    roundingDifferencePerUnit = roundTo(approvedUnitRate - manual, 4);
-    lineManualAdjustment = roundTo(qty * (manual - rawUnitSellingPrice), 2);
+    const dManual = toScaledDecimal(Number(manualSellingPrice));
+    approvedUnitRate = m?.round_up_rate === false ? decimalRoundHalfAway(dManual, 2) : decimalRoundUpInt(dManual);
+    roundingDifferencePerUnit = roundTo(approvedUnitRate - Number(manualSellingPrice), 4);
+    lineManualAdjustment = decimalRoundHalfAway(decimalMul(dQty, dManual - rawUnitSellingScaled), 2);
   } else {
-    approvedUnitRate = m?.round_up_rate === false ? roundTo(rawUnitSellingPrice, 2) : roundUpRate(rawUnitSellingPrice);
+    approvedUnitRate =
+      m?.round_up_rate === false
+        ? decimalRoundHalfAway(rawUnitSellingScaled, 2)
+        : decimalRoundUpInt(rawUnitSellingScaled);
     roundingDifferencePerUnit = roundTo(approvedUnitRate - rawUnitSellingPrice, 4);
   }
 
-  const lineDirectCost = roundTo(qty * directUnitCost, 2);
-  const lineAdditions = roundTo(qty * totalAdditions, 2);
-  const lineRoundingDifference = roundTo(qty * roundingDifferencePerUnit, 2);
-  const lineSellingPrice = roundTo(qty * approvedUnitRate, 2);
+  const dApproved = toScaledDecimal(approvedUnitRate);
+  const lineDirectCost = decimalRoundHalfAway(decimalMul(dQty, dDirect), 2);
+  const lineAdditions = decimalRoundHalfAway(decimalMul(dQty, totalAdditionsScaled), 2);
+  const lineRoundingDifference = decimalRoundHalfAway(decimalMul(dQty, toScaledDecimal(roundingDifferencePerUnit)), 2);
+  const lineSellingPrice = decimalRoundHalfAway(decimalMul(dQty, dApproved), 2);
 
   return {
     directUnitCost: roundTo(directUnitCost, 4),
@@ -504,12 +582,12 @@ export function resolveBoqItemPricing(params: {
     : isAnalysisMode
       ? 0
       : roundTo(
-          Number(item.material_cost ?? 0) +
-            Number(item.labor_cost ?? 0) +
-            Number(item.equipment_cost ?? 0) +
-            Number(item.subcontractor_cost ?? 0),
-          4,
-        );
+        Number(item.material_cost ?? 0) +
+        Number(item.labor_cost ?? 0) +
+        Number(item.equipment_cost ?? 0) +
+        Number(item.subcontractor_cost ?? 0),
+        4,
+      );
 
   const effectiveMarkup: MarkupSettings = {
     ...(defaultMarkup ?? {}),
@@ -816,10 +894,10 @@ export function computeProjectFinancials(params: {
       materialCost: paDirect ? paDirect.materialCost : isAnalysisEmpty ? 0 : Number(item.material_cost) || 0,
       ...(paDirect
         ? {
-            primaryMaterialCost: paDirect.primaryMaterialCost,
-            accessoryMaterialCost: paDirect.accessoryMaterialCost,
-            directUnitCost: paDirect.directUnitCost,
-          }
+          primaryMaterialCost: paDirect.primaryMaterialCost,
+          accessoryMaterialCost: paDirect.accessoryMaterialCost,
+          directUnitCost: paDirect.directUnitCost,
+        }
         : isAnalysisEmpty
           ? { directUnitCost: 0 }
           : {}),

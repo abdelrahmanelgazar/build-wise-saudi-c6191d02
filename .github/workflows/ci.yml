@@ -1,0 +1,39 @@
+name: CI Quality & LibreOffice Recalc Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps || npm install --force
+
+      - name: Strict migration & environment preflight
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://desjchcthsjaeiplhuls.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_7fJcrVmM18B9gBGeXhRpjA_jFmgOxC-' }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID || 'desjchcthsjaeiplhuls' }}
+          VITE_SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID || 'desjchcthsjaeiplhuls' }}
+        run: node scripts/cloud-release-check.mjs --strict
+
+      - name: TypeScript typecheck & Vitest suite
+        run: npx tsc --noEmit && npm test
+
+      - name: Install LibreOffice for formula recalculation verification
+        run: sudo apt-get update && sudo apt-get install -y libreoffice-calc
+
+      - name: Verify live Excel formula recalculation in LibreOffice
+        run: node scripts/verify-libreoffice-recalc.mjs

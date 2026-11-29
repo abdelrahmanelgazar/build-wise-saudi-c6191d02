@@ -29,6 +29,13 @@ export interface AiEstimationResponse {
     label: string;
     evidenceStatus: "verified" | "missing_evidence";
   }>;
+  proposedChanges?: Array<{
+    boqItemNo: string;
+    templateCode: string;
+    titleAr: string;
+    estimatedDirectCost: number;
+    unit: string;
+  }>;
 }
 
 const MAX_PROMPT_CHARS = 2000;
@@ -234,5 +241,15 @@ export const askAiEstimationServer = createServerFn({ method: "POST" })
           evidenceStatus: "verified" as const,
         })),
       ],
+      proposedChanges: matchedTemplates.slice(0, 2).map((tpl) => {
+        const calc = calculateBreakdownCost(tpl);
+        return {
+          boqItemNo: unpriced[0]?.item_no ?? "03-01",
+          templateCode: tpl.code,
+          titleAr: tpl.title_ar,
+          estimatedDirectCost: calc.directUnitCost,
+          unit: tpl.unit,
+        };
+      }),
     };
   });

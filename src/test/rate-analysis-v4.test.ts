@@ -2,20 +2,30 @@ import fs from "node:fs";
 import path from "node:path";
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
-import { computeDirectUnitCost, computePricingPhase2, roundTo } from "@/lib/estimation-calc";
+import {
+  computeDirectUnitCost,
+  computeMaterialSplitCosts,
+  computePricingPhase2,
+  roundTo,
+} from "@/lib/estimation-calc";
 import {
   WALL_REFERENCE_FIXTURE,
   computeCostControlVariance,
   computeLoadedResourceConsumption,
   evaluateParameterFormula,
   findParameterDependents,
+  listCostControlMeasurements,
   normalizeImportedResourceQuantity,
   previewParameterImpact,
+  recordCostControlMeasurement,
+  saveProjectAnalysisRevision,
 } from "@/lib/rate-analysis-engine";
-import { parseExternalAnalysisWorkbook } from "@/lib/pa-import-engine";
-import { buildStructuredRateBuildUpWorkbook } from "@/lib/pa-export";
+import { decimalRoundHalfAway, decimalRoundUpInt, toScaledDecimal } from "@/lib/decimal-math";
+import { previewUomConversion, resolveCanonicalUom } from "@/lib/uom-registry";
+import { buildPriceAnalysisExportRows, buildStructuredRateBuildUpWorkbook } from "@/lib/pa-export";
 import { buildDualModeOwnerWorkbook, verifyNoInternalLeakage } from "@/lib/excel-roundtrip";
 import { executeUnifiedSearch } from "@/lib/unified-search";
+import { parseExternalAnalysisWorkbook } from "@/lib/pa-import-engine";
 
 describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
   it("1. Wall Calibration Fixture: verifies SHA-256 and exact 6-markup cascaded vs additive_v2 math", () => {
@@ -288,5 +298,265 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
     expect(impact.length).toBe(1);
     expect(roundTo(impact[0]!.newNetQty, 3)).toBe(8);
     expect(roundTo(impact[0]!.newLoadedQty, 2)).toBe(1.1);
+  });
+
+  it("9. Split-Waste & Material Tree Acceptance (202 + 10.10 + 10.00 = 222.10, delete resets to 10.00, 8-cycle no double-count)", () => {
+    const splitA = computeMaterialSplitCosts({
+      quantity: 1,
+      unitPrice: 202,
+      wastePct: 5,
+      reuseCycles: 1,
+    });
+    expect(roundTo(splitA.netCost, 2)).toBe(202);
+    expect(roundTo(splitA.wasteCost, 2)).toBe(10.1);
+    expect(roundTo(splitA.totalCost, 2)).toBe(212.1);
+
+    const matA = {
+      resource_type: "material" as const,
+      material_category: "primary" as const,
+      quantity: 1,
+      waste_pct: 5,
+      unit_price: 202,
+    };
+    const matB = {
+      resource_type: "material" as const,
+      material_category: "accessory" as const,
+      quantity: 1,
+      waste_pct: 0,
+      unit_price: 10,
+    };
+
+    const withBoth = computeDirectUnitCost([matA, matB]);
+    expect(withBoth.primaryMaterialCost).toBe(212.1);
+    expect(withBoth.accessoryMaterialCost).toBe(10);
+    expect(withBoth.materialCost).toBe(222.1);
+
+    const afterDelete = computeDirectUnitCost([matB]);
+    expect(afterDelete.materialCost).toBe(10);
+
+    const eightCycles = computeMaterialSplitCosts({
+      quantity: 8,
+      unitPrice: 100,
+      wastePct: 10,
+      reuseCycles: 8,
+    });
+    expect(roundTo(eightCycles.netCost, 2)).toBe(100);
+    expect(roundTo(eightCycles.wasteCost, 2)).toBe(10);
+    expect(roundTo(eightCycles.totalCost, 2)).toBe(110);
+  });
+
+  it("10. Shared UOM Registry & Cost-Invariant Conversion (متر مكعب/m3/m³ & ton -> kg)", () => {
+    expect(resolveCanonicalUom("متر مكعب")?.code).toBe("m3");
+    expect(resolveCanonicalUom("m3")?.code).toBe("m3");
+    expect(resolveCanonicalUom("m³")?.code).toBe("m3");
+
+    const conv = previewUomConversion({
+      fromUom: "ton",
+      toUom: "kg",
+      quantity: 0.14,
+      unitPrice: 2800,
+    });
+    expect(conv.compatible).toBe(true);
+    expect(roundTo(conv.newQuantity, 3)).toBe(140);
+    expect(roundTo(conv.newUnitPrice, 2)).toBe(2.8);
+    expect(roundTo(conv.costAfter, 2)).toBe(roundTo(conv.costBefore, 2));
+  });
+
+  it("11. Split-Waste Export & BOQ Identity Preservation", () => {
+    const boqItem = {
+      item_no: "03-01",
+      description_ar: "خرسانة مسلحة\nتوريد وصب حسب المواصفة",
+      description_en: "Reinforced Concrete",
+      unit: "م³",
+      quantity: 10,
+      manual_unit_price: null,
+    };
+    const { aoa } = buildPriceAnalysisExportRows(
+      boqItem,
+      [
+        {
+          id: "m1",
+          resource_type: "material",
+          description_ar: "خرسانة جاهزة",
+          unit: "م³",
+          quantity: 1,
+          waste_pct: 5,
+          unit_price: 202,
+        },
+      ],
+      null,
+      "ar",
+      "library_direct_only",
+    );
+    const hasWasteRow = aoa.some((r) => String(r[2] ?? "").includes("هالك — خرسانة جاهزة") && Number(r[7]) === 10.1);
+    expect(hasWasteRow).toBe(true);
+    expect(aoa[2]![1]).toBe("خرسانة مسلحة\nتوريد وصب حسب المواصفة");
+  });
+
+  it("12. Optimistic Revision Save: enforces revision conflict & idempotency retry", async () => {
+    let dbRev = 1;
+    const mockClient: any = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: { analysis_revision: dbRev, project_id: "p1" }, error: null }),
+          }),
+        }),
+        update: (patch: any) => ({
+          eq: () => ({
+            eq: (_col: string, expected: number) => ({
+              select: async () => {
+                if (expected !== dbRev) return { data: [], error: null };
+                dbRev = patch.analysis_revision;
+                return { data: [{ id: "b1", analysis_revision: dbRev }], error: null };
+              },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const ok = await saveProjectAnalysisRevision({
+      boqItemId: "b1",
+      expectedAnalysisRevision: 1,
+      idempotencyKey: "save-b1-rev1",
+      client: mockClient,
+    });
+    expect(ok.newRevision).toBe(2);
+
+    // Retry with same idempotencyKey returns cached success
+    const retry = await saveProjectAnalysisRevision({
+      boqItemId: "b1",
+      expectedAnalysisRevision: 1,
+      idempotencyKey: "save-b1-rev1",
+      client: mockClient,
+    });
+    expect(retry.newRevision).toBe(2);
+
+    // Second concurrent tab with stale rev 1 & different key fails with CONCURRENT_EDIT_CONFLICT
+    await expect(
+      saveProjectAnalysisRevision({
+        boqItemId: "b1",
+        expectedAnalysisRevision: 1,
+        idempotencyKey: "save-b1-tab2",
+        client: mockClient,
+      }),
+    ).rejects.toThrow("CONCURRENT_EDIT_CONFLICT");
+  });
+
+  it("13. 28-digit Decimal Math: half-away-from-zero & ROUNDUP boundaries without IEEE-754 drift", () => {
+    expect(decimalRoundHalfAway(toScaledDecimal("10.005"), 2)).toBe(10.01);
+    expect(decimalRoundUpInt(toScaledDecimal("6.25"))).toBe(7);
+    expect(decimalRoundUpInt(toScaledDecimal("6.000000000001"))).toBe(7);
+    expect(decimalRoundUpInt(toScaledDecimal("7"))).toBe(7);
+  });
+
+  it("14. Excel Importer: detects cached-value vs formula mismatch & extracts multi-region parameters", async () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["Description", "Unit", "QTY", "Rate (SAR)"],
+      ["خرسانة جاهزة", "m3", 1, 250],
+    ]);
+    // Inject a formula cell with mismatched cached value (f: "2*3" = 6, v: 99)
+    ws["C2"] = { t: "n", f: "2*3", v: 99 };
+    const wsParams = XLSX.utils.aoa_to_sheet([
+      ["thickness", 0.3, "m"],
+      ["height", 4.5, "m"],
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, "Breakdown");
+    XLSX.utils.book_append_sheet(wb, wsParams, "Params");
+
+    const bytes = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }));
+    const preview = await parseExternalAnalysisWorkbook({
+      bytes,
+      fileName: "mismatch.xlsx",
+      extraRegions: [{ sheetName: "Params", startRow: 1, endRow: 2, kind: "parameter" }],
+    });
+
+    expect(preview.items[0]?.formulaCachedMismatch).toBe(true);
+    expect(preview.warnings.some((w) => w.includes("تعارض بين القيمة المخبأة"))).toBe(true);
+    expect(preview.parameters.some((p) => p.name === "thickness" && p.value === 0.3)).toBe(true);
+  });
+
+  it("15. Persisted Cost-Control Measurement: handles inventory returns & explicit 0 actuals", async () => {
+    const rec = await recordCostControlMeasurement({
+      projectId: "p1",
+      boqItemId: "b-cc-1",
+      resourceKey: "conc-1",
+      titleAr: "خرسانة",
+      unit: "m3",
+      approvedQtyPerWorkUnit: 1.05,
+      baseUnitPriceSar: 250,
+      costCode: "03-01",
+      periodLabel: "2026-11",
+      measurementDate: "2026-11-29",
+      completedWorkQty: 100,
+      issuedQty: 120,
+      returnedQty: 10,
+      actualAvgUnitPrice: 260,
+    });
+    expect(rec.actual_qty_consumed).toBe(110);
+    expect(rec.consumption_variance_sar).toBe(1250);
+    expect(rec.price_variance_sar).toBe(1100);
+    expect(rec.net_variance_sar).toBe(2350);
+
+    const zeroRec = await recordCostControlMeasurement({
+      projectId: "p1",
+      boqItemId: "b-cc-1",
+      resourceKey: "conc-1",
+      titleAr: "خرسانة",
+      unit: "m3",
+      approvedQtyPerWorkUnit: 1.05,
+      baseUnitPriceSar: 250,
+      periodLabel: "2026-11",
+      measurementDate: "2026-11-29",
+      completedWorkQty: 100,
+      issuedQty: 0,
+      returnedQty: 0,
+      actualAvgUnitPrice: 250,
+    });
+    expect(zeroRec.actual_qty_consumed).toBe(0);
+    expect(zeroRec.consumption_variance_sar).toBe(-26250);
+
+    const list = await listCostControlMeasurements("b-cc-1");
+    expect(list.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("16. Unified Search Attachment Indexing & SQL Migration 000009 Atomic Save RPC", () => {
+    const auth = new Set(["proj-1"]);
+    const attResults = executeUnifiedSearch({
+      query: "عزل مائي",
+      authorizedProjectIds: auth,
+      attachments: [
+        {
+          id: "f1",
+          project_id: "proj-1",
+          file_name: "specs.pdf",
+          sheet_or_page: "صفحة 14",
+          extracted_text: "توريد وتركيب نظام عزل مائي بيتوميني",
+        },
+        {
+          id: "f2",
+          project_id: "proj-2",
+          file_name: "secret.pdf",
+          sheet_or_page: "صفحة 1",
+          extracted_text: "عزل مائي شركة أخرى",
+        },
+      ],
+    });
+    expect(attResults.length).toBe(1);
+    expect(attResults[0]!.kind).toBe("attachment");
+    expect(attResults[0]!.subtitle).toContain("صفحة 14");
+
+    const sqlPath = path.join(
+      process.cwd(),
+      "supabase",
+      "migrations",
+      "20261129000009_atomic_pa_save_and_outbox.sql",
+    );
+    const sql = fs.readFileSync(sqlPath, "utf8");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.domain_outbox_events");
+    expect(sql).toContain("CREATE OR REPLACE FUNCTION public.save_price_analysis_atomic");
+    expect(sql).toContain("numeric(38,12)");
   });
 });
