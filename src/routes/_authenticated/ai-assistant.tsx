@@ -101,6 +101,18 @@ function AiAssistantPage() {
     queryKey: ["ai_provider_settings"],
     queryFn: async () => getAiProviderSettingsServerFn({ data: {} }),
   });
+  const { data: latestComparisonBatch } = useQuery({
+    queryKey: ["latest_ai_comparison_batch", projectId],
+    enabled: !!projectId,
+    queryFn: async () => {
+      const { data } = await estimationClient
+        .from("boq_comparison_batches")
+        .select("id, status, pinned_model_id, created_at")
+        .eq("project_id", projectId!)
+        .order("created_at", { ascending: false });
+      return (data as Array<{ id: string; status: string; pinned_model_id: string; created_at: string }>)?.[0] ?? null;
+    },
+  });
   const activeAgentId: AiProviderId = aiSettingsSnapshot?.activeProvider ?? "gemini";
   const activeAgentCatalog = AI_PROVIDER_MAP[activeAgentId];
 
@@ -689,6 +701,7 @@ function AiAssistantPage() {
                   paAnalyzedIds,
                   quoteOffers: offers,
                 });
+                await qc.invalidateQueries({ queryKey: ["latest_ai_comparison_batch", projectId] });
                 toast.success("تم فتح نتائج المقارنة — كل اقتراح بانتظار قرارك.");
                 void navigate({ to: "/boq-comparison/$batchId", params: { batchId: batch.batch.id } });
               } catch (err: any) {
@@ -700,6 +713,13 @@ function AiAssistantPage() {
           >
             {creatingComparison ? "جاري المقارنة..." : "تشغيل مراجعة المقارنة"}
           </Button>
+          {latestComparisonBatch && (
+            <Link to="/boq-comparison/$batchId" params={{ batchId: latestComparisonBatch.id }}>
+              <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]">
+                فتح نتائج المقارنة
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 

@@ -16,6 +16,7 @@ export type Database = {
     Tables: {
       boq_items: {
         Row: {
+          analysis_revision: number | null
           cell_styles: Json | null
           created_at: string
           description_ar: string
@@ -53,6 +54,7 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          analysis_revision?: number | null
           cell_styles?: Json | null
           created_at?: string
           description_ar: string
@@ -90,6 +92,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          analysis_revision?: number | null
           cell_styles?: Json | null
           created_at?: string
           description_ar?: string

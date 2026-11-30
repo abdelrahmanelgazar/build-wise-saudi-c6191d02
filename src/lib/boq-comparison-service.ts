@@ -1,3 +1,8 @@
+import { supabase } from "@/integrations/supabase/client";
+import { isLocalDevelopment } from "./local-development";
+import { applyLocalComparisonDraft } from "./local-estimation-store";
+import { priceComparisonDraft, validComparisonRows, type ComparisonDraft } from "./boq-comparison-draft";
+import { emitRateAnalysisDomainEvent } from "./rate-analysis-engine";
 import { estimationClient } from "./estimation-client";
 import { computeDirectUnitCost, computePricingPhase2, type MarkupSettings, type ResourceCostInput } from "./estimation-calc";
 import { getAllBreakdownTemplates, type BreakdownTemplate } from "./breakdown-library";
@@ -67,6 +72,8 @@ export interface ComparisonCandidateFinancials {
 }
 
 export interface ComparisonItemRecord {
+  draft: ComparisonDraft | null;
+  updatedAt: string;
   id: string;
   batchId: string;
   projectId: string;
@@ -163,10 +170,17 @@ export function classifyBatchRecoveryAction(params: {
 } {
   if (params.statusCode === 429) {
     const waitMs = Math.max(1000, Number(params.retryAfterSeconds ?? 15) * 1000);
+    const exhausted = Boolean(params.attempt && params.attempt >= (params.maxRetries ?? 2));
     return {
-      action: params.attempt && params.attempt >= (params.maxRetries ?? 2) ? "pause_batch" : "retry_after_delay",
+      action: exhausted
+        ? params.fallbackAllowed
+          ? "create_fallback_sub_batch"
+          : "pause_batch"
+        : "retry_after_delay",
       waitMs,
-      reasonAr: `تجاوز الحصة المؤقت (HTTP 429) — الانتظار ${Math.round(waitMs / 1000)} ث وجدولة المتبقي.`,
+      reasonAr: exhausted && params.fallbackAllowed
+        ? "تجاوز حصة المزود الأساسي (HTTP 429) — إنشاء دفعة فرعية بالنموذج الاحتياطي المؤهل."
+        : `تجاوز الحصة المؤقت (HTTP 429) — الانتظار ${Math.round(waitMs / 1000)} ث وجدولة المتبقي.`,
     };
   }
   if (params.statusCode === 404) {
@@ -685,6 +699,8 @@ function mapBatchRow(r: any): ComparisonBatchRecord {
 
 function mapItemRow(r: any): ComparisonItemRecord {
   return {
+    draft: r.comparison_draft ?? null,
+    updatedAt: r.updated_at,
     id: r.id,
     batchId: r.batch_id,
     projectId: r.project_id,
@@ -880,7 +896,7 @@ export async function bulkApproveSelectedComparisonItems(params: {
 
   for (const item of summary.items) {
     if (!selectedSet.has(item.id)) continue;
-    if (item.uomConflict || item.scopeConflict || item.matchStatus === "NO_MATCH_FOUND") {
+    if (item.draft || item.applyStatus === "applied" || item.uomConflict || item.scopeConflict || item.matchStatus === "NO_MATCH_FOUND") {
       excludedConflictsCount += 1;
       continue;
     }
@@ -894,6 +910,19 @@ export async function bulkApproveSelectedComparisonItems(params: {
   }
 
   return { approvedCount, excludedConflictsCount };
+}
+
+export async function loadComparisonDraftMarkup(boqItemId: string): Promise<MarkupSettings> {
+  const { data, error } = await estimationClient.from("price_analysis_markup")
+    .select("indirect_pct,overhead_pct,risk_pct,profit_pct,round_up_rate,pricing_policy")
+    .eq("boq_item_id", boqItemId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return {
+    indirect_pct: Number(data?.indirect_pct ?? 0), overhead_pct: Number(data?.overhead_pct ?? 0),
+    risk_pct: Number(data?.risk_pct ?? 0), profit_pct: Number(data?.profit_pct ?? 0),
+    round_up_rate: data?.round_up_rate ?? true,
+    pricing_policy: data?.pricing_policy === "cascaded_v1" ? "cascaded_v1" : "additive_v2",
+  };
 }
 
 export async function applyApprovedComparisonBatch(params: {
@@ -943,6 +972,33 @@ export async function applyApprovedComparisonBatch(params: {
     const idempotencyKey = `${params.batchId}:${item.boqItemId}`;
     if (item.applyStatus === "applied" && item.applyIdempotencyKey === idempotencyKey) {
       skippedIdempotentCount += 1;
+      continue;
+    }
+
+    if (item.draft) {
+      const current = priceComparisonDraft(item.draft.rows, item.ownerQuantity, await loadComparisonDraftMarkup(item.boqItemId));
+      if (!validComparisonRows(item.draft.rows) || current.approvedUnitRate !== item.proposedUnitRate || current.lineSellingPrice !== item.lineTotalSelling) {
+        staleReturnedCount += 1;
+        staleItemIds.push(item.boqItemId);
+        await estimationClient.from("boq_comparison_items").update({
+          review_decision: "pending_decision", apply_status: "stale_needs_re_review",
+          apply_error: "تغيّر أساس التسعير أو تحتاج صفوف المسودة للمراجعة. افتح المسودة واعتمد القيم المحدثة.",
+          updated_at: new Date().toISOString(),
+        } as any).eq("id", item.id).eq("updated_at", item.updatedAt);
+        continue;
+      }
+      const args = { p_item_id: item.id, p_expected_updated_at: item.updatedAt };
+      const result = isLocalDevelopment()
+        ? await applyLocalComparisonDraft(args)
+        : await (supabase as any).rpc("apply_boq_comparison_draft", args);
+      if (result.error) {
+        blockedConflictOrMissingCount += 1;
+        await estimationClient.from("boq_comparison_items").update({ apply_error: result.error.message } as any)
+          .eq("id", item.id).eq("updated_at", item.updatedAt);
+        continue;
+      }
+      emitRateAnalysisDomainEvent({ entity: "rate_analysis", entityId: item.boqItemId, projectId: item.projectId });
+      appliedCount += 1;
       continue;
     }
 
@@ -1107,5 +1163,599 @@ export async function applyApprovedComparisonBatch(params: {
     staleReturnedCount,
     blockedConflictOrMissingCount,
     staleItemIds,
+  };
+}
+
+export function buildApprovedMatchCacheKey(params: {
+  ownerDescription: string;
+  ownerUnit: string;
+  candidateCodes: string[];
+  policyVersion: number;
+  modelId: string;
+}): string {
+  const normDesc = params.ownerDescription.trim().replace(/\s+/g, " ").toLowerCase();
+  const normUnit = resolveCanonicalUom(params.ownerUnit)?.code ?? params.ownerUnit.trim().toLowerCase();
+  return [
+    normDesc,
+    normUnit,
+    params.candidateCodes.slice().sort().join(","),
+    `pv${params.policyVersion}`,
+    params.modelId.trim(),
+  ].join("||");
+}
+
+export interface ChunkMatchPayloadItem {
+  item_id: string;
+  description: string;
+  unit: string;
+  candidates: Array<{
+    candidate_version_id: string;
+    code: string;
+    title_ar: string;
+    unit: string;
+    conflicts: string[];
+  }>;
+}
+
+export type ChunkMatchInvoker = (params: {
+  modelId: string;
+  systemPrompt: string;
+  items: ChunkMatchPayloadItem[];
+}) => Promise<{
+  ok: boolean;
+  statusCode?: number;
+  retryAfterSeconds?: number | null;
+  decisions?: Array<Partial<BoqMatchSchemaDecision>>;
+  errorMessage?: string;
+}>;
+
+/**
+ * Executes chunked BOQ matching with approved-decision caching, 1-retry schema recovery,
+ * HTTP 429/404/401/403 handling, and optional fallback sub-batch creation.
+ */
+export async function runChunkedBoqComparisonMatching(params: {
+  projectId: string;
+  batchId: string;
+  items: ComparisonItemRecord[];
+  pinnedProvider: string;
+  pinnedModelId: string;
+  policyVersion: number;
+  fallbackAllowed?: boolean;
+  fallbackProvider?: string | null;
+  fallbackModelId?: string | null;
+  invoker?: ChunkMatchInvoker;
+}): Promise<{
+  processedCount: number;
+  cacheReusedCount: number;
+  requestsUsed: number;
+  status: "awaiting_review" | "paused_quota" | "failed";
+  fallbackSubBatchId: string | null;
+  recoveryReasonAr: string | null;
+}> {
+  // 1. Load historical human-approved decisions in this project to minimize LLM requests
+  const { data: priorApproved } = await estimationClient
+    .from("boq_comparison_items")
+    .select("owner_description, owner_unit, alternatives, selected_candidate_id, proposed_candidate_code, match_status")
+    .eq("project_id", params.projectId)
+    .eq("review_decision", "approved");
+
+  const cacheMap = new Map<string, { candidateCode: string | null; candidateId: string | null; matchStatus: BoqComparisonMatchStatus }>();
+  for (const row of (priorApproved ?? []) as any[]) {
+    const alts = Array.isArray(row.alternatives) ? (row.alternatives as BoqMatchCandidate[]) : [];
+    const key = buildApprovedMatchCacheKey({
+      ownerDescription: String(row.owner_description ?? ""),
+      ownerUnit: String(row.owner_unit ?? ""),
+      candidateCodes: alts.map((a) => a.templateCode),
+      policyVersion: params.policyVersion,
+      modelId: params.pinnedModelId,
+    });
+    cacheMap.set(key, {
+      candidateCode: row.proposed_candidate_code ?? null,
+      candidateId: row.selected_candidate_id ?? null,
+      matchStatus: (row.match_status as BoqComparisonMatchStatus) || "EXACT_MATCH",
+    });
+  }
+
+  let cacheReusedCount = 0;
+  const toInvoke: ComparisonItemRecord[] = [];
+  for (const item of params.items) {
+    if (item.draft) continue;
+    const key = buildApprovedMatchCacheKey({
+      ownerDescription: item.ownerDescription,
+      ownerUnit: item.ownerUnit,
+      candidateCodes: item.alternatives.map((a) => a.templateCode),
+      policyVersion: params.policyVersion,
+      modelId: params.pinnedModelId,
+    });
+    const hit = cacheMap.get(key);
+    if (hit && hit.candidateCode) {
+      cacheReusedCount += 1;
+      await estimationClient
+        .from("boq_comparison_items")
+        .update({
+          match_status: hit.matchStatus,
+          proposed_candidate_code: hit.candidateCode,
+          selected_candidate_id: hit.candidateId,
+          differences_ar: ["تطابق مطابق لقرار بشري معتمد سابق — يرجى مراجعة الأسعار المحدّثة واعتماده."],
+          updated_at: new Date().toISOString(),
+        } as any)
+        .eq("id", item.id);
+    } else {
+      toInvoke.push(item);
+    }
+  }
+
+  if (!params.invoker || toInvoke.length === 0) {
+    return {
+      processedCount: params.items.length,
+      cacheReusedCount,
+      requestsUsed: 0,
+      status: "awaiting_review",
+      fallbackSubBatchId: null,
+      recoveryReasonAr: null,
+    };
+  }
+
+  const avgCandidates =
+    toInvoke.reduce((s, i) => s + i.alternatives.length, 0) / Math.max(1, toInvoke.length);
+  const chunkSize = calculateDynamicBatchSize({
+    baseBatchSize: 20,
+    avgCandidatesPerItem: avgCandidates,
+  });
+
+  let requestsUsed = 0;
+  let processedCount = cacheReusedCount;
+
+  for (let offset = 0; offset < toInvoke.length; offset += chunkSize) {
+    const chunk = toInvoke.slice(offset, offset + chunkSize);
+    const payloadItems: ChunkMatchPayloadItem[] = chunk.map((it) => ({
+      item_id: it.boqItemId,
+      description: it.ownerDescription,
+      unit: it.ownerUnit,
+      candidates: it.alternatives.map((a) => ({
+        candidate_version_id: `${a.templateCode}@v1`,
+        code: a.templateCode,
+        title_ar: a.titleAr,
+        unit: a.unit,
+        conflicts: a.conflicts,
+      })),
+    }));
+
+    const candidatesMeta: Record<
+      string,
+      { candidateIds: string[]; evidenceIds: string[]; unitById: Record<string, string>; ownerUnit: string }
+    > = {};
+    for (const it of chunk) {
+      const unitById: Record<string, string> = {};
+      const evidenceIds = ["boq.description", "boq.scope", "boq.unit"];
+      const candidateIds: string[] = [];
+      for (const a of it.alternatives) {
+        const vid = `${a.templateCode}@v1`;
+        candidateIds.push(vid);
+        unitById[vid] = a.unit;
+        evidenceIds.push(`${a.templateCode}.scope`, `${a.templateCode}.exclusions`);
+      }
+      candidatesMeta[it.boqItemId] = {
+        candidateIds,
+        evidenceIds,
+        unitById,
+        ownerUnit: it.ownerUnit,
+      };
+    }
+
+    let attempt = 0;
+    let chunkHandled = false;
+    while (attempt < 2 && !chunkHandled) {
+      attempt += 1;
+      requestsUsed += 1;
+      const resp = await params.invoker({
+        modelId: params.pinnedModelId,
+        systemPrompt: BOQ_MATCHING_SYSTEM_PROMPT,
+        items: payloadItems,
+      });
+
+      if (resp.ok && Array.isArray(resp.decisions)) {
+        const validation = validateBoqMatchBatchResponse({
+          decisions: resp.decisions,
+          expectedItemIds: chunk.map((c) => c.boqItemId),
+          candidatesByItemId: candidatesMeta,
+        });
+
+        if (validation.valid || attempt >= 2) {
+          for (const it of chunk) {
+            const dec = validation.decisionsByItemId.get(it.boqItemId);
+            if (dec) {
+              const matchedAlt = it.alternatives.find((a) => `${a.templateCode}@v1` === dec.candidate_version_id);
+              await estimationClient
+                .from("boq_comparison_items")
+                .update({
+                  match_status: dec.status,
+                  proposed_candidate_version_id: dec.candidate_version_id,
+                  proposed_candidate_id: matchedAlt?.templateId ?? null,
+                  proposed_candidate_code: matchedAlt?.templateCode ?? null,
+                  proposed_candidate_title: matchedAlt?.titleAr ?? null,
+                  evidence_ids: dec.evidence ?? [],
+                  differences_ar: dec.differences_ar,
+                  uom_conflict: dec.status === "UNIT_MISMATCH",
+                  updated_at: new Date().toISOString(),
+                } as any)
+                .eq("id", it.id);
+            }
+          }
+          processedCount += chunk.length;
+          chunkHandled = true;
+          break;
+        }
+        // Invalid/truncated JSON on attempt 1 -> retry once automatically
+        continue;
+      }
+
+      const rec = classifyBatchRecoveryAction({
+        statusCode: resp.statusCode ?? 503,
+        retryAfterSeconds: resp.retryAfterSeconds ?? null,
+        attempt,
+        maxRetries: 2,
+        fallbackAllowed: Boolean(params.fallbackAllowed && params.fallbackProvider && params.fallbackModelId),
+      });
+
+      if (rec.action === "create_fallback_sub_batch" && params.fallbackProvider && params.fallbackModelId) {
+        const now = new Date().toISOString();
+        const { data: subBatch } = await estimationClient
+          .from("boq_comparison_batches")
+          .insert({
+            project_id: params.projectId,
+            source: "chat",
+            pinned_provider: params.fallbackProvider,
+            pinned_model_id: params.fallbackModelId,
+            execution_model_id: params.fallbackModelId,
+            status: "awaiting_review",
+            total_items: toInvoke.length - offset,
+            parent_batch_id: params.batchId,
+            created_at: now,
+            updated_at: now,
+          } as any)
+          .select("id")
+          .single();
+
+        await estimationClient
+          .from("boq_comparison_batches")
+          .update({ status: "paused_quota", quota_remaining_hint: rec.reasonAr, updated_at: now } as any)
+          .eq("id", params.batchId);
+
+        return {
+          processedCount,
+          cacheReusedCount,
+          requestsUsed,
+          status: "paused_quota",
+          fallbackSubBatchId: (subBatch as any)?.id ?? null,
+          recoveryReasonAr: rec.reasonAr,
+        };
+      }
+
+      if (rec.action !== "retry_after_delay" || attempt >= 2) {
+        const finalBatchStatus =
+          rec.action === "stop_auth_or_permission" || rec.action === "refresh_catalog_and_review"
+            ? "failed"
+            : "paused_quota";
+        await estimationClient
+          .from("boq_comparison_batches")
+          .update({
+            status: finalBatchStatus,
+            quota_remaining_hint: rec.reasonAr,
+            requests_completed: requestsUsed,
+            updated_at: new Date().toISOString(),
+          } as any)
+          .eq("id", params.batchId);
+
+        return {
+          processedCount,
+          cacheReusedCount,
+          requestsUsed,
+          status: finalBatchStatus,
+          fallbackSubBatchId: null,
+          recoveryReasonAr: rec.reasonAr,
+        };
+      }
+    }
+  }
+
+  await estimationClient
+    .from("boq_comparison_batches")
+    .update({
+      status: "awaiting_review",
+      requests_completed: requestsUsed,
+      updated_at: new Date().toISOString(),
+    } as any)
+    .eq("id", params.batchId);
+
+  return {
+    processedCount,
+    cacheReusedCount,
+    requestsUsed,
+    status: "awaiting_review",
+    fallbackSubBatchId: null,
+    recoveryReasonAr: null,
+  };
+}
+
+/**
+ * Colleague-edit-safe rollback for applied comparison batch items.
+ */
+export async function rollbackComparisonBatch(params: {
+  batchId: string;
+  projectId: string;
+  allowedProjectIds?: string[];
+}): Promise<{
+  deletedRowsCount: number;
+  preservedModifiedRowsCount: number;
+  revertedBoqItemsCount: number;
+}> {
+  const summary = await loadBoqComparisonBatch(params.batchId, {
+    allowedProjectIds: params.allowedProjectIds ?? [params.projectId],
+  });
+  if (summary.batch.projectId !== params.projectId) {
+    throw new Error("Forbidden: الدفعة لا تنتمي إلى المشروع المحدد.");
+  }
+
+  const appliedItems = summary.items.filter((i) => i.applyStatus === "applied");
+  if (appliedItems.some((item) => item.draft)) {
+    throw new Error("Automatic rollback is unavailable for batches containing applied edited analyses.");
+  }
+  let deletedRowsCount = 0;
+  let preservedModifiedRowsCount = 0;
+  let revertedBoqItemsCount = 0;
+
+  for (const item of appliedItems) {
+    const idempotencyKey = `${params.batchId}:${item.boqItemId}`;
+    const { data: paRows } = await estimationClient
+      .from("price_analysis_items")
+      .select("id, manually_modified_after_recall, recall_batch_id")
+      .eq("project_id", params.projectId)
+      .eq("boq_item_id", item.boqItemId);
+
+    const matchingRows = ((paRows ?? []) as any[]).filter((r) => r.recall_batch_id === idempotencyKey);
+    const modifiedRows = matchingRows.filter((r) => Boolean(r.manually_modified_after_recall));
+    const untouchedRows = matchingRows.filter((r) => !r.manually_modified_after_recall);
+
+    for (const u of untouchedRows) {
+      await estimationClient.from("price_analysis_items").delete().eq("id", u.id);
+      deletedRowsCount += 1;
+    }
+    preservedModifiedRowsCount += modifiedRows.length;
+
+    if (modifiedRows.length === 0) {
+      await estimationClient
+        .from("boq_items")
+        .update({ pricing_status: "unpriced", rate_source: "none", updated_at: new Date().toISOString() } as any)
+        .eq("id", item.boqItemId);
+      revertedBoqItemsCount += 1;
+    }
+
+    await estimationClient
+      .from("boq_comparison_items")
+      .update({
+        apply_status: "not_applied",
+        applied_at: null,
+        updated_at: new Date().toISOString(),
+      } as any)
+      .eq("id", item.id);
+  }
+
+  await estimationClient
+    .from("boq_comparison_batches")
+    .update({ status: "awaiting_review", updated_at: new Date().toISOString() } as any)
+    .eq("id", params.batchId);
+
+  return {
+    deletedRowsCount,
+    preservedModifiedRowsCount,
+    revertedBoqItemsCount,
+  };
+}
+
+/**
+ * Canonical 6-case Saudi Contracting Benchmark (Plan Stage 2):
+ * 1. Raft Concrete 40 MPa (248 vs 283 pumping)
+ * 2. Fair-Faced Retaining Wall 40 MPa
+ * 3. Ready-Mix Concrete Supply Only
+ * 4. Lump Sum (LS) item
+ * 5. Unit Mismatch (m2 vs m3)
+ * 6. Missing Supplier Price ("سعر مطلوب")
+ */
+export function runBoqModelBenchmarkSuite(): {
+  totalCases: number;
+  passedCases: number;
+  accuracyPct: number;
+  missedCasesCount: number;
+  latencyMs: number;
+  requestsPer100Items: number;
+  caseResults: Array<{ caseName: string; passed: boolean; status: string; detail: string }>;
+} {
+  const t0 = Date.now();
+  const markups: MarkupSettings = {
+    indirect_pct: 1,
+    overhead_pct: 1,
+    risk_pct: 1,
+    profit_pct: 1,
+    pricing_policy: "additive_v2",
+    round_up_rate: true,
+  };
+  const customTemplates: BreakdownTemplate[] = [
+    {
+      id: "bm-raft",
+      code: "03-RAFT-40",
+      division: "Div. 03",
+      title_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa",
+      title_en: "Raft Foundation Concrete 40 MPa",
+      description_ar: "توريد وصب خرسانة لبشة",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "م³",
+      items: [
+        { id: "r1", resource_type: "material", description_ar: "خرسانة جاهزة 40", description_en: "", unit: "م³", quantity: 1, waste_pct: 0, unit_price: 248 },
+      ],
+    },
+    {
+      id: "bm-wall",
+      code: "03-RWALL-FF40",
+      division: "Div. 03",
+      title_ar: "حوائط استنادية خرسانة وجه أملس Fair-Face 40 MPa",
+      title_en: "Fair-Faced Retaining Wall 40 MPa",
+      description_ar: "حائط استنادي وجه أملس شامل الشدات",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "م³",
+      items: [
+        { id: "w1", resource_type: "material", description_ar: "خرسانة وجه أملس", description_en: "", unit: "م³", quantity: 1, waste_pct: 0, unit_price: 390 },
+      ],
+    },
+    {
+      id: "bm-supply",
+      code: "03-SUPPLY-40",
+      division: "Div. 03",
+      title_ar: "توريد خرسانة جاهزة فقط 40 MPa",
+      title_en: "Supply Only Ready-Mix Concrete 40 MPa",
+      description_ar: "توريد فقط بدون صب أو شدات",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "م³",
+      items: [
+        { id: "s1", resource_type: "material", description_ar: "خرسانة توريد فقط", description_en: "", unit: "م³", quantity: 1, waste_pct: 0, unit_price: 248 },
+      ],
+    },
+    {
+      id: "bm-ls",
+      code: "01-LS-SITE",
+      division: "Div. 01",
+      title_ar: "تجهيز الموقع العام بالمقطوعية",
+      title_en: "Site Mobilization Lump Sum",
+      description_ar: "مقطوعية تجهيز الموقع",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "مقطوعية",
+      items: [
+        { id: "l1", resource_type: "subcontractor", description_ar: "مقطوعية تجهيز", description_en: "", unit: "مقطوعية", quantity: 1, waste_pct: 0, unit_price: 50000 },
+      ],
+    },
+    {
+      id: "bm-missing",
+      code: "09-MISSING-PRICE",
+      division: "Div. 09",
+      title_ar: "تكسيات رخام بدون سعر مورد",
+      title_en: "Marble Cladding Missing Price",
+      description_ar: "رخام",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "م²",
+      items: [
+        { id: "m1", resource_type: "material", description_ar: "رخام غير مسعر", description_en: "", unit: "م²", quantity: 1, waste_pct: 0, unit_price: 0 },
+      ],
+    },
+  ];
+
+  const cases = [
+    {
+      name: "1. لبشة خرسانية 40 MPa (248 / 283)",
+      boq: { boqItemId: "c1", itemNo: "03.01", descriptionAr: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م³" },
+      verify: (res: ReturnType<typeof matchBoqItemToTemplates>) => {
+        const top = res.topCandidates[0];
+        const fin = evaluateCandidateFinancialPreview({
+          candidate: top ?? null,
+          template: customTemplates.find((t) => t.code === top?.templateCode),
+          ownerUnit: "م³",
+          ownerQuantity: 100,
+          markups,
+          includePumping: true,
+        });
+        return top?.templateCode === "03-RAFT-40" && fin.directUnitCost === 283;
+      },
+    },
+    {
+      name: "2. حائط استنادي Fair-Face 40 MPa",
+      boq: { boqItemId: "c2", itemNo: "03.02", descriptionAr: "حوائط استنادية خرسانة وجه أملس Fair-Face 40 MPa", unit: "م³" },
+      verify: (res: ReturnType<typeof matchBoqItemToTemplates>) => res.topCandidates[0]?.templateCode === "03-RWALL-FF40",
+    },
+    {
+      name: "3. توريد خرسانة فقط (Supply-Only)",
+      boq: { boqItemId: "c3", itemNo: "03.03", descriptionAr: "توريد خرسانة جاهزة فقط 40 MPa", unit: "م³" },
+      verify: (res: ReturnType<typeof matchBoqItemToTemplates>) => res.topCandidates[0]?.templateCode === "03-SUPPLY-40",
+    },
+    {
+      name: "4. بند مقطوعية (Lump Sum)",
+      boq: { boqItemId: "c4", itemNo: "01.01", descriptionAr: "تجهيز الموقع العام بالمقطوعية", unit: "مقطوعية" },
+      verify: (res: ReturnType<typeof matchBoqItemToTemplates>) => res.topCandidates[0]?.templateCode === "01-LS-SITE",
+    },
+    {
+      name: "5. وحدة متعارضة (م² مقابل م³)",
+      boq: { boqItemId: "c5", itemNo: "03.05", descriptionAr: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م²" },
+      verify: (res: ReturnType<typeof matchBoqItemToTemplates>) => {
+        const top = res.topCandidates[0];
+        const fin = evaluateCandidateFinancialPreview({
+          candidate: top ?? null,
+          template: customTemplates.find((t) => t.code === top?.templateCode),
+          ownerUnit: "م²",
+          ownerQuantity: 10,
+          markups,
+        });
+        return fin.uomConflict === true;
+      },
+    },
+    {
+      name: "6. سعر ناقص («سعر مطلوب»)",
+      boq: { boqItemId: "c6", itemNo: "09.01", descriptionAr: "تكسيات رخام بدون سعر مورد", unit: "م²" },
+      verify: () => {
+        const fin = evaluateCandidateFinancialPreview({
+          candidate: {
+            templateId: "bm-missing",
+            templateCode: "09-MISSING-PRICE",
+            titleAr: "رخام",
+            titleEn: "Marble",
+            unit: "م²",
+            matchScore: 90,
+            reasons: [],
+            conflicts: [],
+            uomConversionFactor: 1,
+            rebarExcludedInTemplate: false,
+          },
+          template: customTemplates[4],
+          ownerUnit: "م²",
+          ownerQuantity: 10,
+          markups,
+        });
+        return fin.incompletePricing && fin.directUnitCost === null;
+      },
+    },
+  ];
+
+  const caseResults = cases.map((c) => {
+    const res = matchBoqItemToTemplates({ ...c.boq, templates: customTemplates });
+    const passed = c.verify(res);
+    return {
+      caseName: c.name,
+      passed,
+      status: res.topCandidates[0]?.templateCode ?? "NONE",
+      detail: passed ? "مطابقة محكمة" : "انحراف في التطابق",
+    };
+  });
+
+  const passedCases = caseResults.filter((r) => r.passed).length;
+  return {
+    totalCases: cases.length,
+    passedCases,
+    accuracyPct: Math.round((passedCases / cases.length) * 100),
+    missedCasesCount: cases.length - passedCases,
+    latencyMs: Date.now() - t0,
+    requestsPer100Items: estimateMatchingRequests(100, 20),
+    caseResults,
   };
 }

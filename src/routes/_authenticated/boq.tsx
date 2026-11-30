@@ -158,7 +158,21 @@ function BoqPage() {
   });
   const [cloningToTender, setCloningToTender] = useState(false);
   const restoredBoqViewRef = useRef<string | null>(null);
+  const boqScrollRef = useRef<HTMLDivElement | null>(null);
   const boqScopeKey = `${projectId ?? "none"}:${activeTenderId ?? "all"}`;
+
+  const { data: latestComparisonBatch } = useQuery({
+    queryKey: ["latest_boq_comparison_batch", projectId],
+    enabled: !!projectId,
+    queryFn: async () => {
+      const { data } = await estimationClient
+        .from("boq_comparison_batches")
+        .select("id, status, pinned_model_id, created_at")
+        .eq("project_id", projectId!)
+        .order("created_at", { ascending: false });
+      return (data as Array<{ id: string; status: string; pinned_model_id: string; created_at: string }>)?.[0] ?? null;
+    },
+  });
 
   // Restore saved BOQ sheet when project/tender changes
   useEffect(() => {
@@ -401,6 +415,14 @@ function BoqPage() {
       setExpanded(new Set(allGroupIds));
     }
     restoredBoqViewRef.current = sheetRestoreKey;
+    if (typeof saved?.scrollTop === "number" && saved.scrollTop > 0) {
+      const targetTop = saved.scrollTop;
+      requestAnimationFrame(() => {
+        if (boqScrollRef.current) {
+          boqScrollRef.current.scrollTop = targetTop;
+        }
+      });
+    }
   }, [activeRows, activeSheet, boqScopeKey, projectId, activeTenderId]);
 
   useEffect(() => {
@@ -411,7 +433,7 @@ function BoqPage() {
     const collapsedGroupIds = allGroupIds.filter((id) => !expanded.has(id));
     writeWorkspaceViewState<BoqViewState>(
       { projectId: projectId ?? null, page: `boq:${activeTenderId ?? "all"}` },
-      { activeSheet, collapsedGroupIds },
+      { activeSheet, collapsedGroupIds, scrollTop: boqScrollRef.current?.scrollTop ?? 0 },
     );
   }, [activeSheet, expanded, activeRows, boqScopeKey, projectId, activeTenderId]);
 
@@ -892,6 +914,7 @@ function BoqPage() {
                     boqItems: activeRows as any[],
                     paAnalyzedIds: new Set(paItems.map((p) => p.boq_item_id).filter(Boolean)),
                   });
+                  await qc.invalidateQueries({ queryKey: ["latest_boq_comparison_batch", projectId] });
                   toast.success("تم إنشاء دفعة مقارنة BOQ — جميع الاقتراحات بانتظار قرارك.");
                   void navigate({ to: "/boq-comparison/$batchId", params: { batchId: batch.batch.id } });
                 } catch (err: any) {
@@ -904,11 +927,29 @@ function BoqPage() {
               <FileSearch className="h-3.5 w-3.5" />
               {creatingComparison ? "جاري المقارنة..." : "مقارنة ومراجعة البنود"}
             </Button>
+            {latestComparisonBatch && (
+              <Link to="/boq-comparison/$batchId" params={{ batchId: latestComparisonBatch.id }}>
+                <Button type="button" size="sm" variant="outline" className="h-7 text-[11px]">
+                  فتح نتائج المقارنة
+                </Button>
+              </Link>
+            )}
           </div>
         </div>
       </div>
 
-      <div className="mt-3 flex flex-1 flex-col overflow-hidden">
+      <div
+        ref={boqScrollRef}
+        onScroll={(e) => {
+          const allGroupIds = activeRows.filter((r) => r.is_group).map((r) => r.id);
+          const collapsedGroupIds = allGroupIds.filter((id) => !expanded.has(id));
+          writeWorkspaceViewState<BoqViewState>(
+            { projectId: projectId ?? null, page: `boq:${activeTenderId ?? "all"}` },
+            { activeSheet, collapsedGroupIds, scrollTop: e.currentTarget.scrollTop },
+          );
+        }}
+        className="mt-3 flex flex-1 flex-col overflow-auto"
+      >
         <BoqGrid
           flatRows={flatRows}
           expanded={expanded}

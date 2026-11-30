@@ -22,6 +22,9 @@ import {
   createBoqComparisonBatch,
   evaluateCandidateFinancialPreview,
   loadBoqComparisonBatch,
+  rollbackComparisonBatch,
+  runBoqModelBenchmarkSuite,
+  runChunkedBoqComparisonMatching,
   updateComparisonItemDecision,
   validateBoqMatchBatchResponse,
   estimateMatchingRequests,
@@ -567,5 +570,95 @@ describe("AI_MODEL_CATALOG_AND_BOQ_ROUTING_PLAN Acceptance Suite", () => {
     } finally {
       if (fs.existsSync(tmpVault)) fs.unlinkSync(tmpVault);
     }
+  });
+
+  it("6. Runs 6-case Saudi Contracting Benchmark (100% accuracy) & tests chunked matching cache, fallback sub-batch & safe rollback", async () => {
+    const bench = runBoqModelBenchmarkSuite();
+    expect(bench.totalCases).toBe(6);
+    expect(bench.passedCases).toBe(6);
+    expect(bench.accuracyPct).toBe(100);
+    expect(bench.missedCasesCount).toBe(0);
+    expect(bench.requestsPer100Items).toBe(5);
+
+    installInMemoryDbBridge();
+    await estimationClient
+      .from("projects")
+      .insert({ id: "proj-chunk-1", name: "Chunked Rollback Project", user_id: "u1" });
+    await estimationClient.from("boq_items").insert([
+      { id: "bc-1", project_id: "proj-chunk-1", user_id: "u1", item_no: "03.01", description_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م³", quantity: 100, pricing_status: "unpriced" },
+      { id: "bc-2", project_id: "proj-chunk-1", user_id: "u1", item_no: "03.02", description_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م³", quantity: 50, pricing_status: "unpriced" },
+    ] as any);
+
+    const raftTpl: BreakdownTemplate = {
+      id: "tpl-raft-chk",
+      code: "03-RAFT-40",
+      division: "Div. 03",
+      title_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa",
+      title_en: "Raft 40 MPa",
+      description_ar: "لبشة",
+      description_en: "",
+      recommended_overhead_pct: 1,
+      recommended_profit_pct: 1,
+      recommended_risk_pct: 1,
+      unit: "م³",
+      items: [
+        { id: "r1", resource_type: "material", description_ar: "خرسانة جاهزة", description_en: "", unit: "م³", quantity: 1, waste_pct: 0, unit_price: 248 },
+      ],
+    };
+
+    const batch = await createBoqComparisonBatch({
+      projectId: "proj-chunk-1",
+      source: "chat",
+      userId: "u1",
+      pinnedProvider: "gemini",
+      pinnedModelId: "gemini-2.5-flash",
+      boqItems: [
+        { id: "bc-1", item_no: "03.01", description_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م³", quantity: 100 },
+        { id: "bc-2", item_no: "03.02", description_ar: "خرسانة مسلحة للبشة الأساسات 40 MPa", unit: "م³", quantity: 50 },
+      ],
+      templates: [raftTpl],
+    });
+
+    // Test HTTP 429 fallback sub-batch creation when policy allows
+    const quotaRes = await runChunkedBoqComparisonMatching({
+      projectId: "proj-chunk-1",
+      batchId: batch.batch.id,
+      items: batch.items,
+      pinnedProvider: "gemini",
+      pinnedModelId: "gemini-2.5-flash",
+      policyVersion: 1,
+      fallbackAllowed: true,
+      fallbackProvider: "openrouter",
+      fallbackModelId: "openrouter/free",
+      invoker: async () => ({ ok: false, statusCode: 429, retryAfterSeconds: 5 }),
+    });
+    expect(quotaRes.status).toBe("paused_quota");
+    expect(quotaRes.fallbackSubBatchId).toBeTruthy();
+
+    // Approve both, apply, modify bc-2 manually, then rollback -> bc-1 reverted, bc-2 preserved!
+    for (const item of batch.items) {
+      await updateComparisonItemDecision({ itemId: item.id, batchId: batch.batch.id, decision: "approved", userId: "u1" });
+    }
+    const appRes = await applyApprovedComparisonBatch({
+      batchId: batch.batch.id,
+      projectId: "proj-chunk-1",
+      userId: "u1",
+      templates: [raftTpl],
+    });
+    expect(appRes.appliedCount).toBe(2);
+
+    const { data: paBc2 } = await estimationClient
+      .from("price_analysis_items")
+      .select("id")
+      .eq("boq_item_id", "bc-2");
+    await estimationClient
+      .from("price_analysis_items")
+      .update({ manually_modified_after_recall: true } as any)
+      .eq("id", paBc2![0]!.id);
+
+    const rb = await rollbackComparisonBatch({ batchId: batch.batch.id, projectId: "proj-chunk-1" });
+    expect(rb.deletedRowsCount).toBe(1);
+    expect(rb.preservedModifiedRowsCount).toBe(1);
+    expect(rb.revertedBoqItemsCount).toBe(1);
   });
 });

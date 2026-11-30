@@ -47,6 +47,7 @@ import {
   switchActiveAiProviderServerFn,
   type AiDiagnosticsInfo,
 } from "@/lib/ai-estimation-fn";
+import { runBoqModelBenchmarkSuite } from "@/lib/boq-comparison-service";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -83,6 +84,7 @@ export function AiProviderSettingsPanel({ compact = false, onUpdated }: AiProvid
   const [taskAnonymize, setTaskAnonymize] = useState(true);
   const [qualifyingTask, setQualifyingTask] = useState(false);
   const [taskQualResult, setTaskQualResult] = useState<AiQualificationResult | null>(null);
+  const [benchmarkSummary, setBenchmarkSummary] = useState<ReturnType<typeof runBoqModelBenchmarkSuite> | null>(null);
 
   const { data: snapshot, isLoading, refetch } = useQuery({
     queryKey: ["ai_provider_settings"],
@@ -712,18 +714,37 @@ export function AiProviderSettingsPanel({ compact = false, onUpdated }: AiProvid
           </form>
 
           {testResult && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-[11px]">
-              <span>
-                المزوّد: <strong>{testResult.provider}</strong>
-                {testResult.model ? ` (${testResult.model})` : ""} · الحالة:{" "}
-                <strong className={testResult.errorCategory === "ok" ? "text-emerald-600" : "text-amber-600"}>
-                  {testResult.errorCategory}
-                </strong>
-                {testResult.fallbackReason ? ` — ${testResult.fallbackReason}` : ""}
-              </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {testResult.requestId} · {testResult.latencyMs}ms
-              </span>
+            <div className="space-y-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  المزوّد: <strong>{testResult.provider}</strong>
+                  {testResult.model ? ` (${testResult.model})` : ""} · الحالة:{" "}
+                  <strong className={testResult.errorCategory === "ok" ? "text-emerald-600" : "text-amber-600"}>
+                    {testResult.errorCategory}
+                  </strong>
+                  {testResult.fallbackReason ? ` — ${testResult.fallbackReason}` : ""}
+                </span>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {testResult.requestId} · {testResult.latencyMs}ms
+                </span>
+              </div>
+              {testResult.errorCategory !== "ok" && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/40">
+                  <span className="text-[10px] text-muted-foreground">البدائل المجازة المتاحة:</span>
+                  {(catalogSnapshot?.models.filter((m) => m.isAvailable && m.modelId !== modelInput).slice(0, 3).map((m) => m.modelId) ??
+                    providerSuggestedModels.filter((m) => m !== modelInput).slice(0, 3)
+                  ).map((altId) => (
+                    <button
+                      key={altId}
+                      type="button"
+                      onClick={() => setModelInput(altId)}
+                      className="rounded border border-primary/40 bg-primary/5 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-primary/15"
+                    >
+                      اعتماد {altId}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -929,7 +950,44 @@ export function AiProviderSettingsPanel({ compact = false, onUpdated }: AiProvid
                   <RotateCcw className="ml-1.5 h-3.5 w-3.5" />
                   استعادة الإصدار السابق
                 </Button>
+                {selectedTask === "boq_matching" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const res = runBoqModelBenchmarkSuite();
+                      setBenchmarkSummary(res);
+                      toast.success(`اكتمل القياس المرجعي: ${res.passedCases}/${res.totalCases} (${res.accuracyPct}%)`);
+                    }}
+                  >
+                    تشغيل اختبار العينة المرجعية (6 حالات)
+                  </Button>
+                )}
               </div>
+
+              {benchmarkSummary && selectedTask === "boq_matching" && (
+                <div className="space-y-1.5 rounded border border-emerald-500/30 bg-emerald-500/5 p-2.5 text-[11px]">
+                  <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      نتيجة القياس المرجعي: التطابق {benchmarkSummary.accuracyPct}% ({benchmarkSummary.passedCases}/{benchmarkSummary.totalCases}) · المفقود: {benchmarkSummary.missedCasesCount}
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      {benchmarkSummary.latencyMs}ms · {benchmarkSummary.requestsPer100Items} طلب / 100 بند
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                    {benchmarkSummary.caseResults.map((cr) => (
+                      <div key={cr.caseName} className="flex items-center justify-between rounded bg-background/80 px-2 py-1 text-[10px]">
+                        <span>{cr.caseName}</span>
+                        <Badge variant={cr.passed ? "default" : "destructive"} className="text-[9px]">
+                          {cr.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {taskQualResult && (
                 <div className="space-y-2 rounded border border-border/60 bg-background p-2.5 text-[11px]">

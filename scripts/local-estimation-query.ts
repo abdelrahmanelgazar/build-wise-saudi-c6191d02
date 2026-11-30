@@ -1,3 +1,6 @@
+import { computeDirectUnitCost } from "../src/lib/estimation-calc";
+import { validComparisonRows, type ComparisonDraft } from "../src/lib/boq-comparison-draft";
+
 export type Row = Record<string, unknown>;
 
 const defaults = {
@@ -223,4 +226,37 @@ export function executeLocalQuery(
   } catch (error) {
     return { data: null, count: null, error };
   }
+}
+
+export function applyLocalDraft(databaseJson: string, itemId: string, expectedUpdatedAt: string): string {
+  const db: Tables = JSON.parse(databaseJson);
+  const item = db.boq_comparison_items?.find((row) => row["id"] === itemId);
+  const draft = item?.["comparison_draft"] as ComparisonDraft | undefined;
+  if (item?.["apply_status"] === "applied") return databaseJson;
+  if (!item || item["updated_at"] !== expectedUpdatedAt || item["review_decision"] !== "approved" || !draft || !validComparisonRows(draft.rows)) throw new Error("Draft approval changed or the resource list is incomplete.");
+  const owner = db.boq_items?.find((row) => row["id"] === item["boq_item_id"] && row["project_id"] === item["project_id"]);
+  if (!owner || owner["updated_at"] !== draft.boqUpdatedAt || Number(owner["analysis_revision"] ?? 1) !== draft.analysisRevision) throw new Error("The BOQ item changed. Review its current analysis before applying.");
+  if (Number(owner["manual_unit_price"] ?? 0) > 0 || owner["is_included_elsewhere"]) throw new Error("Resolve the manual rate or included-elsewhere status before application.");
+  const batch = db.boq_comparison_batches?.find((row) => row["id"] === item["batch_id"]);
+  if (batch?.["tender_id"] && db.tender_submissions?.some((row) => row["tender_id"] === batch["tender_id"] && row["version_no"] === batch["estimate_version_no"])) throw new Error("This estimate version has already been submitted.");
+  if ((item["uom_conflict"] || item["scope_conflict"] || item["match_status"] !== "EXACT_MATCH") && !draft.scopeNote.trim()) throw new Error("Document how the unit or scope difference was resolved.");
+  const previous = db.price_analysis_items ?? [];
+  if (!item["replace_existing_analysis"] && previous.some((row) => row["boq_item_id"] === owner["id"])) throw new Error("Explicit approval to replace the existing analysis is required.");
+  const now = new Date().toISOString();
+  const inserted = draft.rows.map((row, index) => ({
+    ...defaults.price_analysis_items, id: crypto.randomUUID(), project_id: item["project_id"], boq_item_id: owner["id"],
+    user_id: owner["user_id"], resource_type: row.resource_type, description_ar: row.description_ar, unit: row.unit,
+    quantity: row.quantity, unit_price: row.unit_price, waste_pct: row.waste_pct ?? 0, sort_order: index + 1,
+    cell_styles: { is_waste_inclusive: !!row.is_waste_inclusive }, line_note: row.notes ?? null,
+    material_category: row.material_category ?? "primary", recall_batch_id: item["id"], created_at: now, updated_at: now,
+  }));
+  const totals = computeDirectUnitCost(draft.rows);
+  db.price_analysis_items = [...previous.filter((row) => row["boq_item_id"] !== owner["id"]), ...inserted];
+  Object.assign(owner, {
+    material_cost: totals.materialCost, labor_cost: totals.laborCost, equipment_cost: totals.equipmentCost,
+    subcontractor_cost: totals.subcontractorCost, quality_control_cost: totals.qualityControlCost,
+    analysis_revision: draft.analysisRevision + 1, rate_source: "analysis", pricing_status: "priced", updated_at: now,
+  });
+  Object.assign(item, { apply_status: "applied", apply_idempotency_key: item["batch_id"] + ":" + owner["id"], applied_recall_batch_id: item["id"], applied_at: now, updated_at: now, apply_error: null });
+  return JSON.stringify(db);
 }

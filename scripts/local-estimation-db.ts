@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
-import { executeLocalQuery, type LocalQueryRequest } from "./local-estimation-query";
+import { applyLocalDraft, executeLocalQuery, type LocalQueryRequest } from "./local-estimation-query";
 
 const prefix = "/__taqdiri_local";
 
@@ -75,6 +75,18 @@ export function localEstimationDb(): Plugin {
           }
           if (req.method === "POST") {
             const body = JSON.parse((await readBody(req)).toString("utf8"));
+            if (url.pathname === "/apply-comparison-draft") {
+              db.exec("BEGIN IMMEDIATE");
+              try {
+                writeWorkspace.run(applyLocalDraft(String(readWorkspace.get()?.["data"] ?? "{}"), body.p_item_id, body.p_expected_updated_at));
+                db.exec("COMMIT");
+              } catch (error) {
+                db.exec("ROLLBACK");
+                throw error;
+              }
+              reply(res, 200, { data: null, error: null });
+              return;
+            }
             if (url.pathname === "/query") {
               const result = executeLocalQuery(
                 body as LocalQueryRequest,

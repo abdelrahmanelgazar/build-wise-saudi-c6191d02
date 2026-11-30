@@ -962,6 +962,103 @@ export const rollbackTaskPolicyServerFn = createServerFn({ method: "POST" })
     return rollbackTaskPolicyServerStore({ taskType: data.taskType });
   });
 
+export const matchBoqChunkServerFn = createServerFn({ method: "POST" })
+  .inputValidator(
+    (input: {
+      provider?: AiProviderId;
+      modelId?: string;
+      systemPrompt: string;
+      items: Array<{
+        item_id: string;
+        description: string;
+        unit: string;
+        candidates: Array<{
+          candidate_version_id: string;
+          code: string;
+          title_ar: string;
+          unit: string;
+          conflicts: string[];
+        }>;
+      }>;
+    }) => input,
+  )
+  .handler(async ({ data }) => {
+    const [bearerToken, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
+      resolveBearerTokenForServerFn(),
+      import("./ai-provider-server-store"),
+    ]);
+    const runtime = await resolveRuntimeAiExecutionConfig({
+      preferredProvider: data.provider,
+      bearerToken: bearerToken || undefined,
+    });
+    const modelId = data.modelId?.trim() || runtime.model;
+    if (!runtime.apiKey) {
+      return {
+        ok: false,
+        statusCode: 401,
+        errorMessage: `مفتاح المزوّد (${runtime.provider}) غير مهيأ — التحول إلى المحرك الحتمي.`,
+      };
+    }
+
+    const userPayload = JSON.stringify({ items: data.items });
+    let callRes: ProviderCallResult;
+    if (runtime.provider === "gemini") {
+      callRes = await callGeminiWithHeader({
+        apiKey: runtime.apiKey,
+        model: modelId,
+        systemInstruction: data.systemPrompt,
+        timeoutMs: 18000,
+        contents: [{ role: "user", parts: [{ text: userPayload }] }],
+      });
+    } else if (runtime.provider === "anthropic") {
+      callRes = await callAnthropicMessages({
+        apiKey: runtime.apiKey,
+        model: modelId,
+        systemInstruction: data.systemPrompt,
+        timeoutMs: 18000,
+        messages: [{ role: "user", content: userPayload }],
+      });
+    } else {
+      callRes = await callOpenAiCompatibleProvider({
+        providerLabel: runtime.provider,
+        endpointUrl:
+          runtime.provider === "openrouter"
+            ? "https://openrouter.ai/api/v1/chat/completions"
+            : runtime.baseUrl || "https://api.openai.com/v1/chat/completions",
+        apiKey: runtime.apiKey,
+        model: modelId,
+        systemInstruction: data.systemPrompt,
+        timeoutMs: 18000,
+        messages: [{ role: "user", content: userPayload }],
+      });
+    }
+
+    if (!callRes.ok || !callRes.text) {
+      return {
+        ok: false,
+        statusCode: callRes.statusCode ?? 503,
+        errorMessage: callRes.errorMessage || "تعذر الحصول على رد JSON من النموذج",
+      };
+    }
+
+    try {
+      const cleaned = callRes.text.replace(/^```(?:json)?|```$/gim, "").trim();
+      const parsed = JSON.parse(cleaned);
+      const decisions = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.decisions) ? parsed.decisions : [parsed];
+      return {
+        ok: true,
+        statusCode: callRes.statusCode ?? 200,
+        decisions,
+      };
+    } catch {
+      return {
+        ok: false,
+        statusCode: 422,
+        errorMessage: "استجابة JSON مبتورة أو غير صالحة من النموذج",
+      };
+    }
+  });
+
 export const checkAiProviderHealthServer = createServerFn({ method: "POST" })
   .inputValidator(
     (input: {

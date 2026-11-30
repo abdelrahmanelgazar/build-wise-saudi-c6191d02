@@ -13,10 +13,13 @@ import {
   FileSearch,
   Layers,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
+  Sparkles,
   X,
 } from "lucide-react";
+import { ComparisonDraftEditor } from "@/components/price-analysis/comparison-draft-editor";
 import { toast } from "sonner";
 import { estimationClient } from "@/lib/estimation-client";
 import { useActiveProjectId } from "@/lib/active-project";
@@ -26,11 +29,16 @@ import {
   applyApprovedComparisonBatch,
   bulkApproveSelectedComparisonItems,
   loadBoqComparisonBatch,
+  loadComparisonDraftMarkup,
+  rollbackComparisonBatch,
+  runChunkedBoqComparisonMatching,
   switchComparisonItemAlternative,
   updateComparisonItemDecision,
   type BoqComparisonReviewDecision,
   type ComparisonItemRecord,
 } from "@/lib/boq-comparison-service";
+import { matchBoqChunkServerFn } from "@/lib/ai-estimation-fn";
+import { isSupportedAiProvider } from "@/lib/ai-provider-catalog";
 import { inspectSupplierQuotesTool } from "@/lib/ai-chat-tools";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,6 +54,10 @@ import {
 } from "@/components/ui/dialog";
 
 export const Route = createFileRoute("/_authenticated/boq-comparison/$batchId")({
+  validateSearch: (search: Record<string, unknown>): { draft?: string; importFile?: boolean } => ({
+    ...(typeof search["draft"] === "string" ? { draft: search["draft"] } : {}),
+    ...(search["importFile"] === "yes" || search["importFile"] === true ? { importFile: true } : {}),
+  }),
   head: () => ({
     meta: [
       { title: "مراجعة نتائج المقارنة — تقديري | BOQ Comparison Review" },
@@ -70,6 +82,7 @@ function decisionBadge(decision: BoqComparisonReviewDecision, isEn: boolean) {
 
 function BoqComparisonReviewPage() {
   const { batchId } = Route.useParams();
+  const { draft, importFile } = Route.useSearch();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { language } = useLanguage();
@@ -83,6 +96,8 @@ function BoqComparisonReviewPage() {
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [applying, setApplying] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [runningAiChunks, setRunningAiChunks] = useState(false);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [breakdownDrawerItem, setBreakdownDrawerItem] = useState<ComparisonItemRecord | null>(null);
   const [lastApplySummary, setLastApplySummary] = useState<{
@@ -146,6 +161,19 @@ function BoqComparisonReviewPage() {
     [projectQuotes, projectQuoteItems],
   );
 
+  const draftItem = summary?.items.find((item) => item.id === draft && item.applyStatus !== "applied");
+  const draftOwner = useQuery({
+    queryKey: ["comparison_draft_owner", draftItem?.id],
+    enabled: !!draftItem,
+    staleTime: Infinity,
+    queryFn: async () => {
+      if (!draftItem) throw new Error("Draft unavailable");
+      const { data, error } = await estimationClient.from("boq_items").select("updated_at,analysis_revision").eq("id", draftItem.boqItemId).eq("project_id", draftItem.projectId).single();
+      if (error || !data) throw new Error(error?.message ?? "BOQ item unavailable");
+      return { updatedAt: data.updated_at, revision: data.analysis_revision ?? 1, markups: await loadComparisonDraftMarkup(draftItem.boqItemId) };
+    },
+  });
+
   const sections = useMemo(() => {
     const s = new Set<string>();
     for (const item of summary?.items ?? []) {
@@ -204,6 +232,7 @@ function BoqComparisonReviewPage() {
   }
 
   async function handleDecision(item: ComparisonItemRecord, decision: BoqComparisonReviewDecision) {
+    if (decision === "approved" && item.draft) return;
     try {
       const uid = await resolveUid();
       await updateComparisonItemDecision({
@@ -252,7 +281,7 @@ function BoqComparisonReviewPage() {
 
   async function handleSelectAlternative(item: ComparisonItemRecord, candIdx: number) {
     const cand = item.alternatives[candIdx];
-    if (!cand) return;
+    if (!cand || item.draft) return;
     try {
       await switchComparisonItemAlternative({
         itemId: item.id,
@@ -332,6 +361,69 @@ function BoqComparisonReviewPage() {
     }
   }
 
+  async function handleRollbackBatch() {
+    if (!summary || rollingBack) return;
+    setRollingBack(true);
+    try {
+      const res = await rollbackComparisonBatch({
+        batchId: summary.batch.id,
+        projectId: summary.batch.projectId,
+        allowedProjectIds: accessibleProjects.map((p: any) => p.id),
+      });
+      await refetch();
+      await qc.invalidateQueries({ queryKey: ["boq_items"] });
+      await qc.invalidateQueries({ queryKey: ["pa_items_project"] });
+      toast.success(
+        `تم التراجع عن ${res.revertedBoqItemsCount} بنداً (حُذف ${res.deletedRowsCount} مورد غير معدل وحُفظ ${res.preservedModifiedRowsCount} تعديلاً يدوياً للزملاء).`,
+      );
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر التراجع عن التطبيق");
+    } finally {
+      setRollingBack(false);
+    }
+  }
+
+  async function handleRunAiChunks() {
+    if (!summary || runningAiChunks) return;
+    setRunningAiChunks(true);
+    try {
+      const pendingItems = summary.items.filter((i) => i.reviewDecision === "pending_decision");
+      const res = await runChunkedBoqComparisonMatching({
+        projectId: summary.batch.projectId,
+        batchId: summary.batch.id,
+        items: pendingItems,
+        pinnedProvider: summary.batch.pinnedProvider,
+        pinnedModelId: summary.batch.pinnedModelId,
+        policyVersion: summary.batch.taskPolicyVersion,
+        invoker: async (chunkArgs) => {
+          const prov = isSupportedAiProvider(summary.batch.pinnedProvider)
+            ? summary.batch.pinnedProvider
+            : "gemini";
+          return matchBoqChunkServerFn({
+            data: {
+              provider: prov,
+              modelId: chunkArgs.modelId,
+              systemPrompt: chunkArgs.systemPrompt,
+              items: chunkArgs.items,
+            },
+          });
+        },
+      });
+      await refetch();
+      if (res.recoveryReasonAr) {
+        toast.warning(res.recoveryReasonAr);
+      } else {
+        toast.success(
+          `اكتملت مطابقة النموذج: ${res.processedCount} بنداً (إعادة استخدام الذاكرة: ${res.cacheReusedCount} · الطلبات: ${res.requestsUsed}).`,
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر تشغيل المطابقة الدفعية بالنموذج");
+    } finally {
+      setRunningAiChunks(false);
+    }
+  }
+
   if (loadError) {
     return (
       <div className="p-6">
@@ -366,6 +458,14 @@ function BoqComparisonReviewPage() {
   const replaceCount = approvedReadyForSummary.filter((i) => i.existingDirectUnitCost !== null && i.replaceExistingAnalysis).length;
   const addCount = approvedReadyForSummary.filter((i) => i.existingDirectUnitCost === null).length;
   const approvedImpactSar = approvedReadyForSummary.reduce((acc, i) => acc + Number(i.lineTotalSelling ?? 0), 0);
+
+  if (draft && summary) {
+    if (draftItem && draftOwner.data) {
+      const baseline = draftItem.draft ? { updatedAt: draftItem.draft.boqUpdatedAt, revision: draftItem.draft.analysisRevision } : draftOwner.data;
+      return <ComparisonDraftEditor key={draftItem.id} item={draftItem} baseline={baseline} markups={draftOwner.data.markups} isEn={isEn} startImport={!!importFile} />;
+    }
+    return <p className="p-5">{draftOwner.error?.message ?? (isEn ? "Draft unavailable or loading?" : "جاري تحميل المسودة أو أنها غير متاحة")}</p>;
+  }
 
   return (
     <div className="space-y-4 p-6" dir={isEn ? "ltr" : "rtl"}>
@@ -414,6 +514,34 @@ function BoqComparisonReviewPage() {
           >
             {isEn ? "Next Pending" : "متابعة أول بند معلّق"}
           </Button>
+          {isSupportedAiProvider(summary.batch.pinnedProvider) && summary.counts.pending > 0 && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={runningAiChunks}
+              onClick={() => void handleRunAiChunks()}
+            >
+              <Sparkles className="ml-1.5 h-3.5 w-3.5" />
+              {runningAiChunks
+                ? "جاري مطابقة الدفعة..."
+                : summary.batch.status === "paused_quota"
+                  ? "استئناف المطابقة المتبقية"
+                  : "تشغيل مطابقة النموذج على المعلّق"}
+            </Button>
+          )}
+          {summary.counts.applied > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={rollingBack}
+              onClick={() => void handleRollbackBatch()}
+            >
+              <RotateCcw className="ml-1.5 h-3.5 w-3.5" />
+              {rollingBack ? "جاري التراجع..." : `تراجع عن التطبيق (${summary.counts.applied})`}
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -754,12 +882,18 @@ function BoqComparisonReviewPage() {
                   )}
                 </div>
 
+                {activeItem.applyStatus !== "applied" && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button asChild variant="outline"><a href={"/boq-comparison/" + encodeURIComponent(batchId) + "?draft=" + encodeURIComponent(activeItem.id)} target="_blank" rel="noopener noreferrer">{activeItem.draft ? (isEn ? "Open saved draft" : "فتح المسودة المحفوظة") : (isEn ? "Accept with edits" : "قبول مع تعديل")}</a></Button>
+                    <Button asChild variant="outline"><a href={"/boq-comparison/" + encodeURIComponent(batchId) + "?draft=" + encodeURIComponent(activeItem.id) + "&importFile=yes"} target="_blank" rel="noopener noreferrer">{isEn ? "Import PDF / image / Excel" : "استيراد PDF / صورة / Excel"}</a></Button>
+                  </div>
+                )}
                 {/* Human Decision Buttons */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button
                     type="button"
                     size="sm"
-                    disabled={activeItem.uomConflict || !activeItem.proposedCandidateId}
+                    disabled={!!activeItem.draft || activeItem.uomConflict || !activeItem.proposedCandidateId}
                     onClick={() => void handleDecision(activeItem, "approved")}
                   >
                     <Check className="ml-1.5 h-3.5 w-3.5" />
@@ -856,6 +990,36 @@ function BoqComparisonReviewPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Audit Log of Applied & Stale Items */}
+      {summary.items.some((i) => i.applyStatus !== "not_applied") && (
+        <Card className="border-border/70">
+          <CardHeader className="py-3 px-4 border-b border-border/50">
+            <CardTitle className="text-xs font-bold">سجل التطبيق والمراجعة والتدقيق للدفعة</CardTitle>
+          </CardHeader>
+          <CardContent className="p-3 space-y-1.5 text-xs">
+            {summary.items
+              .filter((i) => i.applyStatus !== "not_applied")
+              .map((i) => (
+                <div key={i.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/50 px-2.5 py-1.5">
+                  <span>
+                    <strong className="font-mono">[{i.itemNo}]</strong> {i.ownerDescription.slice(0, 70)}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant={i.applyStatus === "applied" ? "default" : "destructive"} className="text-[10px]">
+                      {i.applyStatus === "applied" ? "مطبّق" : i.applyStatus === "stale_needs_re_review" ? "عاد للمراجعة (تغير السعر)" : "فشل"}
+                    </Badge>
+                    {i.appliedAt && (
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {new Date(i.appliedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }

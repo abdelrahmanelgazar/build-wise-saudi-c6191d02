@@ -181,3 +181,7 @@ export const localEstimationStore = {
     },
   },
 };
+
+export function applyLocalComparisonDraft(args: { p_item_id: string; p_expected_updated_at: string }) {
+  return request("/apply-comparison-draft", args);
+}

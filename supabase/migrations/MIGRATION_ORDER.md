@@ -21,6 +21,7 @@
 | 15 | — (جديد لذاكرة المساعد الحواري ودفعات التسعير) | `20261129000015_ai_chat_sessions_and_pricing_batches.sql` | جداول `ai_chat_sessions` و`ai_chat_messages` و`ai_pricing_batches` و`ai_pricing_batch_items` و`ai_provider_diagnostics` مع RLS |
 | 16 | — (جديد لإدارة وتبديل مزودي الذكاء الاصطناعي) | `20261130000016_ai_provider_profiles_and_secrets.sql` | جدول `ai_provider_profiles` الآمن و`ai_provider_secrets` المغلق للخادم مع دوال `upsert_user_ai_provider_config` و`revoke_user_ai_provider_key` |
 | 17 | — (جديد لكتالوج النماذج وسياسات المهام ومراجعة مقارنة BOQ) | `20261130000017_model_catalog_task_policies_and_comparison_review.sql` | جداول `ai_model_catalog_entries` و`ai_task_routing_policies` و`boq_comparison_batches` و`boq_comparison_items` وتوسعة `openrouter` مع RLS |
+| 18 | مسودات المقارنة | `20261130000018_boq_comparison_drafts.sql` | حفظ مسودة التحليل وتطبيقها مع تحديث المقايسة في معاملة واحدة |
 
 ## أوامر التنفيذ في بيئة التجربة ثم الإنتاج
 
