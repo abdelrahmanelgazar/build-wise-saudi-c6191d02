@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import {
+  computeDirectUnitCost,
   resolveBoqItemPricing,
   roundTo,
   roundUpRate,
@@ -474,7 +475,7 @@ export function exportOriginalWorkbookToFile(params: {
   };
 }
 
-export type OwnerDeliveryMode = "owner_only" | "owner_with_appendix";
+export type OwnerDeliveryMode = "owner_only" | "owner_with_appendix" | "owner_with_summary";
 
 /**
  * Dual-mode Owner BOQ delivery (§"منتجا تصدير جدول الكميات"):
@@ -501,7 +502,32 @@ export function buildDualModeOwnerWorkbook(params: {
   });
 
   if (params.mode === "owner_only") {
+    const checked = verifyNoInternalLeakage(result.workbook, params.mode);
+    if (!checked.clean) throw new Error("القالب يتضمن بيانات تحليل داخلية. استخدم النسخة الأصلية المستلمة من المالك لتصدير سعر البيع فقط.");
     return { ...result, appendixRowsCount: 0 };
+  }
+
+  if (params.mode === "owner_with_summary") {
+    const data: Array<Array<string | number>> = [
+      ["الورقة", "رقم البند", "توصيف المالك", "الكمية", "مواد أساسية / وحدة", "إكسسوارات / وحدة", "عمالة / وحدة", "معدات / وحدة", "مقاول باطن / وحدة", "اختبارات / وحدة", "التكلفة المباشرة / وحدة", "إجمالي التكلفة المباشرة", "حالة التحليل"],
+    ];
+    for (const row of params.rows) {
+      if (row.is_group || (row.row_kind && row.row_kind !== "item")) continue;
+      const quantity = Number(row.quantity ?? 0);
+      const values: Array<string | number> = [row.sheet_name ?? "", row.item_no, row.description_ar, quantity];
+      const lines = params.paItemsByItemId?.get(row.id);
+      if (lines?.length) {
+        const costs = computeDirectUnitCost(lines);
+        values.push(costs.primaryMaterialCost, costs.accessoryMaterialCost, costs.laborCost,
+          costs.equipmentCost, costs.subcontractorCost, costs.qualityControlCost,
+          costs.directUnitCost, roundTo(costs.directUnitCost * quantity, 2), "توجد موارد");
+      } else {
+        values.push("", "", "", "", "", "", "", "", "لا توجد موارد تحليل");
+      }
+      data.push(values);
+    }
+    XLSX.utils.book_append_sheet(result.workbook, XLSX.utils.aoa_to_sheet(data), "Direct_Cost_Summary", true);
+    return { ...result, appendixRowsCount: data.length - 1 };
   }
 
   // Append linked Rate_Analysis_Appendix with collapsed Excel Outline groups (direct breakdown)
@@ -514,10 +540,7 @@ export function buildDualModeOwnerWorkbook(params: {
   for (const row of params.rows) {
     if (row.is_group) continue;
     const paLines = params.paRawRowsByItemId?.get(row.id) ?? [];
-    const directSum = paLines.reduce(
-      (s, l) => s + Number(l.quantity) * (1 + Number(l.waste_pct ?? 0) / 100) * Number(l.unit_price),
-      0,
-    );
+    const directSum = computeDirectUnitCost(paLines as ResourceCostInput[]).directUnitCost;
     // Visible item header row (outline level 0)
     aoa.push([
       row.item_no,
@@ -533,7 +556,7 @@ export function buildDualModeOwnerWorkbook(params: {
 
     // Collapsed detail rows underneath (outline level 1, hidden: true)
     for (const line of paLines) {
-      const lineTotal = roundTo(Number(line.quantity) * (1 + Number(line.waste_pct ?? 0) / 100) * Number(line.unit_price), 2);
+      const lineTotal = roundTo(computeDirectUnitCost([line as ResourceCostInput]).directUnitCost, 2);
       aoa.push([
         row.item_no,
         row.sheet_name ?? "Sheet1",
@@ -582,8 +605,12 @@ export function verifyNoInternalLeakage(
 ): { clean: boolean; leakedTokens: string[] } {
   if (mode !== "owner_only") return { clean: true, leakedTokens: [] };
   const leakedTokens: string[] = [];
-  const forbiddenSheetNames = ["Rate_Analysis_Appendix", "Rate Build-Up", "Crew_Productivity_Audit"];
+  const forbiddenSheetNames = ["Rate_Analysis_Appendix", "Rate Build-Up", "Crew_Productivity_Audit", "Direct_Cost_Summary"];
   for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    if (sheet && Object.entries(sheet).some(([address, cell]) =>
+      /^[A-Z]+\d+$/.test(address) && /^company\s+mark[- ]?up$/i.test(String(cell.v ?? "").trim())
+    )) leakedTokens.push("INTERNAL_PRICING_COLUMN:" + name);
     if (forbiddenSheetNames.some((f) => name.startsWith(f))) {
       leakedTokens.push(`FORBIDDEN_SHEET:${name}`);
     }
@@ -599,7 +626,7 @@ export function exportDualModeOwnerWorkbookToFile(params: Parameters<typeof buil
   }
   const safeName = (params.projectName || "BOQ").replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, "_");
   const dateStr = new Date().toISOString().split("T")[0];
-  const tag = params.mode === "owner_only" ? "Owner_Only" : "Owner_With_Analysis";
+  const tag = params.mode === "owner_only" ? "Owner_Only" : params.mode === "owner_with_summary" ? "Owner_Cost_Summary" : "Owner_With_Analysis";
   XLSX.writeFile(built.workbook, `${safeName}_${tag}_${dateStr}.xlsx`);
   return built;
 }

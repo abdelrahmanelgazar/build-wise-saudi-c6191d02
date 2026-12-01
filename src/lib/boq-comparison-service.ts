@@ -436,7 +436,7 @@ export function evaluateCandidateFinancialPreview(params: {
     paInputs.push({
       resource_type: row.resource_type,
       material_category: row.material_category ?? "primary",
-      quantity: row.quantity * (uomConv.compatible ? uomConv.conversionFactor : 1),
+      quantity: row.quantity / (uomConv.compatible ? uomConv.conversionFactor : 1),
       unit_price: resolvedPrice,
       waste_pct: row.waste_pct ?? 0,
     });
@@ -1097,7 +1097,7 @@ export async function applyApprovedComparisonBatch(params: {
       .map((r) => {
         const ps = freshFin.priceSources.find((p) => p.resourceName === r.description_ar)!;
         const unitPrice = ps.unitPrice ?? r.unit_price;
-        const netQty = r.quantity * (conv.compatible ? conv.conversionFactor : 1);
+        const netQty = r.quantity / (conv.compatible ? conv.conversionFactor : 1);
         const grossQty = netQty * (1 + (r.waste_pct || 0) / 100);
         return {
           project_id: params.projectId,

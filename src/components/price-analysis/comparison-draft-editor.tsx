@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,9 +27,10 @@ const emptyRow: ComparisonDraftRow = {
 const resourceLabels = ["مواد", "معدات", "عمالة", "مقاول باطن", "اختبارات وضبط الجودة"];
 
 function proposedRows(item: ComparisonItemRecord): ComparisonDraftRow[] {
-  const template = getAllBreakdownTemplates().find(
-    (entry) => entry.code === item.proposedCandidateCode,
-  );
+  const templates = getAllBreakdownTemplates();
+  const candidateId = item.selectedCandidateId ?? item.proposedCandidateId;
+  const template = templates.find((entry) => entry.id === candidateId)
+    ?? templates.find((entry) => entry.code === item.proposedCandidateCode);
   if (!template) return [];
   const conversion = previewUomConversion({
     fromUom: template.unit,
@@ -44,7 +45,7 @@ function proposedRows(item: ComparisonItemRecord): ComparisonDraftRow[] {
     resource_type: row.resource_type,
     material_category: row.material_category ?? "primary",
     waste_pct: row.waste_pct ?? 0,
-    quantity: row.quantity * conversion.conversionFactor,
+    quantity: row.quantity / conversion.conversionFactor,
     unit_price:
       item.priceSources[index]?.resourceName === row.description_ar
         ? (item.priceSources[index]?.unitPrice ?? 0)
@@ -254,6 +255,11 @@ export function ComparisonDraftEditor({
         {t("مسودة تحليل السعر", "Rate analysis draft")} · {item.itemNo}
       </h1>
       <p>{item.ownerDescription}</p>
+      {!rows.length && !startImport && (
+        <p role="status" className="rounded border p-2 text-sm">
+          {t("تعذّر تحميل موارد متوافقة من النموذج. راجع وحدة البند ومصدر المقترح، أو استورد التحليل من الملف.", "No compatible template resources were loaded. Review the unit and proposal source, or import the analysis.")}
+        </p>
+      )}
       <p>
         {item.ownerQuantity} {item.ownerUnit}
       </p>

@@ -33,7 +33,7 @@ export const STANDARD_UOMS: UomDefinition[] = [
   { id: "uom-mm", code: "mm", dimension: "length", nameAr: "ملليمتر", nameEn: "Millimeter", symbolAr: "مم", symbolEn: "mm", toBaseFactor: 0.001, synonyms: ["مم", "mm", "millimeter"] },
 
   // Area (base: m2)
-  { id: "uom-m2", code: "m2", dimension: "area", nameAr: "متر مربع", nameEn: "Square Meter", symbolAr: "م²", symbolEn: "m²", toBaseFactor: 1, synonyms: ["م2", "م²", "متر مربع", "m2", "m²", "sqm"] },
+  { id: "uom-m2", code: "m2", dimension: "area", nameAr: "متر مربع", nameEn: "Square Meter", symbolAr: "م²", symbolEn: "m²", toBaseFactor: 1, synonyms: ["م2", "م²", "متر مربع", "متر مسطح", "م2 مسطح", "m2", "m²", "sqm"] },
 
   // Volume (base: m3)
   { id: "uom-m3", code: "m3", dimension: "volume", nameAr: "متر مكعب", nameEn: "Cubic Meter", symbolAr: "م³", symbolEn: "m³", toBaseFactor: 1, synonyms: ["م3", "م³", "متر مكعب", "m3", "m³", "cum", "cbm"] },

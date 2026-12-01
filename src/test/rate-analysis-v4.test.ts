@@ -189,6 +189,17 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
     expect(ownerOnly.workbook.SheetNames).toEqual(["BOQ_Owner"]);
     expect(verifyNoInternalLeakage(ownerOnly.workbook, "owner_only").clean).toBe(true);
 
+    expect(previewUomConversion({ fromUom: "m2", toUom: "متر مسطح", quantity: 1, unitPrice: 1 }).compatible).toBe(true);
+    const summary = buildDualModeOwnerWorkbook({
+      originalWorkbookB64: origB64, rows, paSellingRates: new Map(),
+      paItemsByItemId: new Map([["b1", [
+        {resource_type: "material", quantity: 1, unit_price: 248, waste_pct: 5, is_waste_inclusive: true},
+        {resource_type: "material", material_category: "accessory", quantity: 1, unit_price: 4},
+      ]]]), mode: "owner_with_summary",
+    });
+    const sheet = summary.workbook.Sheets["Direct_Cost_Summary"]!;
+    expect(["E2", "F2", "K2", "L2"].map((cell) => sheet[cell]?.v)).toEqual([248, 4, 252, 2520]);
+
     const withAppendix = buildDualModeOwnerWorkbook({
       originalWorkbookB64: origB64,
       rows,

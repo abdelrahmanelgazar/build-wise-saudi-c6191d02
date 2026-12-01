@@ -37,7 +37,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { exportBoq } from "@/lib/boq-export";
-import { exportOriginalWorkbookToFile, exportDualModeOwnerWorkbookToFile } from "@/lib/excel-roundtrip";
+import { exportOriginalWorkbookToFile } from "@/lib/excel-roundtrip";
+import { exportOoxmlPreservedOwnerWorkbookToFile } from "@/lib/ooxml-owner-patcher";
+import { PricedBoqImportDialog } from "@/components/price-analysis/priced-boq-import-dialog";
 import { separateCategoryAndRate } from "@/lib/boq-header-mapping";
 import { PageHeader } from "./resources";
 import { fmtSAR } from "@/lib/format";
@@ -313,7 +315,7 @@ function BoqPage() {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
       const { data, error } = await estimationClient
         .from("price_analysis_items")
-        .select("boq_item_id, resource_type, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id")
+        .select("boq_item_id, resource_type, description_ar, unit, material_category, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id")
         .eq("project_id", projectId);
       if (error) throw error;
       return data as Array<ResourceCostInput & { boq_item_id: string; tender_id?: string | null }>;
@@ -686,9 +688,9 @@ function BoqPage() {
                 {latestExcelVersion?.original_workbook_b64 && (
                   <>
                     <DropdownMenuItem
-                      onClick={() => {
+                      onClick={async () => {
                         try {
-                          const res = exportDualModeOwnerWorkbookToFile({
+                          const res = await exportOoxmlPreservedOwnerWorkbookToFile({
                             originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
                             projectName: project?.name || "BOQ",
                             rows: rows as any[],
@@ -698,7 +700,7 @@ function BoqPage() {
                             mode: "owner_only",
                           });
                           toast.success(
-                            `تم تصدير مقايسة المالك فقط (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة، صفر تسريب للتحليل)`,
+                            `تم تصدير مقايسة المالك فقط مع حفظ التنسيق والطباعة (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة)`,
                           );
                         } catch (err: any) {
                           toast.error(err?.message || "تعذر التصدير داخل القالب الأصلي");
@@ -708,10 +710,11 @@ function BoqPage() {
                       <FileSpreadsheet className="ml-2 h-4 w-4 text-emerald-600" />
                       مقايسة المالك فقط (.xlsx)
                     </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => {
+                    {(["owner_with_appendix", "owner_with_summary"] as const).map((mode) => (
+                    <DropdownMenuItem key={mode}
+                      onClick={async () => {
                         try {
-                          const res = exportDualModeOwnerWorkbookToFile({
+                          const res = await exportOoxmlPreservedOwnerWorkbookToFile({
                             originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
                             projectName: project?.name || "BOQ",
                             rows: rows as any[],
@@ -719,10 +722,10 @@ function BoqPage() {
                             paItemsByItemId: paRates.grouped,
                             markupsByItemId: paRates.markupBy,
                             paRawRowsByItemId: paRates.grouped as any,
-                            mode: "owner_with_appendix",
+                            mode,
                           });
                           toast.success(
-                            `تم تصدير مقايسة المالك + ملحق التحليل المطوي (${res.appendixRowsCount} سطر ملحق)`,
+                            `تم تصدير مقايسة المالك + الملحق مع حفظ تنسيق المالك (${res.appendixRowsCount} سطر ملحق)`,
                           );
                         } catch (err: any) {
                           toast.error(err?.message || "تعذر التصدير مع الملحق");
@@ -730,8 +733,9 @@ function BoqPage() {
                       }}
                     >
                       <FileSpreadsheet className="ml-2 h-4 w-4 text-primary" />
-                      مقايسة المالك مع ملحق التحليل (.xlsx)
+                      {mode === "owner_with_appendix" ? "مقايسة المالك مع التحليل التفصيلي (.xlsx)" : "مقايسة المالك مع ملخص فئات التكلفة (.xlsx)"}
                     </DropdownMenuItem>
+                    ))}
                   </>
                 )}
                 <DropdownMenuItem onClick={() => exportBoq(project?.name || "BOQ", rows, paRates.selling, project?.excel_headers, project?.excel_pre_headers, "xlsx", language === "en" ? "en" : "ar", { paItemsByItemId: paRates.grouped, markupsByItemId: paRates.markupBy })}>
@@ -742,6 +746,8 @@ function BoqPage() {
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
+
+            <PricedBoqImportDialog boqItems={rows as any[]} />
 
             <Button
               variant="outline"
