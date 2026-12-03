@@ -495,7 +495,7 @@ export function buildDualModeOwnerWorkbook(params: {
 }): { workbook: XLSX.WorkBook; updatedCells: number; preservedFormulaCells: number; appendixRowsCount: number } {
   const result = writeBoqIntoOriginalWorkbook({
     originalWorkbookB64: params.originalWorkbookB64,
-    rows: params.rows,
+    rows: params.rows.map((row) => ({ ...row, note_cell_ref: null })),
     paSellingRates: params.paSellingRates,
     ...(params.paItemsByItemId ? { paItemsByItemId: params.paItemsByItemId } : {}),
     ...(params.markupsByItemId ? { markupsByItemId: params.markupsByItemId } : {}),

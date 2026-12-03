@@ -1078,7 +1078,7 @@ export async function applyApprovedComparisonBatch(params: {
       continue;
     }
 
-    if ((existingPaRows ?? []).length > 0 && item.replaceExistingAnalysis) {
+    if (isLocalDevelopment() && (existingPaRows ?? []).length > 0 && item.replaceExistingAnalysis) {
       await estimationClient
         .from("price_analysis_items")
         .delete()
@@ -1115,6 +1115,27 @@ export async function applyApprovedComparisonBatch(params: {
           manually_modified_after_recall: false,
         };
       });
+
+    if (!isLocalDevelopment()) {
+      if (!rowsToInsert.length) {
+        blockedConflictOrMissingCount += 1;
+        continue;
+      }
+      const { data: target, error: targetError } = await estimationClient.from("boq_items")
+        .select("analysis_revision").eq("project_id", params.projectId).eq("id", item.boqItemId).single();
+      if (targetError) throw targetError;
+      const { error } = await (supabase as any).rpc("commit_reviewed_boq_analysis", {
+        p_review_id: item.id,
+        p_review_updated_at: item.updatedAt,
+        p_revision: target.analysis_revision ?? 1,
+        p_resources: rowsToInsert,
+        p_expected_direct: freshFin.directUnitCost,
+        p_incomplete: freshFin.incompletePricing,
+      });
+      if (error) throw error;
+      appliedCount += 1;
+      continue;
+    }
 
     if (rowsToInsert.length > 0) {
       const { error: paErr } = await estimationClient.from("price_analysis_items").insert(rowsToInsert as any);

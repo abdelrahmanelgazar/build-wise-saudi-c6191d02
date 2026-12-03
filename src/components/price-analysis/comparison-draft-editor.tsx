@@ -39,18 +39,21 @@ function proposedRows(item: ComparisonItemRecord): ComparisonDraftRow[] {
     unitPrice: 1,
   });
   if (!conversion.compatible) return [];
-  return template.items.map((row, index) => ({
-    description_ar: row.description_ar,
-    unit: row.unit,
-    resource_type: row.resource_type,
-    material_category: row.material_category ?? "primary",
-    waste_pct: row.waste_pct ?? 0,
-    quantity: row.quantity / conversion.conversionFactor,
-    unit_price:
-      item.priceSources[index]?.resourceName === row.description_ar
-        ? (item.priceSources[index]?.unitPrice ?? 0)
-        : 0,
-  }));
+  return template.items.map((row) => {
+    const rowId = (row as { id?: string }).id;
+    const matchedSource =
+      (rowId ? item.priceSources.find((src) => (src as { resourceId?: string }).resourceId === rowId) : undefined) ??
+      item.priceSources.find((src) => src.resourceName.trim() === row.description_ar.trim());
+    return {
+      description_ar: row.description_ar,
+      unit: row.unit,
+      resource_type: row.resource_type,
+      material_category: row.material_category ?? "primary",
+      waste_pct: row.waste_pct ?? 0,
+      quantity: row.quantity / conversion.conversionFactor,
+      unit_price: matchedSource?.unitPrice ?? 0,
+    };
+  });
 }
 
 export function ComparisonDraftEditor({

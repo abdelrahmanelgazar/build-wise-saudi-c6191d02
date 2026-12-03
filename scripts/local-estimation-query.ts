@@ -89,6 +89,7 @@ const defaults = {
   analysis_import_mappings: { mapping_version: 1, header_row_index: 0, column_map: {}, parameter_regions: [] },
   project_cost_baselines: { resource_baselines: [] },
   cost_control_measurements: { completed_work_qty: 0, actual_resources: [], consumption_variance_sar: 0, price_variance_sar: 0, total_variance_sar: 0 },
+  boq_operation_receipts: { status: "completed", receipt_payload: {} },
 };
 export type Table = keyof typeof defaults;
 export type LocalQueryRequest = {
@@ -259,4 +260,190 @@ export function applyLocalDraft(databaseJson: string, itemId: string, expectedUp
   });
   Object.assign(item, { apply_status: "applied", apply_idempotency_key: item["batch_id"] + ":" + owner["id"], applied_recall_batch_id: item["id"], applied_at: now, updated_at: now, apply_error: null });
   return JSON.stringify(db);
+}
+
+const sameScope = (row: Row, projectId: string, tenderId: string | null) =>
+  row["project_id"] === projectId && (row["tender_id"] ?? null) === (tenderId ?? null);
+
+export function clearBoqScopeAtomic(
+  databaseJson: string,
+  params: {
+    projectId: string;
+    tenderId: string | null;
+    operationId: string;
+    expectedCount?: number;
+    expectedIds?: string[];
+    replacement?: { rows: Row[]; workbook: Row };
+    inputHash: string;
+    injectFailureAfterDelete?: boolean;
+  },
+): { databaseJson: string; receipt: Record<string, unknown> } {
+  const db: Tables = JSON.parse(databaseJson);
+  const receipts = (db["boq_operation_receipts"] ?? []) as Row[];
+  const existing = receipts.find(
+    (r) =>
+      r["project_id"] === params.projectId &&
+      r["operation_id"] === params.operationId,
+  );
+  if (existing) {
+    if (existing["input_hash"] !== params.inputHash) throw new Error("OPERATION_INPUT_CHANGED");
+    return { databaseJson, receipt: existing["receipt_payload"] as Record<string, unknown> };
+  }
+
+  const targetBoq = (db.boq_items ?? []).filter((r) => sameScope(r, params.projectId, params.tenderId));
+  if (params.expectedCount !== undefined && targetBoq.length !== params.expectedCount) {
+    throw new Error(`SCOPE_COUNT_MISMATCH: expected ${params.expectedCount}, actual ${targetBoq.length}`);
+  }
+
+  const targetIds = new Set(targetBoq.map((r) => String(r["id"])));
+  if (params.expectedIds && JSON.stringify([...targetIds].sort()) !== JSON.stringify(params.expectedIds)) {
+    throw new Error("BOQ_SCOPE_CHANGED");
+  }
+  if ((db.boq_items ?? []).some(row => targetIds.has(String(row["parent_id"])) && !targetIds.has(String(row["id"])))) {
+    throw new Error("BOQ_CHILD_OUTSIDE_SCOPE");
+  }
+  const prevPa = db.price_analysis_items ?? [];
+  const nextPa = prevPa.filter((r) => !targetIds.has(String(r["boq_item_id"])));
+  const nextBoq = (db.boq_items ?? []).filter((r) => !targetIds.has(String(r["id"])));
+
+  if (params.injectFailureAfterDelete) {
+    // Atomic rollback: caller receives error and original databaseJson remains untouched
+    throw new Error("INJECTED_TRANSACTION_FAILURE");
+  }
+
+  const versions = db.boq_excel_versions ?? [];
+  versions.forEach(version => {
+    if (sameScope(version, params.projectId, params.tenderId) && version["status"] === "active") version["status"] = "archived";
+  });
+  if (params.replacement) {
+    const { rows, workbook } = params.replacement;
+    const ids = new Set(rows.map(row => row["id"]));
+    if (!rows.length || ids.size !== rows.length || rows.some(row => row["parent_id"] && !ids.has(row["parent_id"]))) {
+      throw new Error("INVALID_REPLACEMENT");
+    }
+    const versionId = crypto.randomUUID();
+    const scope = { project_id: params.projectId, tender_id: params.tenderId };
+    versions.push({ ...workbook, ...scope, id: versionId, status: "active", imported_count: rows.length, created_at: new Date().toISOString() });
+    nextBoq.push(...rows.map(row => ({ ...defaults.boq_items, ...row, ...scope, excel_version_id: versionId })));
+  }
+  db.boq_excel_versions = versions;
+  for (const table of ["price_analysis_markup", "assembly_coverage_records"] as const) {
+    db[table] = (db[table] ?? []).filter(row => !targetIds.has(String(row["boq_item_id"])));
+  }
+  const receipt = {
+    imported_count: params.replacement?.rows.length ?? 0,
+    operation_id: params.operationId,
+    project_id: params.projectId,
+    tender_id: params.tenderId,
+    deleted_boq_count: targetBoq.length,
+    deleted_pa_count: prevPa.length - nextPa.length,
+    status: "completed",
+  };
+
+  db.price_analysis_items = nextPa;
+  db.boq_items = nextBoq;
+  db["boq_operation_receipts"] = [
+    ...receipts,
+    {
+      id: crypto.randomUUID(),
+      operation_id: params.operationId,
+      project_id: params.projectId,
+      tender_id: params.tenderId,
+      operation_type: params.replacement ? "replace_scope" : "clear_scope",
+      input_hash: params.inputHash,
+      status: "completed",
+      receipt_payload: receipt,
+      created_at: new Date().toISOString(),
+    },
+  ];
+  return { databaseJson: JSON.stringify(db), receipt };
+}
+
+export function savePricedBoqBatchAtomic(
+  databaseJson: string,
+  params: {
+    projectId: string;
+    operationId: string;
+    inputHash: string;
+    items: Array<{
+      boq_item_id: string;
+      resources: Array<Record<string, unknown>>;
+    }>;
+    injectFailureAtIndex?: number;
+  },
+): { databaseJson: string; receipt: Record<string, unknown> } {
+  const db: Tables = JSON.parse(databaseJson);
+  const receipts = (db["boq_operation_receipts"] ?? []) as Row[];
+  const existing = receipts.find(
+    (r) =>
+      r["project_id"] === params.projectId &&
+      r["operation_id"] === params.operationId &&
+      r["input_hash"] === params.inputHash,
+  );
+  if (existing) {
+    return { databaseJson, receipt: existing["receipt_payload"] as Record<string, unknown> };
+  }
+
+  let nextPa = [...(db.price_analysis_items ?? [])];
+  const nextBoq = (db.boq_items ?? []).map((r) => ({ ...r }));
+  const now = new Date().toISOString();
+
+  for (let i = 0; i < params.items.length; i++) {
+    if (params.injectFailureAtIndex === i) {
+      throw new Error("INJECTED_BATCH_FAILURE");
+    }
+    const entry = params.items[i]!;
+    const boqRow = nextBoq.find((r) => r["id"] === entry.boq_item_id && r["project_id"] === params.projectId);
+    if (!boqRow) {
+      throw new Error(`BOQ_ITEM_NOT_IN_PROJECT: ${entry.boq_item_id}`);
+    }
+    nextPa = nextPa.filter((r) => r["boq_item_id"] !== entry.boq_item_id);
+    const inserted = entry.resources.map((res, idx) => ({
+      ...defaults.price_analysis_items,
+      ...res,
+      id: crypto.randomUUID(),
+      project_id: params.projectId,
+      boq_item_id: entry.boq_item_id,
+      sort_order: idx,
+      created_at: now,
+      updated_at: now,
+    }));
+    nextPa.push(...inserted);
+
+    const totals = computeDirectUnitCost(entry.resources as any);
+    Object.assign(boqRow, {
+      material_cost: totals.materialCost,
+      labor_cost: totals.laborCost,
+      equipment_cost: totals.equipmentCost,
+      subcontractor_cost: totals.subcontractorCost,
+      quality_control_cost: totals.qualityControlCost,
+      rate_source: "analysis",
+      analysis_revision: Number(boqRow["analysis_revision"] ?? 0) + 1,
+      updated_at: now,
+    });
+  }
+
+  const receipt = {
+    operation_id: params.operationId,
+    project_id: params.projectId,
+    saved_count: params.items.length,
+    status: "completed",
+  };
+  db.price_analysis_items = nextPa;
+  db.boq_items = nextBoq;
+  db["boq_operation_receipts"] = [
+    ...receipts,
+    {
+      id: crypto.randomUUID(),
+      operation_id: params.operationId,
+      project_id: params.projectId,
+      tender_id: null,
+      operation_type: "save_pa_batch",
+      input_hash: params.inputHash,
+      status: "completed",
+      receipt_payload: receipt,
+      created_at: now,
+    },
+  ];
+  return { databaseJson: JSON.stringify(db), receipt };
 }

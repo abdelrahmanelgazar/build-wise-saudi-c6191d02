@@ -22,6 +22,8 @@
 | 16 | — (جديد لإدارة وتبديل مزودي الذكاء الاصطناعي) | `20261130000016_ai_provider_profiles_and_secrets.sql` | جدول `ai_provider_profiles` الآمن و`ai_provider_secrets` المغلق للخادم مع دوال `upsert_user_ai_provider_config` و`revoke_user_ai_provider_key` |
 | 17 | — (جديد لكتالوج النماذج وسياسات المهام ومراجعة مقارنة BOQ) | `20261130000017_model_catalog_task_policies_and_comparison_review.sql` | جداول `ai_model_catalog_entries` و`ai_task_routing_policies` و`boq_comparison_batches` و`boq_comparison_items` وتوسعة `openrouter` مع RLS |
 | 18 | مسودات المقارنة | `20261130000018_boq_comparison_drafts.sql` | حفظ مسودة التحليل وتطبيقها مع تحديث المقايسة في معاملة واحدة |
+| 19 | سلامة النطاق والحفظ الدفعي | `20261203000019_boq_scope_safety_and_atomic_batch_rpcs.sql` | جدول إيصالات `boq_operation_receipts` ودالتا `clear_boq_scope_atomic` و`save_priced_boq_batch_atomic` بعزل `IS NOT DISTINCT FROM` |
+| 20 | معاملات إفراغ واستبدال الدراسة وحفظ التحليلات | `20261203000020_boq_transaction_entrypoints.sql` | ربط الواجهة بمعاملات النطاق، وفحص هوية الصفوف، وأرشفة قالب الدراسة، وإيصالات الحفظ |
 
 ## أوامر التنفيذ في بيئة التجربة ثم الإنتاج
 
@@ -36,3 +38,5 @@ supabase db push --dry-run
 # 3. التطبيق على التجربة أولاً ثم الإنتاج بعد استيفاء بوابات الاستلام
 supabase db push
 ```
+
+

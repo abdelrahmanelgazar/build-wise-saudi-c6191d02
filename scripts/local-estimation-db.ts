@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
-import { applyLocalDraft, executeLocalQuery, type LocalQueryRequest } from "./local-estimation-query";
+import { applyLocalDraft, clearBoqScopeAtomic, executeLocalQuery, type LocalQueryRequest } from "./local-estimation-query";
 
 const prefix = "/__taqdiri_local";
 
@@ -85,6 +85,24 @@ export function localEstimationDb(): Plugin {
                 throw error;
               }
               reply(res, 200, { data: null, error: null });
+              return;
+            }
+            if (url.pathname === "/commit-boq-scope") {
+              db.exec("BEGIN IMMEDIATE");
+              try {
+                const { databaseJson, receipt } = clearBoqScopeAtomic(String(readWorkspace.get()?.["data"] ?? "{}"), {
+                  projectId: body.p_project_id, tenderId: body.p_tender_id, operationId: body.p_operation_id,
+                  expectedIds: body.p_expected_ids,
+                  inputHash: JSON.stringify([body.p_expected_ids, body.p_tender_id, body.p_rows, body.p_workbook]),
+                  ...(body.p_rows ? { replacement: { rows: body.p_rows, workbook: body.p_workbook } } : {}),
+                });
+                writeWorkspace.run(databaseJson);
+                db.exec("COMMIT");
+                reply(res, 200, { data: receipt, error: null });
+              } catch (error) {
+                db.exec("ROLLBACK");
+                throw error;
+              }
               return;
             }
             if (url.pathname === "/query") {

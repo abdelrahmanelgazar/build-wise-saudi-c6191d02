@@ -177,6 +177,8 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
         excel_row_index: 2,
         rate_cell_ref: "D2",
         total_cell_ref: "E2",
+        note_cell_ref: "F2",
+        note: "INTERNAL_RATE_NOTE",
       },
     ];
 
@@ -186,6 +188,7 @@ describe("RATE_ANALYSIS_AND_OWNER_BOQ_DELIVERY_PLAN Acceptance Suite", () => {
       paSellingRates: new Map([["b1", 300]]),
       mode: "owner_only",
     });
+    expect(ownerOnly.workbook.Sheets["BOQ_Owner"]?.["F2"]).toBeUndefined();
     expect(ownerOnly.workbook.SheetNames).toEqual(["BOQ_Owner"]);
     expect(verifyNoInternalLeakage(ownerOnly.workbook, "owner_only").clean).toBe(true);
 

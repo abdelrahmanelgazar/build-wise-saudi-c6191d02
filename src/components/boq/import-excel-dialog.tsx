@@ -1,3 +1,4 @@
+import { commitBoqScope, readBoqScope } from "@/lib/boq-scope-read";
 import { useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -756,11 +757,8 @@ export function ImportExcelDialog() {
     queryKey: ["boq_items_diff_baseline", projectId, activeTenderId],
     enabled: Boolean(open && projectId),
     queryFn: async () => {
-      const { data } = await estimationClient
-        .from("boq_items")
-        .select("id, item_no, description_ar, unit, quantity, sheet_name, is_group, sort_order, manual_unit_price, note, tender_id")
-        .eq("project_id", projectId!);
-      return scopeRowsByTender((data as any[]) ?? [], activeTenderId);
+      const scoped = await readBoqScope("boq_items", "id, item_no, description_ar, unit, quantity, sheet_name, is_group, sort_order, manual_unit_price, note, tender_id", projectId!, activeTenderId);
+      return scoped;
     },
   });
 
@@ -768,11 +766,7 @@ export function ImportExcelDialog() {
     queryKey: ["pa_ids_diff_baseline", projectId, activeTenderId],
     enabled: Boolean(open && projectId),
     queryFn: async () => {
-      const { data } = await estimationClient
-        .from("price_analysis_items")
-        .select("boq_item_id, tender_id")
-        .eq("project_id", projectId!);
-      const scoped = scopeRowsByTender((data as any[]) ?? [], activeTenderId);
+      const scoped = await readBoqScope("price_analysis_items", "boq_item_id, tender_id", projectId!, activeTenderId);
       return new Set(scoped.map((r) => String(r.boq_item_id)));
     },
   });
@@ -912,6 +906,53 @@ export function ImportExcelDialog() {
       const { data: userData } = await estimationClient.auth.getUser();
       const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
       if (!workbook) throw new Error("لم يتم تحميل الملف");
+      if (replaceExisting) {
+
+        const names = importScope === "all" ? workbook.SheetNames : [activeSheet];
+        const stagedRows: Record<string, unknown>[] = [];
+        const writebackMap: Record<string, Record<string, unknown>> = {};
+        for (const name of names) {
+          const sheet = workbook.Sheets[name];
+          if (!sheet) continue;
+          const parsedSheet = parseSheet(
+            XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: "", blankrows: true }),
+            name, name === activeSheet ? manualHeaderIdx ?? undefined : undefined,
+            name === activeSheet && Object.keys(customColMap).length ? customColMap : undefined,
+          );
+          const prepared = linkParents(parsedSheet.data);
+          const ids = new Map(prepared.map(row => [row._tmpId, crypto.randomUUID()]));
+          const sheetGroup = names.length > 1 && prepared.length ? crypto.randomUUID() : null;
+          if (sheetGroup) stagedRows.push({
+            id: sheetGroup, sheet_name: name, item_no: csiDivisionCode(name) || name.slice(0, 10),
+            description_ar: name, is_group: true, row_kind: "group", level: 0, sort_order: names.indexOf(name),
+          });
+          const sheetMap: Record<string, unknown> = {};
+          writebackMap[name] = sheetMap;
+          prepared.forEach((row, index) => {
+            stagedRows.push({
+              id: ids.get(row._tmpId), sheet_name: name,
+              parent_id: row._parentTmpId ? ids.get(row._parentTmpId) : sheetGroup,
+              item_no: row.item_no, description_ar: row.description_ar, unit: row.is_group ? null : row.unit || null,
+              quantity: row.is_group ? 0 : row.quantity, material_cost: row.material_cost, labor_cost: row.labor_cost,
+              equipment_cost: row.equipment_cost, subcontractor_cost: row.subcontractor_cost, note: row.note_text ?? null,
+              is_group: row.is_group, row_kind: row.row_kind, excel_row_index: row.excel_row_index,
+              rate_cell_ref: row.rate_cell_ref, total_cell_ref: row.total_cell_ref, note_cell_ref: row.note_cell_ref,
+              level: row._level + (sheetGroup ? 1 : 0), sort_order: index + 1, raw_row: row._raw,
+            });
+            sheetMap[row.item_no] = { excelRowIndex: row.excel_row_index, rateCellRef: row.rate_cell_ref,
+              totalCellRef: row.total_cell_ref, noteCellRef: row.note_cell_ref };
+          });
+        }
+        if (!stagedRows.some(row => !row["is_group"])) throw new Error("لا توجد بنود صالحة للاستبدال.");
+        const { data, error } = await commitBoqScope({
+          p_project_id: projectId, p_tender_id: activeTenderId ?? null, p_operation_id: crypto.randomUUID(),
+          p_expected_ids: existingProjectBoq.map(row => String(row.id)).sort(), p_rows: stagedRows,
+          p_workbook: { file_name: fileName || "BOQ.xlsx", file_sha256: fileSha256 || "unknown",
+            sheet_names: names, writeback_map: writebackMap, original_workbook_b64: originalWorkbookB64 },
+        });
+        if (error) throw error;
+        return Number(data.imported_count);
+      }
 
       const allHeaders: Record<string, ExcelHeader[]> = {};
       const allPreHeaders: Record<string, unknown[][]> = {};
@@ -935,21 +976,6 @@ export function ImportExcelDialog() {
       });
 
       const useSmartMerge = Boolean(existingProjectBoq.length > 0 && smartDiffMerge && !replaceExisting && reimportDiff);
-
-      if (replaceExisting) {
-        if (activeTenderId) {
-          const toDeleteIds = existingProjectBoq.map((r: any) => r.id).filter(Boolean);
-          for (const delId of toDeleteIds) {
-            await estimationClient.from("boq_items").delete().eq("id", delId);
-          }
-        } else {
-          const { error: delErr } = await estimationClient
-            .from("boq_items")
-            .delete()
-            .eq("project_id", projectId);
-          if (delErr) throw delErr;
-        }
-      }
 
       const sheetsToProcess = importScope === "all" ? workbook.SheetNames : [activeSheet];
 
@@ -1159,6 +1185,7 @@ export function ImportExcelDialog() {
       return totalImported;
     },
     onSuccess: async (totalImported) => {
+      await qc.invalidateQueries({ queryKey: ["boq_excel_version", projectId] });
       toast.success(
         importScope === "all"
           ? `تم استيراد ${totalImported} بنداً بنجاح من كافة أقسام وصفحات الملف!`

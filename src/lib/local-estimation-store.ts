@@ -185,3 +185,14 @@ export const localEstimationStore = {
 export function applyLocalComparisonDraft(args: { p_item_id: string; p_expected_updated_at: string }) {
   return request("/apply-comparison-draft", args);
 }
+
+export function commitLocalBoqScope(args: {
+  p_project_id: string;
+  p_tender_id: string | null;
+  p_operation_id: string;
+  p_expected_ids: string[];
+  p_rows?: Record<string, unknown>[];
+  p_workbook?: Record<string, unknown>;
+}) {
+  return request("/commit-boq-scope", args);
+}

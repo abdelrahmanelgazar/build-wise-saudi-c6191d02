@@ -1,3 +1,4 @@
+import { commitBoqScope, readBoqScope } from "@/lib/boq-scope-read";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -217,7 +218,7 @@ function BoqPage() {
       const { data } = await estimationClient
         .from("boq_excel_versions")
         .select("id, file_name, file_sha256, original_workbook_b64, created_at, tender_id")
-        .eq("project_id", projectId!);
+        .eq("project_id", projectId!).eq("status", "active");
       const scoped = scopeRowsByTender((data as any[]) ?? [], activeTenderId);
       scoped.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
       return scoped.find((v) => Boolean(v.original_workbook_b64)) ?? scoped[0] ?? null;
@@ -229,11 +230,7 @@ function BoqPage() {
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const { data, error } = await estimationClient
-        .from("boq_items")
-        .select("*")
-        .eq("project_id", projectId);
-      if (error) throw error;
+      const data = await readBoqScope("boq_items", "*", projectId, activeTenderId);
       return data as BoqRow[];
     },
   });
@@ -313,11 +310,7 @@ function BoqPage() {
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const { data, error } = await estimationClient
-        .from("price_analysis_items")
-        .select("boq_item_id, resource_type, description_ar, unit, material_category, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id")
-        .eq("project_id", projectId);
-      if (error) throw error;
+      const data = await readBoqScope("price_analysis_items", "boq_item_id, resource_type, description_ar, unit, material_category, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id", projectId, activeTenderId);
       return data as Array<ResourceCostInput & { boq_item_id: string; tender_id?: string | null }>;
     },
   });
@@ -327,11 +320,7 @@ function BoqPage() {
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const { data, error } = await estimationClient
-        .from("price_analysis_markup")
-        .select("boq_item_id, indirect_pct, overhead_pct, risk_pct, profit_pct, manual_unit_price, round_up_rate, pricing_policy, tender_id")
-        .eq("project_id", projectId);
-      if (error) throw error;
+      const data = await readBoqScope("price_analysis_markup", "boq_item_id, indirect_pct, overhead_pct, risk_pct, profit_pct, manual_unit_price, round_up_rate, pricing_policy, tender_id", projectId, activeTenderId);
       return data as {
         boq_item_id: string;
         indirect_pct: number;
@@ -550,35 +539,26 @@ function BoqPage() {
     if (!projectId) return;
     setIsClearing(true);
     try {
-      if (activeTenderId) {
-        const scopedIds = rows.map((r) => r.id);
-        for (const id of scopedIds) {
-          await estimationClient.from("boq_items").delete().eq("id", id);
-        }
-      } else {
-        const baselineIds = allProjectBoqRows.filter((r) => !r.tender_id).map((r) => r.id);
-        for (const id of baselineIds) {
-          await estimationClient.from("boq_items").delete().eq("id", id);
-        }
-      }
 
-      await estimationClient
-        .from("projects")
-        .update({
-          excel_headers: {} as unknown as never,
-          excel_pre_headers: {} as unknown as never,
-          excel_sheets_order: [] as unknown as never,
-        })
-        .eq("id", projectId);
-
-      toast.success("تم إفراغ جدول الكميات بالكامل بنجاح");
+      const { data, error } = await commitBoqScope({
+        p_project_id: projectId,
+        p_tender_id: activeTenderId ?? null,
+        p_operation_id: crypto.randomUUID(),
+        p_expected_ids: rows.map(row => row.id).sort(),
+      });
+      if (error) throw error;
+      toast.success("تم حذف " + data.deleted_boq_count + " بند ومجموعة و" + data.deleted_pa_count + " مورد تحليل.");
+      await qc.invalidateQueries({ queryKey: ["boq_excel_version", projectId] });
       setClearDialogOpen(false);
       qc.invalidateQueries({ queryKey: ["boq_items"] });
       qc.invalidateQueries({ queryKey: ["project_stats"] });
       qc.invalidateQueries({ queryKey: ["pa_rates"] });
+      qc.invalidateQueries({ queryKey: ["pa_items_project"] });
+      qc.invalidateQueries({ queryKey: ["pa_markup_project"] });
       qc.invalidateQueries({ queryKey: ["project", projectId] });
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(`تعذر تأكيد إفراغ الدراسة. حدّث الجدول للتحقق. ${(e as Error).message}`);
+      await qc.invalidateQueries({ queryKey: ["boq_items"] });
     } finally {
       setIsClearing(false);
     }
@@ -685,7 +665,7 @@ function BoqPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {latestExcelVersion?.original_workbook_b64 && (
+                {latestExcelVersion?.original_workbook_b64 && rows.every(row => !(row.rate_cell_ref || row.total_cell_ref) || row.excel_version_id === latestExcelVersion.id) && (
                   <>
                     <DropdownMenuItem
                       onClick={async () => {
@@ -747,7 +727,7 @@ function BoqPage() {
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <PricedBoqImportDialog boqItems={rows as any[]} />
+            <PricedBoqImportDialog key={boqScopeKey} boqItems={rows as any[]} />
 
             <Button
               variant="outline"
@@ -974,7 +954,7 @@ function BoqPage() {
       </div>
 
       {/* Clear BOQ Confirmation Dialog */}
-      <Dialog open={clearDialogOpen} onOpenChange={setClearDialogOpen}>
+      <Dialog open={clearDialogOpen} onOpenChange={(open) => { if (!isClearing) setClearDialogOpen(open); }}>
         <DialogContent dir="rtl" className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-destructive flex items-center gap-2">
@@ -994,7 +974,7 @@ function BoqPage() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2 mt-4">
-            <Button variant="outline" size="sm" onClick={() => setClearDialogOpen(false)}>
+            <Button variant="outline" size="sm" disabled={isClearing} onClick={() => setClearDialogOpen(false)}>
               إلغاء
             </Button>
             <Button

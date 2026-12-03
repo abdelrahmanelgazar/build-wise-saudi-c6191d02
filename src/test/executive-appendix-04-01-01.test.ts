@@ -247,3 +247,16 @@ describe("Executive Appendix: Fifa Hospital 04-01-01, Importer & OOXML Owner Pre
     expect(appendixWb.SheetNames).toEqual(["Div 04 Masonry", "Rate_Analysis_Appendix"]);
   });
 });
+
+it("detects direct-cost tables without markup and skips selling-only totals", async () => {
+  const book = XLSX.utils.book_new();
+  for (const [name, headings] of [
+    ["cost", ["التكلفة المباشرة للوحدة", "الكمية - QTY", "البند - ITEM"]],
+    ["sale", ["Total", "QTY", "ITEM"]],
+  ] as const) {
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([["Title"], [...headings], [75, 2, "B01"]]), name);
+  }
+  const pricedBytes = new Uint8Array(XLSX.write(book, { type: "array", bookType: "xlsx" }));
+  const result = await parsePricedBoqAnalysisWorkbook({ pricedBytes });
+  expect(result.items.map(row => [row.sheetName, row.code, row.directUnitCost])).toEqual([["cost", "B01", 75]]);
+});
