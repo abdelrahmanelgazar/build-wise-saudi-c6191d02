@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
 import { clearBoqScopeAtomic, savePricedBoqBatchAtomic } from "../../scripts/local-estimation-query";
+import { computeCostControlVariance } from "@/lib/rate-analysis-engine";
 import {
   parsePricedBoqAnalysisWorkbook,
   reconcilePricedBoqWithProject,
@@ -175,5 +176,30 @@ describe("BOQ Scope Safety, Atomic Batch RPCs, Formula Tracer & Financial Gate",
     expect(reconciled[2]!.proposedSellingUnit).toBe(69);
     // 09-99-99 -> matched in study, but external ref forces needs_review -> ineligible!
     expect(reconciled[3]!.eligibleForSave).toBe(false);
+  });
+
+  it("4. Cost-control variance: actual 110 @ 12 vs allowed 100 @ 10 gives price 220, consumption 100, total 320", () => {
+    const variance = computeCostControlVariance({
+      completedWorkQty: 100,
+      baselines: [
+        {
+          resourceKey: "mat-1",
+          title_ar: "خرسانة",
+          unit: "m3",
+          approvedQtyPerWorkUnit: 1,
+          baseUnitPriceSar: 10,
+        },
+      ],
+      actuals: [
+        {
+          resourceKey: "mat-1",
+          actualQtyConsumed: 110,
+          actualAvgUnitPriceSar: 12,
+        },
+      ],
+    });
+    expect(variance.priceVarianceTotalSar).toBe(220);
+    expect(variance.consumptionVarianceTotalSar).toBe(100);
+    expect(variance.netVarianceTotalSar).toBe(320);
   });
 });

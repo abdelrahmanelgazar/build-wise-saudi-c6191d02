@@ -39,11 +39,23 @@ function proposedRows(item: ComparisonItemRecord): ComparisonDraftRow[] {
     unitPrice: 1,
   });
   if (!conversion.compatible) return [];
+  const usedSourceIndices = new Set<number>();
   return template.items.map((row) => {
     const rowId = (row as { id?: string }).id;
-    const matchedSource =
-      (rowId ? item.priceSources.find((src) => (src as { resourceId?: string }).resourceId === rowId) : undefined) ??
-      item.priceSources.find((src) => src.resourceName.trim() === row.description_ar.trim());
+    let matchedIdx = rowId
+      ? item.priceSources.findIndex(
+          (src, idx) => !usedSourceIndices.has(idx) && (src as { resourceId?: string }).resourceId === rowId,
+        )
+      : -1;
+    if (matchedIdx === -1) {
+      matchedIdx = item.priceSources.findIndex(
+        (src, idx) =>
+          !usedSourceIndices.has(idx) &&
+          src.resourceName.trim() === row.description_ar.trim(),
+      );
+    }
+    if (matchedIdx !== -1) usedSourceIndices.add(matchedIdx);
+    const matchedSource = matchedIdx !== -1 ? item.priceSources[matchedIdx] : undefined;
     return {
       description_ar: row.description_ar,
       unit: row.unit,
