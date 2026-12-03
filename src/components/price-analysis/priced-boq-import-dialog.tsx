@@ -469,7 +469,14 @@ export function PricedBoqImportDialog({
                         <td className="p-2 text-left font-mono">
                           {r.extracted.directUnitCost != null ? fmtSAR(r.extracted.directUnitCost) : "—"}
                         </td>
-                        <td className="p-2 text-left font-mono font-semibold">{fmtSAR(r.proposedDirectUnit)}</td>
+                        <td className="p-2 text-left font-mono font-semibold">
+                          <div>{fmtSAR(r.proposedDirectUnit)}</div>
+                          {Math.abs(r.directDiscrepancy) > 0.01 && (
+                            <div className="text-[10px] text-amber-700 font-normal">
+                              فرق: {fmtSAR(r.directDiscrepancy)} (أثر: {fmtSAR(r.directDiscrepancyImpactSar)})
+                            </div>
+                          )}
+                        </td>
                         <td className="p-2 text-left">
                           {r.extracted.directUnitCost == null ? "—" : (
                             <details>

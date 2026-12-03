@@ -6,7 +6,14 @@ import { emitRateAnalysisDomainEvent } from "./rate-analysis-engine";
 import { estimationClient } from "./estimation-client";
 import { computeDirectUnitCost, computePricingPhase2, type MarkupSettings, type ResourceCostInput } from "./estimation-calc";
 import { getAllBreakdownTemplates, type BreakdownTemplate } from "./breakdown-library";
-import { matchBoqItemToTemplates, type BoqMatchCandidate } from "./boq-matching-engine";
+import {
+  extractBoqEngineeringProfile,
+  matchBoqItemToTemplates,
+  scoreTemplateCompatibility,
+  type BoqMatchCandidate,
+  type PricingReadiness,
+  type StructuralVerdict,
+} from "./boq-matching-engine";
 import { previewUomConversion, resolveCanonicalUom } from "./uom-registry";
 import type { InspectedSupplierQuoteOffer } from "./ai-chat-tools";
 
@@ -55,6 +62,30 @@ export interface ComparisonBatchRecord {
   updatedAt: string;
 }
 
+export interface StructuredMatchDifference {
+  kind:
+    | "element_mismatch"
+    | "method_mismatch"
+    | "scope_mismatch"
+    | "rebar_excluded"
+    | "grade_adaptation"
+    | "finish_adaptation"
+    | "uom_mismatch"
+    | "missing_price"
+    | "clarification";
+  evidence: string;
+  action: string;
+  affectedResource?: string | undefined;
+}
+
+export interface TwoAxisComparisonDecision {
+  structuralVerdict: StructuralVerdict;
+  pricingReadiness: PricingReadiness;
+  directApprovalAllowed: boolean;
+  requiresRebarReview: boolean;
+  structuredDifferences: StructuredMatchDifference[];
+}
+
 export interface ComparisonCandidateFinancials {
   directUnitCost: number | null;
   proposedUnitRate: number | null;
@@ -62,6 +93,11 @@ export interface ComparisonCandidateFinancials {
   missingPriceCount: number;
   incompletePricing: boolean;
   priceSources: Array<{
+    resourceLineId?: string | undefined;
+    quoteLineId?: string | null | undefined;
+    quoteVersion?: string | null | undefined;
+    currency?: string | undefined;
+    unit?: string | undefined;
     resourceName: string;
     supplierName: string | null;
     unitPrice: number | null;
@@ -69,6 +105,7 @@ export interface ComparisonCandidateFinancials {
   }>;
   uomConflict: boolean;
   scopeConflict: boolean;
+  decision?: TwoAxisComparisonDecision | undefined;
 }
 
 export interface ComparisonItemRecord {
@@ -340,6 +377,86 @@ export function validateBoqMatchBatchResponse(params: {
   };
 }
 
+export function computeCandidateVersionId(
+  tpl: BreakdownTemplate | undefined,
+  templateCode: string,
+): string {
+  const versionNo = tpl?.version_no ?? 1;
+  const sig = (tpl?.items ?? [])
+    .map((it) => `${it.resource_type}:${it.unit}:${it.quantity}:${it.unit_price ?? 0}`)
+    .join("|");
+  let hash = 2166136261;
+  for (let i = 0; i < sig.length; i++) {
+    hash ^= sig.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, "0");
+  return `${templateCode}@v${versionNo}-${hex}`;
+}
+
+export function searchAuthorizedTemplatesForItem(params: {
+  ownerDescription: string;
+  ownerUnit: string;
+  sectionName?: string | null;
+  query: string;
+  page?: number;
+  pageSize?: number;
+  authorizedCompanyId?: string | null;
+  templates?: (BreakdownTemplate & { company_id?: string | null; scope?: string | null })[];
+}): {
+  items: BoqMatchCandidate[];
+  totalCount: number;
+  page: number;
+  totalPages: number;
+} {
+  const page = Math.max(1, params.page ?? 1);
+  const pageSize = Math.max(1, Math.min(50, params.pageSize ?? 12));
+  const all = (params.templates ?? getAllBreakdownTemplates()) as Array<
+    BreakdownTemplate & { company_id?: string | null; scope?: string | null }
+  >;
+
+  // Tenant isolation: only global templates (no company_id) or templates matching authorizedCompanyId
+  const permitted = all.filter((tpl) => {
+    if (!tpl.company_id) return true;
+    return Boolean(params.authorizedCompanyId && tpl.company_id === params.authorizedCompanyId);
+  });
+
+  const q = params.query.trim().toLowerCase();
+  const filtered = q
+    ? permitted.filter((t) =>
+        `${t.code} ${t.division} ${t.title_ar} ${t.title_en} ${t.description_ar} ${t.unit}`
+          .toLowerCase()
+          .includes(q),
+      )
+    : permitted;
+
+  const profile = extractBoqEngineeringProfile({
+    descriptionAr: params.ownerDescription,
+    unit: params.ownerUnit,
+    parentDescription: params.sectionName ?? null,
+  });
+
+  const scored = filtered
+    .map((tpl) => scoreTemplateCompatibility(profile, params.ownerDescription, params.ownerUnit, null, tpl))
+    .sort((a, b) => {
+      const aTier = a.verdictTier ?? 4;
+      const bTier = b.verdictTier ?? 4;
+      if (aTier !== bTier) return aTier - bTier;
+      if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+      return a.templateCode.localeCompare(b.templateCode);
+    });
+
+  const totalCount = scored.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const start = (page - 1) * pageSize;
+  return {
+    items: scored.slice(start, start + pageSize),
+    totalCount,
+    page,
+    totalPages,
+  };
+}
+
 export function buildComparisonSnapshotHash(params: {
   candidateCode: string | null;
   candidateVersionId?: string | null;
@@ -376,16 +493,127 @@ function findMatchingSupplierRate(
   return matched ? { unitPrice: matched.originalUnitPrice, supplierName: matched.supplierName } : { unitPrice: null, supplierName: null };
 }
 
+export function resolveTwoAxisComparisonDecision(params: {
+  candidate: BoqMatchCandidate | null;
+  uomConflict: boolean;
+  missingPriceCount: number;
+  ownerDescription?: string | null;
+}): TwoAxisComparisonDecision {
+  if (!params.candidate) {
+    return {
+      structuralVerdict: "incompatible",
+      pricingReadiness: "requires_price_quote",
+      directApprovalAllowed: false,
+      requiresRebarReview: false,
+      structuredDifferences: [
+        {
+          kind: "clarification",
+          evidence: params.ownerDescription ?? "لا يوجد مرشح",
+          action: "اختيار نموذج من المكتبة الكاملة أو التحليل اليدوي",
+        },
+      ],
+    };
+  }
+
+  const ownerDesc = String(params.ownerDescription ?? "");
+  const ownerRequiresRebar =
+    /(مسلح|تسليح|reinforced|rebar)/i.test(ownerDesc) &&
+    !/(بدون\s*حديد|غير\s*شامل\s*(?:ال)?حديد|rebar\s*excluded|without\s*rebar)/i.test(ownerDesc);
+  const requiresRebarReview = Boolean(params.candidate.rebarExcludedInTemplate && ownerRequiresRebar);
+
+  const structuredDifferences: StructuredMatchDifference[] = [];
+  for (const c of params.candidate.conflicts) {
+    if (c.includes("نوع العنصر") || c.includes("عائلة العمل")) {
+      structuredDifferences.push({ kind: "element_mismatch", evidence: c, action: "اختيار نموذج من نفس عائلة العنصر" });
+    } else if (c.includes("طريقة التنفيذ")) {
+      structuredDifferences.push({ kind: "method_mismatch", evidence: c, action: "فصل الصب بالموقع عن مسبق الصب" });
+    } else if (c.includes("النطاق")) {
+      structuredDifferences.push({ kind: "scope_mismatch", evidence: c, action: "تعديل نطاق التوريد/التركيب في المسودة" });
+    } else if (c.includes("مقاومة الخرسانة")) {
+      structuredDifferences.push({
+        kind: "grade_adaptation",
+        evidence: c,
+        action: params.candidate.adaptationActions?.[0] ?? "تحديث خلطة الخرسانة ومراجعة السعر",
+        affectedResource: "الخرسانة الجاهزة",
+      });
+    } else if (c.includes("Fair-Faced")) {
+      structuredDifferences.push({
+        kind: "finish_adaptation",
+        evidence: c,
+        action: "ترقية الشدة إلى وجه ظاهر Fair-Faced",
+        affectedResource: "الشدات الخشبية",
+      });
+    } else if (c.includes("وحدة القياس")) {
+      structuredDifferences.push({ kind: "uom_mismatch", evidence: c, action: "توثيق معامل التحويل الهندسي أو الأبعاد" });
+    } else if (c.includes("حديد التسليح")) {
+      if (requiresRebarReview) {
+        structuredDifferences.push({
+          kind: "rebar_excluded",
+          evidence: c,
+          action: "إضافة مورد حديد التسليح أو توثيق شموله في بند مستقل",
+          affectedResource: "حديد التسليح",
+        });
+      }
+    } else {
+      structuredDifferences.push({ kind: "clarification", evidence: c, action: "مراجعة المهندس قبل الاعتماد" });
+    }
+  }
+  if (params.missingPriceCount > 0) {
+    structuredDifferences.push({
+      kind: "missing_price",
+      evidence: `يوجد ${params.missingPriceCount} مورد بدون سعر`,
+      action: "ربط عرض سعر أو إدخال سعر يدوي مسبب",
+    });
+  }
+
+  let structuralVerdict: StructuralVerdict = params.candidate.structuralVerdict ?? "compatible";
+  if (params.uomConflict && structuralVerdict === "compatible") {
+    structuralVerdict = "needs_clarification";
+  } else if (requiresRebarReview && structuralVerdict === "compatible") {
+    structuralVerdict = "adaptable";
+  }
+
+  let pricingReadiness: PricingReadiness = params.candidate.pricingReadiness ?? "ready_for_review";
+  if (params.uomConflict) {
+    pricingReadiness = "requires_measurement_basis";
+  } else if (params.missingPriceCount > 0) {
+    pricingReadiness = "requires_price_quote";
+  } else if (structuralVerdict === "adaptable" && pricingReadiness === "ready_for_review") {
+    pricingReadiness = "requires_resource_update";
+  }
+
+  const directApprovalAllowed =
+    structuralVerdict === "compatible" &&
+    pricingReadiness === "ready_for_review" &&
+    !params.uomConflict &&
+    !requiresRebarReview;
+
+  return {
+    structuralVerdict,
+    pricingReadiness,
+    directApprovalAllowed,
+    requiresRebarReview,
+    structuredDifferences,
+  };
+}
+
 export function evaluateCandidateFinancialPreview(params: {
   candidate: BoqMatchCandidate | null;
   template: BreakdownTemplate | undefined;
   ownerUnit: string;
   ownerQuantity: number;
+  ownerDescription?: string | null;
   markups: MarkupSettings;
   quoteOffers?: InspectedSupplierQuoteOffer[] | undefined;
   includePumping?: boolean | undefined;
 }): ComparisonCandidateFinancials {
   if (!params.candidate || !params.template) {
+    const decision = resolveTwoAxisComparisonDecision({
+      candidate: null,
+      uomConflict: false,
+      missingPriceCount: 1,
+      ownerDescription: params.ownerDescription ?? null,
+    });
     return {
       directUnitCost: null,
       proposedUnitRate: null,
@@ -395,6 +623,7 @@ export function evaluateCandidateFinancialPreview(params: {
       priceSources: [],
       uomConflict: false,
       scopeConflict: false,
+      decision,
     };
   }
 
@@ -405,7 +634,6 @@ export function evaluateCandidateFinancialPreview(params: {
     unitPrice: 1,
   });
   const uomConflict = !uomConv.compatible;
-  const scopeConflict = params.candidate.conflicts.length > 0 || params.candidate.rebarExcludedInTemplate;
 
   const paInputs: ResourceCostInput[] = [];
   const priceSources: ComparisonCandidateFinancials["priceSources"] = [];
@@ -418,6 +646,9 @@ export function evaluateCandidateFinancialPreview(params: {
     if (resolvedPrice === null || resolvedPrice <= 0) {
       missingPriceCount += 1;
       priceSources.push({
+        resourceLineId: row.id,
+        unit: row.unit,
+        currency: "SAR",
         resourceName: row.description_ar,
         supplierName: null,
         unitPrice: null,
@@ -427,6 +658,9 @@ export function evaluateCandidateFinancialPreview(params: {
     }
 
     priceSources.push({
+      resourceLineId: row.id,
+      unit: row.unit,
+      currency: "SAR",
       resourceName: row.description_ar,
       supplierName: qMatch.supplierName,
       unitPrice: resolvedPrice,
@@ -450,12 +684,23 @@ export function evaluateCandidateFinancialPreview(params: {
       waste_pct: 0,
     });
     priceSources.push({
+      resourceLineId: "auto-pumping",
+      unit: "م³",
+      currency: "SAR",
       resourceName: "ضخ خرسانة (مضخة)",
       supplierName: null,
       unitPrice: 35,
       sourceKind: "template_default",
     });
   }
+
+  const decision = resolveTwoAxisComparisonDecision({
+    candidate: params.candidate,
+    uomConflict,
+    missingPriceCount,
+    ownerDescription: params.ownerDescription ?? null,
+  });
+  const scopeConflict = !decision.directApprovalAllowed && !uomConflict && missingPriceCount === 0;
 
   if (paInputs.length === 0) {
     return {
@@ -467,6 +712,7 @@ export function evaluateCandidateFinancialPreview(params: {
       priceSources,
       uomConflict,
       scopeConflict,
+      decision,
     };
   }
 
@@ -486,6 +732,7 @@ export function evaluateCandidateFinancialPreview(params: {
     priceSources,
     uomConflict,
     scopeConflict,
+    decision,
   };
 }
 
@@ -577,11 +824,13 @@ export async function createBoqComparisonBatch(input: CreateComparisonBatchInput
       descriptionAr: row.description_ar ?? row.description_en ?? "",
       descriptionEn: row.description_en ?? null,
       unit,
+      parentDescription: row.section_name ?? null,
       templates,
     });
 
     const top = matchRes.topCandidates[0] ?? null;
     const tpl = top ? templatesByCode.get(top.templateCode) : undefined;
+    const candidateVersionId = top ? computeCandidateVersionId(tpl, top.templateCode) : null;
     const fin = evaluateCandidateFinancialPreview({
       candidate: top,
       template: tpl,
@@ -612,7 +861,7 @@ export async function createBoqComparisonBatch(input: CreateComparisonBatchInput
 
     const snapHash = buildComparisonSnapshotHash({
       candidateCode: top?.templateCode ?? null,
-      candidateVersionId: top ? `${top.templateCode}@v1` : null,
+      candidateVersionId,
       ownerUnit: unit,
       ownerQuantity: qty,
       directUnitCost: fin.directUnitCost,
@@ -634,7 +883,7 @@ export async function createBoqComparisonBatch(input: CreateComparisonBatchInput
       section_name: row.section_name ?? "عام",
       match_status: matchStatus,
       proposed_candidate_id: top?.templateId ?? null,
-      proposed_candidate_version_id: top ? `${top.templateCode}@v1` : null,
+      proposed_candidate_version_id: candidateVersionId,
       proposed_candidate_code: top?.templateCode ?? null,
       proposed_candidate_title: top?.titleAr ?? null,
       alternatives: matchRes.topCandidates,
@@ -655,7 +904,7 @@ export async function createBoqComparisonBatch(input: CreateComparisonBatchInput
       snapshot_hash: snapHash,
       review_decision: "pending_decision",
       selected_candidate_id: top?.templateId ?? null,
-      selected_candidate_version_id: top ? `${top.templateCode}@v1` : null,
+      selected_candidate_version_id: candidateVersionId,
       replace_existing_analysis: false,
       allow_incomplete_pricing: false,
       apply_status: "not_applied",
@@ -836,9 +1085,11 @@ export async function switchComparisonItemAlternative(params: {
   markups: MarkupSettings;
   quoteOffers?: InspectedSupplierQuoteOffer[] | undefined;
   templates?: BreakdownTemplate[] | undefined;
+  existingAlternatives?: BoqMatchCandidate[] | undefined;
 }): Promise<void> {
   const templates = params.templates ?? getAllBreakdownTemplates();
   const tpl = templates.find((t) => t.code === params.candidate.templateCode);
+  const candidateVersionId = computeCandidateVersionId(tpl, params.candidate.templateCode);
   const fin = evaluateCandidateFinancialPreview({
     candidate: params.candidate,
     template: tpl,
@@ -850,7 +1101,7 @@ export async function switchComparisonItemAlternative(params: {
 
   const snapHash = buildComparisonSnapshotHash({
     candidateCode: params.candidate.templateCode,
-    candidateVersionId: `${params.candidate.templateCode}@v1`,
+    candidateVersionId,
     ownerUnit: params.ownerUnit,
     ownerQuantity: params.ownerQuantity,
     directUnitCost: fin.directUnitCost,
@@ -858,14 +1109,18 @@ export async function switchComparisonItemAlternative(params: {
     missingPriceCount: fin.missingPriceCount,
   });
 
+  const nextAlternatives = params.existingAlternatives
+    ? params.existingAlternatives.some((a) => a.templateId === params.candidate.templateId)
+      ? params.existingAlternatives
+      : [...params.existingAlternatives, params.candidate]
+    : undefined;
+
   const { error } = await estimationClient
     .from("boq_comparison_items")
     .update({
       selected_candidate_id: params.candidate.templateId,
-      selected_candidate_version_id: `${params.candidate.templateCode}@v1`,
-      proposed_candidate_id: params.candidate.templateId,
-      proposed_candidate_code: params.candidate.templateCode,
-      proposed_candidate_title: params.candidate.titleAr,
+      selected_candidate_version_id: candidateVersionId,
+      ...(nextAlternatives ? { alternatives: nextAlternatives } : {}),
       uom_conflict: fin.uomConflict,
       scope_conflict: fin.scopeConflict,
       direct_unit_cost: fin.directUnitCost,
@@ -1029,7 +1284,7 @@ export async function applyApprovedComparisonBatch(params: {
     });
     const freshHash = buildComparisonSnapshotHash({
       candidateCode: cand.templateCode,
-      candidateVersionId: `${cand.templateCode}@v1`,
+      candidateVersionId: computeCandidateVersionId(tpl, cand.templateCode),
       ownerUnit: item.ownerUnit,
       ownerQuantity: item.ownerQuantity,
       directUnitCost: freshFin.directUnitCost,

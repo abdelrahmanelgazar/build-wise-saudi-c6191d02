@@ -105,6 +105,7 @@ export interface ReconciledPricedBoqRow {
   proposedDirectUnit: number;
   directDelta: number | null;
   directDiscrepancy: number;
+  directDiscrepancyImpactSar: number;
   originalSellingUnit: number | null;
   proposedSellingUnit: number;
   sellingDelta: number | null;
@@ -427,6 +428,42 @@ function traceFormulaResources(params: {
     if (tryExtractDetailRow(sheetName, cellRef)) {
       return;
     }
+    // Scalar leaf-cell fallback (e.g., 'Analysis'!K11 or 'Analysis'!F140 holding a verified direct contribution)
+    const scalarVal = parseNum(cell.v);
+    if (scalarVal != null && scalarVal > 0 && sheetName !== params.startSheet) {
+      const m = /^([A-Z]+)(\d+)$/.exec(cellRef);
+      if (m) {
+        const rowNum = m[2]!;
+        const colIdx = XLSX.utils.decode_col(m[1]!);
+        let label = "";
+        for (let c = colIdx - 1; c >= 0; c--) {
+          const v = sheet[XLSX.utils.encode_col(c) + rowNum]?.v;
+          if (typeof v === "string" && v.trim().length > 1) {
+            label = v.trim();
+            break;
+          }
+        }
+        const rowKey = `${sheetName}::scalar::${cellRef}`;
+        if (!seenDetailRows.has(rowKey)) {
+          seenDetailRows.add(rowKey);
+          const desc = label || `مساهمة خلية ${sheetName}!${cellRef}`;
+          const inferred = inferResourceType(desc, sheetName);
+          resources.push({
+            sourceSheet: sheetName,
+            sourceCell: `${sheetName}!${cellRef}`,
+            seqRef: cellRef,
+            description: desc,
+            unit: "وحدة",
+            quantity: 1,
+            rate: scalarVal,
+            amount: scalarVal,
+            amountFormula: null,
+            basis: "per_unit",
+            ...inferred,
+          });
+        }
+      }
+    }
   };
 
   const rootCell = params.book.Sheets[params.startSheet]?.[params.startRef] as XLSX.CellObject | undefined;
@@ -630,6 +667,49 @@ export async function parsePricedBoqAnalysisWorkbook(params: {
             if (!seenKeys.has(rk)) {
               seenKeys.add(rk);
               resources.push(r);
+            }
+          }
+        }
+        // Include plain numeric category cells alongside formula-traced category cells (mixed breakdown)
+        if (resources.length > 0 && catFields.length > 0) {
+          const plainCatRoles: Array<{
+            role: ColumnSemanticRole;
+            label: string;
+            resource_type: ResourceCostInput["resource_type"];
+            material_category: "primary" | "accessory";
+          }> = [
+            { role: "material", label: "مواد أساسية (خلية فئة مباشرة)", resource_type: "material", material_category: "primary" },
+            { role: "accessories", label: "إكسسوارات (خلية فئة مباشرة)", resource_type: "material", material_category: "accessory" },
+            { role: "reinforcement", label: "حديد تسليح (خلية فئة مباشرة)", resource_type: "material", material_category: "primary" },
+            { role: "labor", label: "عمالة (خلية فئة مباشرة)", resource_type: "labor", material_category: "primary" },
+            { role: "equipment", label: "معدات (خلية فئة مباشرة)", resource_type: "equipment", material_category: "primary" },
+            { role: "transport_or_other", label: "نقل ومصاريف أخرى (خلية فئة مباشرة)", resource_type: "equipment", material_category: "primary" },
+            { role: "subcontract", label: "مقاول باطن (خلية فئة مباشرة)", resource_type: "subcontractor", material_category: "primary" },
+            { role: "quality_control", label: "اختبارات وضبط جودة (خلية فئة مباشرة)", resource_type: "quality_control", material_category: "primary" },
+          ];
+          for (const pc of plainCatRoles) {
+            const f = readField(pc.role);
+            if (!f || f.formula) continue;
+            const val = parseNum(f.value);
+            if (val != null && val > 0) {
+              const rk = `${name}::${name}!${f.ref}`;
+              if (!seenKeys.has(rk)) {
+                seenKeys.add(rk);
+                resources.push({
+                  sourceSheet: name,
+                  sourceCell: `${name}!${f.ref}`,
+                  seqRef: f.ref,
+                  description: pc.label,
+                  unit: blk.columns.unit ? String(sheet[blk.columns.unit + rowStr]?.v ?? "وحدة") : "وحدة",
+                  quantity: 1,
+                  rate: val,
+                  amount: val,
+                  amountFormula: null,
+                  basis: "per_unit",
+                  resource_type: pc.resource_type,
+                  material_category: pc.material_category,
+                });
+              }
             }
           }
         }
@@ -974,6 +1054,7 @@ export function reconcilePricedBoqWithProject(params: {
       proposedDirectUnit,
       directDelta: originalDirectUnit != null ? roundTo(proposedDirectUnit - originalDirectUnit, 2) : null,
       directDiscrepancy,
+      directDiscrepancyImpactSar: roundTo(directDiscrepancy * extracted.quantity, 2),
       originalSellingUnit,
       proposedSellingUnit,
       sellingDelta: originalSellingUnit != null ? roundTo(proposedSellingUnit - originalSellingUnit, 2) : null,

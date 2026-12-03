@@ -267,17 +267,23 @@ export interface OoxmlPreservationReport {
   structuralDiffs: string[];
   unauthorizedCellChanges: string[];
   leakedTokens: string[];
+  diffReport: {
+    changedParts: string[];
+    changedCellsBySheet: Record<string, string[]>;
+  };
 }
 
 /**
  * Verifies that an OOXML-patched workbook kept 100% of original styles, themes,
- * page setup, print margins, merged cells, column widths, and untouched cells.
+ * definedNames, comments, docProps, hidden sheets, page setup, print margins,
+ * merged cells, column widths, and untouched cells.
  */
 export async function verifyOoxmlOwnerPreservation(params: {
   originalBytes: Uint8Array;
   patchedBytes: Uint8Array;
   allowedCellsBySheetPath: Map<string, Set<string>>;
   mode: OwnerDeliveryMode;
+  extraForbiddenTokens?: string[] | undefined;
 }): Promise<OoxmlPreservationReport> {
   const origZip = await JSZip.loadAsync(params.originalBytes);
   const patchedZip = await JSZip.loadAsync(params.patchedBytes);
@@ -285,6 +291,8 @@ export async function verifyOoxmlOwnerPreservation(params: {
   const structuralDiffs: string[] = [];
   const unauthorizedCellChanges: string[] = [];
   const leakedTokens: string[] = [];
+  const changedParts: string[] = [];
+  const changedCellsBySheet: Record<string, string[]> = {};
 
   for (const [name, origEntry] of Object.entries(origZip.files)) {
     if (origEntry.dir) continue;
@@ -296,6 +304,7 @@ export async function verifyOoxmlOwnerPreservation(params: {
     if (name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml")) {
       const origXml = await origEntry.async("string");
       const patchedXml = await patchedEntry.async("string");
+      if (origXml !== patchedXml) changedParts.push(name);
       for (const tag of ["sheetViews", "cols", "mergeCells", "pageMargins", "pageSetup"]) {
         const tagRe = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}>|<${tag}\\b[^>]*\\/>`);
         const a = tagRe.exec(origXml)?.[0] ?? "";
@@ -314,34 +323,52 @@ export async function verifyOoxmlOwnerPreservation(params: {
       };
       const origCells = cellMap(origXml);
       const patchedCells = cellMap(patchedXml);
+      const changedRefs: string[] = [];
       for (const [ref, pCell] of patchedCells) {
-        if (allowed.has(ref)) continue;
         if (origCells.get(ref) !== pCell) {
-          unauthorizedCellChanges.push(`${name}!${ref}`);
+          changedRefs.push(ref);
+          if (!allowed.has(ref)) {
+            unauthorizedCellChanges.push(`${name}!${ref}`);
+          }
         }
       }
+      if (changedRefs.length > 0) changedCellsBySheet[name] = changedRefs;
     } else if (name !== "xl/workbook.xml") {
       const origBuf = await origEntry.async("uint8array");
       const patchedBuf = await patchedEntry.async("uint8array");
       if (origBuf.length !== patchedBuf.length || origBuf.some((v, i) => v !== patchedBuf[i])) {
         nonWorksheetFilesChanged.push(name);
+        changedParts.push(name);
       }
     }
   }
 
+  // Verify <definedNames> in xl/workbook.xml stayed intact
+  const origWbXml = await origZip.file("xl/workbook.xml")?.async("string");
+  const patchedWbXml = await patchedZip.file("xl/workbook.xml")?.async("string");
+  if (origWbXml !== patchedWbXml) changedParts.push("xl/workbook.xml");
+  const dnRe = /<definedNames\b[\s\S]*?<\/definedNames>|<definedNames\b[^>]*\/>/;
+  if ((dnRe.exec(origWbXml ?? "")?.[0] ?? "") !== (dnRe.exec(patchedWbXml ?? "")?.[0] ?? "")) {
+    structuralDiffs.push("xl/workbook.xml:definedNames");
+  }
+
   if (params.mode === "owner_only") {
-    const origWb = await origZip.file("xl/workbook.xml")?.async("string");
-    const patchedWb = await patchedZip.file("xl/workbook.xml")?.async("string");
     const countSheets = (wb: string | undefined) => (wb?.match(/<sheet\b/g) ?? []).length;
-    if (countSheets(origWb) !== countSheets(patchedWb)) {
+    if (countSheets(origWbXml) !== countSheets(patchedWbXml)) {
       structuralDiffs.push("extra_sheet_added_in_owner_only");
     }
-    const forbidden = ["Rate_Analysis_Appendix", "Direct_Cost_Summary", "تكلفة غير مباشرة", "هامش الربح"];
+    const forbidden = [
+      "Rate_Analysis_Appendix",
+      "Direct_Cost_Summary",
+      "تكلفة غير مباشرة",
+      "هامش الربح",
+      ...(params.extraForbiddenTokens ?? []),
+    ];
     for (const [name, entry] of Object.entries(patchedZip.files)) {
       if (entry.dir || !name.endsWith(".xml")) continue;
       const content = await entry.async("string");
       for (const tok of forbidden) {
-        if (content.includes(tok)) leakedTokens.push(`${name}:${tok}`);
+        if (tok && content.includes(tok)) leakedTokens.push(`${name}:${tok}`);
       }
     }
   }
@@ -356,6 +383,10 @@ export async function verifyOoxmlOwnerPreservation(params: {
     structuralDiffs,
     unauthorizedCellChanges,
     leakedTokens,
+    diffReport: {
+      changedParts,
+      changedCellsBySheet,
+    },
   };
 }
 

@@ -32,6 +32,7 @@ import {
   loadComparisonDraftMarkup,
   rollbackComparisonBatch,
   runChunkedBoqComparisonMatching,
+  searchAuthorizedTemplatesForItem,
   switchComparisonItemAlternative,
   updateComparisonItemDecision,
   type BoqComparisonReviewDecision,
@@ -98,6 +99,8 @@ function BoqComparisonReviewPage() {
   const [applying, setApplying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [runningAiChunks, setRunningAiChunks] = useState(false);
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [libraryPage, setLibraryPage] = useState(1);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [breakdownDrawerItem, setBreakdownDrawerItem] = useState<ComparisonItemRecord | null>(null);
   const [lastApplySummary, setLastApplySummary] = useState<{
@@ -291,6 +294,7 @@ function BoqComparisonReviewPage() {
         ownerQuantity: item.ownerQuantity,
         markups,
         quoteOffers,
+        existingAlternatives: item.alternatives,
       });
       await refetch();
       toast.success(isEn ? "Alternative selected & financial preview updated" : "تم اختيار البديل وإعادة حساب المعاينة المالية");
@@ -766,54 +770,166 @@ function BoqComparisonReviewPage() {
                     <div className="font-bold text-emerald-600 dark:text-emerald-400">
                       {isEn ? "Proposed Template & Candidate" : "النموذج المقترح وإصداره"}
                     </div>
-                    {activeItem.proposedCandidateTitle ? (
-                      <>
-                        <p className="font-medium">
-                          {activeItem.proposedCandidateTitle}{" "}
-                          <span className="font-mono text-[10px] text-muted-foreground">
-                            ({activeItem.proposedCandidateVersionId ?? activeItem.proposedCandidateCode})
-                          </span>
+                    {(() => {
+                      const activeCand =
+                        activeItem.alternatives.find(
+                          (a) => a.templateId === (activeItem.selectedCandidateId ?? activeItem.proposedCandidateId),
+                        ) ?? activeItem.alternatives[0];
+                      const structural = activeCand?.structuralVerdict;
+                      const readiness = activeCand?.pricingReadiness;
+                      const adaptations = activeCand?.adaptationActions ?? [];
+                      return activeItem.proposedCandidateTitle || activeCand ? (
+                        <>
+                          <p className="font-medium">
+                            {activeCand?.titleAr ?? activeItem.proposedCandidateTitle}{" "}
+                            <span className="font-mono text-[10px] text-muted-foreground">
+                              ({activeItem.selectedCandidateVersionId ?? activeItem.proposedCandidateVersionId ?? activeCand?.templateCode ?? activeItem.proposedCandidateCode})
+                            </span>
+                          </p>
+                          {(structural || readiness) && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {structural && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  حكم الهيكل:{" "}
+                                  {structural === "compatible"
+                                    ? "مطابق"
+                                    : structural === "adaptable"
+                                      ? "مطابق مع تعديل"
+                                      : structural === "needs_clarification"
+                                        ? "يحتاج توضيحاً"
+                                        : "غير ملائم"}
+                                </Badge>
+                              )}
+                              {readiness && (
+                                <Badge variant="outline" className="text-[10px]">
+                                  جاهزية السعر:{" "}
+                                  {readiness === "ready_for_review"
+                                    ? "جاهز للمراجعة"
+                                    : readiness === "requires_resource_update"
+                                      ? "يتطلب تحديث موارد"
+                                      : readiness === "requires_measurement_basis"
+                                        ? "يتطلب أساس قياس"
+                                        : "يتطلب عرض سعر"}
+                                </Badge>
+                              )}
+                            </div>
+                          )}
+                          {adaptations.length > 0 && (
+                            <ul className="list-disc pr-4 text-[11px] text-sky-600 dark:text-sky-400 space-y-0.5">
+                              {adaptations.map((step, i) => (
+                                <li key={i}>{step}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {activeItem.differencesAr.length > 0 && (
+                            <ul className="list-disc pr-4 text-[11px] text-amber-600 dark:text-amber-400 space-y-0.5">
+                              {activeItem.differencesAr.map((d, idx) => (
+                                <li key={idx}>{d}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {activeItem.evidenceIds.length > 0 && (
+                            <div className="text-[10px] font-mono text-muted-foreground pt-1">
+                              الأدلة: {activeItem.evidenceIds.join(" · ")}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-muted-foreground">
+                          {isEn ? "No matching template found — available for manual pricing." : "لا يوجد قالب مطابق — يظل متاحاً للتسعير اليدوي أو المقارنة اللاحقة."}
                         </p>
-                        {activeItem.differencesAr.length > 0 && (
-                          <ul className="list-disc pr-4 text-[11px] text-amber-600 dark:text-amber-400 space-y-0.5">
-                            {activeItem.differencesAr.map((d, idx) => (
-                              <li key={idx}>{d}</li>
-                            ))}
-                          </ul>
-                        )}
-                        {activeItem.evidenceIds.length > 0 && (
-                          <div className="text-[10px] font-mono text-muted-foreground pt-1">
-                            الأدلة: {activeItem.evidenceIds.join(" · ")}
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      <p className="text-muted-foreground">
-                        {isEn ? "No matching template found — available for manual pricing." : "لا يوجد قالب مطابق — يظل متاحاً للتسعير اليدوي أو المقارنة اللاحقة."}
-                      </p>
-                    )}
+                      );
+                    })()}
                   </div>
                 </div>
 
-                {/* Alternative Candidate Switcher */}
-                {activeItem.alternatives.length > 1 && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/15 p-2.5">
-                    <span className="font-semibold text-[11px]">البدائل المرشحة:</span>
-                    <select
-                      className="h-7 flex-1 rounded border border-border bg-background px-2 text-[11px]"
-                      value={activeItem.alternatives.findIndex(
-                        (a) => a.templateId === (activeItem.selectedCandidateId ?? activeItem.proposedCandidateId),
-                      )}
-                      onChange={(e) => void handleSelectAlternative(activeItem, Number(e.target.value))}
-                    >
-                      {activeItem.alternatives.map((alt, idx) => (
-                        <option key={alt.templateId} value={idx}>
-                          {alt.templateCode} — {alt.titleAr} ({alt.unit} · تطابق {Math.round(alt.matchScore)}%)
-                        </option>
-                      ))}
-                    </select>
+                {/* Full Library Search + Alternative Candidate Switcher */}
+                <div className="space-y-2 rounded-md border border-border/60 bg-muted/15 p-2.5">
+                  {activeItem.alternatives.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[11px]">الأقرب لهذا البند ({activeItem.alternatives.length}):</span>
+                      <select
+                        className="h-7 flex-1 rounded border border-border bg-background px-2 text-[11px]"
+                        value={activeItem.alternatives.findIndex(
+                          (a) => a.templateId === (activeItem.selectedCandidateId ?? activeItem.proposedCandidateId),
+                        )}
+                        onChange={(e) => void handleSelectAlternative(activeItem, Number(e.target.value))}
+                      >
+                        {activeItem.alternatives.map((alt, idx) => (
+                          <option key={alt.templateId} value={idx}>
+                            {alt.templateCode} — {alt.titleAr} ({alt.unit} · تطابق {Math.round(alt.matchScore)}%)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      value={libraryQuery}
+                      onChange={(e) => {
+                        setLibraryQuery(e.target.value);
+                        setLibraryPage(1);
+                      }}
+                      placeholder={isEn ? "Search all permitted templates..." : "ابحث في جميع النماذج المتاحة لي (كود، وصف عربي/إنجليزي، CSI، وحدة)..."}
+                      className="h-7 flex-1 text-[11px]"
+                    />
                   </div>
-                )}
+                  {libraryQuery.trim().length > 0 && (() => {
+                    const searchRes = searchAuthorizedTemplatesForItem({
+                      ownerDescription: activeItem.ownerDescription,
+                      ownerUnit: activeItem.ownerUnit,
+                      sectionName: activeItem.sectionName,
+                      query: libraryQuery,
+                      page: libraryPage,
+                      pageSize: 6,
+                    });
+                    return (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="text-[10px] text-muted-foreground flex items-center justify-between">
+                          <span>النتائج المصرح بها: {searchRes.totalCount} (صفحة {searchRes.page} / {searchRes.totalPages})</span>
+                          {searchRes.totalPages > 1 && (
+                            <div className="flex gap-1">
+                              <Button type="button" size="sm" variant="ghost" className="h-5 px-1.5 text-[10px]" disabled={libraryPage <= 1} onClick={() => setLibraryPage((p) => p - 1)}>السابق</Button>
+                              <Button type="button" size="sm" variant="ghost" className="h-5 px-1.5 text-[10px]" disabled={libraryPage >= searchRes.totalPages} onClick={() => setLibraryPage((p) => p + 1)}>التالي</Button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 gap-1">
+                          {searchRes.items.map((cand) => (
+                            <div key={cand.templateId} className="flex items-center justify-between gap-2 rounded border border-border/50 bg-background px-2 py-1 text-[11px]">
+                              <span className="truncate">
+                                <span className="font-mono text-muted-foreground">{cand.templateCode}</span> — {cand.titleAr} ({cand.unit} · {cand.structuralVerdict === "adaptable" ? "مطابق مع تعديل" : cand.structuralVerdict === "compatible" ? "مطابق" : cand.structuralVerdict === "needs_clarification" ? "يحتاج توضيحاً" : "غير ملائم"})
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-6 px-2 text-[10px]"
+                                disabled={Boolean(activeItem.draft)}
+                                onClick={async () => {
+                                  await switchComparisonItemAlternative({
+                                    itemId: activeItem.id,
+                                    batchId: activeItem.batchId,
+                                    candidate: cand,
+                                    ownerUnit: activeItem.ownerUnit,
+                                    ownerQuantity: activeItem.ownerQuantity,
+                                    markups,
+                                    quoteOffers,
+                                    existingAlternatives: activeItem.alternatives,
+                                  });
+                                  await refetch();
+                                  toast.success("تم اعتماد البديل من المكتبة الكاملة وإعادة حساب المعاينة");
+                                }}
+                              >
+                                اختيار
+                              </Button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
 
                 {/* Financial Impact & Existing Analysis Delta */}
                 <div className="rounded-lg border border-border/60 p-3 space-y-2">

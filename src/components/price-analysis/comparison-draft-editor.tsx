@@ -9,9 +9,10 @@ import { getAllBreakdownTemplates } from "@/lib/breakdown-library";
 import type { MarkupSettings } from "@/lib/estimation-calc";
 import type { ComparisonItemRecord } from "@/lib/boq-comparison-service";
 import {
+  bindTemplateRowsToPriceSources,
   comparisonResourceTypes,
   comparisonRowCost,
-  priceComparisonDraft,
+  computeDraftLineDelta,
   validComparisonRows,
   type ComparisonDraftRow,
 } from "@/lib/boq-comparison-draft";
@@ -39,32 +40,10 @@ function proposedRows(item: ComparisonItemRecord): ComparisonDraftRow[] {
     unitPrice: 1,
   });
   if (!conversion.compatible) return [];
-  const usedSourceIndices = new Set<number>();
-  return template.items.map((row) => {
-    const rowId = (row as { id?: string }).id;
-    let matchedIdx = rowId
-      ? item.priceSources.findIndex(
-          (src, idx) => !usedSourceIndices.has(idx) && (src as { resourceId?: string }).resourceId === rowId,
-        )
-      : -1;
-    if (matchedIdx === -1) {
-      matchedIdx = item.priceSources.findIndex(
-        (src, idx) =>
-          !usedSourceIndices.has(idx) &&
-          src.resourceName.trim() === row.description_ar.trim(),
-      );
-    }
-    if (matchedIdx !== -1) usedSourceIndices.add(matchedIdx);
-    const matchedSource = matchedIdx !== -1 ? item.priceSources[matchedIdx] : undefined;
-    return {
-      description_ar: row.description_ar,
-      unit: row.unit,
-      resource_type: row.resource_type,
-      material_category: row.material_category ?? "primary",
-      waste_pct: row.waste_pct ?? 0,
-      quantity: row.quantity / conversion.conversionFactor,
-      unit_price: matchedSource?.unitPrice ?? 0,
-    };
+  return bindTemplateRowsToPriceSources({
+    templateItems: template.items,
+    priceSources: item.priceSources,
+    conversionFactor: conversion.conversionFactor,
   });
 }
 
@@ -99,7 +78,12 @@ export function ComparisonDraftEditor({
   const [includesWaste, setIncludesWaste] = useState(false);
   const [preview, setPreview] = useState<ComparisonDraftRow[]>([]);
   const [selected, setSelected] = useState<number[]>([]);
-  const financials = priceComparisonDraft(rows, item.ownerQuantity, markups);
+  const financials = computeDraftLineDelta({
+    rows,
+    ownerQuantity: item.ownerQuantity,
+    markups,
+    existingUnitRate: item.existingUnitRate,
+  });
   const conflicts = item.uomConflict || item.scopeConflict || item.matchStatus !== "EXACT_MATCH";
 
   async function readFile() {
