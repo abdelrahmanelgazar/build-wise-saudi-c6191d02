@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { estimationClient } from "@/lib/estimation-client";
+import { isMvpOperationalGateEnabled } from "@/lib/workspace-settings";
 import { fmtSAR } from "@/lib/format";
 import { previewUomConversion } from "@/lib/uom-registry";
 import { getAllBreakdownTemplates } from "@/lib/breakdown-library";
@@ -174,6 +175,15 @@ export function ComparisonDraftEditor({
 
   async function save(approve: boolean) {
     if (approve && (!validComparisonRows(rows) || (conflicts && !scopeNote.trim()))) return;
+    if (!item.draft && !isMvpOperationalGateEnabled("comparisonDraftCreate")) {
+      toast.error(
+        t(
+          "تم إيقاف إنشاء مسودات مقارنة جديدة مؤقتاً بقرار التشغيل؛ يظل الوصول إلى المسودات المحفوظة متاحاً.",
+          "OPERATIONAL_GATE_PAUSED: Creating new comparison drafts is temporarily paused; saved drafts remain accessible.",
+        ),
+      );
+      return;
+    }
     setBusy(true);
     try {
       const { data: owner, error: ownerError } = await estimationClient

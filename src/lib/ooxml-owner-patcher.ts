@@ -13,6 +13,7 @@ import {
   type OwnerDeliveryMode,
   type WritebackRowInput,
 } from "./excel-roundtrip";
+import { isMvpOperationalGateEnabled } from "./workspace-settings";
 
 function escapeXml(text: string): string {
   return text
@@ -410,6 +411,9 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
   appendixRowsCount: number;
   preservation: OoxmlPreservationReport;
 }> {
+  if (!isMvpOperationalGateEnabled("ownerOoxmlExport")) {
+    throw new Error("OPERATIONAL_GATE_PAUSED: تم إيقاف تصدير ملف المالك مؤقتاً بقرار التشغيل.");
+  }
   const originalBytes = base64ToUint8Array(params.originalWorkbookB64);
   const zip = await JSZip.loadAsync(originalBytes);
   const sheetPaths = await resolveSheetPaths(zip);

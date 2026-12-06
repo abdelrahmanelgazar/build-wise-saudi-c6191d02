@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalDevelopment } from "./local-development";
+import { isMvpOperationalGateEnabled } from "./workspace-settings";
 import * as XLSX from "xlsx";
 import { computeDirectUnitCost, roundTo, roundUpRate, type ResourceCostInput } from "./estimation-calc";
 import { computeFileSha256 } from "./excel-roundtrip";
@@ -1072,6 +1073,9 @@ export async function applyPricedBoqAnalysesToProject(params: {
   approvedRows: ReconciledPricedBoqRow[];
   replaceExisting: boolean;
 }): Promise<{ appliedCount: number; skippedCount: number }> {
+  if (!isMvpOperationalGateEnabled("pricedBoqBatchWrite")) {
+    throw new Error("OPERATIONAL_GATE_PAUSED: تم إيقاف كتابة دفعات الاستيراد مؤقتاً بقرار التشغيل؛ تبقى المعاينة متاحة.");
+  }
   if (!isLocalDevelopment()) {
     const selected = params.approvedRows.filter((row) =>
       row.eligibleForSave && row.matchedBoqItem &&

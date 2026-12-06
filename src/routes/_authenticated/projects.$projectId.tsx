@@ -204,12 +204,12 @@ function ProjectDetail() {
                   className="inline-flex items-center gap-1 text-primary hover:underline font-medium"
                 >
                   <Building2 className="h-3.5 w-3.5" />
-                  جهة التعاقد: {project.client_name || "ملف العميل"}
+                  مالك المشروع: {project.client_name || "ملف مالك المشروع"}
                 </Link>
               ) : (
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
-                  جهة التعاقد: {project.client_name || "—"}
+                  مالك المشروع: {project.client_name || "—"}
                 </span>
               )}
               <span>·</span>
@@ -322,6 +322,28 @@ function QuickLink({
 
 function ProjectInfoForm({ project }: { project: Project }) {
   const qc = useQueryClient();
+  const { data: companies = [] } = useQuery({
+    queryKey: ["companies"],
+    queryFn: async () => {
+      const { data } = await (estimationClient as any)
+        .from("companies")
+        .select("id, name, code")
+        .order("name", { ascending: true });
+      return (data ?? []) as Array<{ id: string; name: string; code: string | null }>;
+    },
+  });
+  const { data: projectOwners = [] } = useQuery({
+    queryKey: ["clients"],
+    queryFn: async () => {
+      const { data } = await estimationClient
+        .from("clients")
+        .select("id, name, code")
+        .order("name", { ascending: true });
+      return ((data as unknown) as Array<{ id: string; name: string; code?: string | null }> | null) ?? [];
+    },
+  });
+  const [customCompany, setCustomCompany] = useState(false);
+  const [customOwner, setCustomOwner] = useState(false);
   const [form, setForm] = useState({
     project_no: project.project_no != null ? String(project.project_no) : "",
     code: project.code ?? "",
@@ -389,6 +411,102 @@ function ProjectInfoForm({ project }: { project: Project }) {
         <Field label="الكود">
           <Input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
         </Field>
+        <Field label="العميل (الشركة)">
+          {!customCompany ? (
+            <Select
+              value={form.company_name || "__none__"}
+              onValueChange={(v) => {
+                if (v === "__custom__") {
+                  setCustomCompany(true);
+                  return;
+                }
+                setForm({ ...form, company_name: v === "__none__" ? "" : v });
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="اختر العميل (الشركة)…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">— غير محدد —</SelectItem>
+                {form.company_name &&
+                  !companies.some((c) => c.name.trim() === form.company_name.trim()) && (
+                    <SelectItem value={form.company_name}>{form.company_name}</SelectItem>
+                  )}
+                {companies.map((c) => (
+                  <SelectItem key={c.id} value={c.name}>
+                    {c.name}{c.code ? ` (${c.code})` : ""}
+                  </SelectItem>
+                ))}
+                <SelectItem value="__custom__">+ إدخال اسم شركة يدوياً…</SelectItem>
+              </SelectContent>
+            </Select>
+          ) : (
+            <div className="flex gap-1.5">
+              <Input
+                value={form.company_name}
+                onChange={(e) => setForm({ ...form, company_name: e.target.value })}
+                placeholder="اسم الشركة (العميل)"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="shrink-0 text-xs px-2"
+                onClick={() => setCustomCompany(false)}
+              >
+                قائمة
+              </Button>
+            </div>
+          )}
+        </Field>
+        <Field label="اسم مالك المشروع">
+          {!customOwner ? (
+            <Select
+              value={form.client_name || "__none__"}
+              onValueChange={(v) => {
+                if (v === "__custom__") {
+                  setCustomOwner(true);
+                  return;
+                }
+                setForm({ ...form, client_name: v === "__none__" ? "" : v });
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="اختر مالك المشروع…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">— غير محدد —</SelectItem>
+                {form.client_name &&
+                  !projectOwners.some((o) => o.name.trim() === form.client_name.trim()) && (
+                    <SelectItem value={form.client_name}>{form.client_name}</SelectItem>
+                  )}
+                {projectOwners.map((o) => (
+                  <SelectItem key={o.id} value={o.name}>
+                    {o.name}{o.code ? ` (${o.code})` : ""}
+                  </SelectItem>
+                ))}
+                <SelectItem value="__custom__">+ إدخال اسم مالك المشروع يدوياً…</SelectItem>
+              </SelectContent>
+            </Select>
+          ) : (
+            <div className="flex gap-1.5">
+              <Input
+                value={form.client_name}
+                onChange={(e) => setForm({ ...form, client_name: e.target.value })}
+                placeholder="اسم مالك المشروع"
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="shrink-0 text-xs px-2"
+                onClick={() => setCustomOwner(false)}
+              >
+                قائمة
+              </Button>
+            </div>
+          )}
+        </Field>
         <Field label="اسم المشروع">
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         </Field>
@@ -401,12 +519,6 @@ function ProjectInfoForm({ project }: { project: Project }) {
               ))}
             </SelectContent>
           </Select>
-        </Field>
-        <Field label="العميل (الشركة)">
-          <Input value={form.company_name} onChange={(e) => setForm({ ...form, company_name: e.target.value })} placeholder="اسم الشركة" />
-        </Field>
-        <Field label="جهة التعاقد">
-          <Input value={form.client_name} onChange={(e) => setForm({ ...form, client_name: e.target.value })} placeholder="اسم جهة التعاقد" />
         </Field>
         <Field label="الموقع">
           <Input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} />

@@ -15,6 +15,7 @@ import {
   type StructuralVerdict,
 } from "./boq-matching-engine";
 import { previewUomConversion, resolveCanonicalUom } from "./uom-registry";
+import { isMvpOperationalGateEnabled } from "./workspace-settings";
 import type { InspectedSupplierQuoteOffer } from "./ai-chat-tools";
 
 export const BOQ_MATCHING_SYSTEM_PROMPT =
@@ -769,6 +770,11 @@ export interface CreateComparisonBatchInput {
 }
 
 export async function createBoqComparisonBatch(input: CreateComparisonBatchInput): Promise<ComparisonReviewSummary> {
+  if (!isMvpOperationalGateEnabled("comparisonDraftCreate")) {
+    throw new Error(
+      "OPERATIONAL_GATE_PAUSED: تم إيقاف إنشاء مسودات مقارنة المقايسة مؤقتاً بقرار التشغيل؛ يظل الوصول إلى الأعمال المحفوظة متاحاً.",
+    );
+  }
   const templates = input.templates ?? getAllBreakdownTemplates();
   const templatesByCode = new Map(templates.map((t) => [t.code, t]));
   const markups: MarkupSettings = input.markups ?? {

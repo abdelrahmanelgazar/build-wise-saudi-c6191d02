@@ -324,7 +324,18 @@ function ProjectsIndex() {
               <span>إدارة العملاء</span>
             </Button>
           </Link>
-          <NewProjectDialog clients={clients} companies={companies} defaultOpen={Boolean(urlNew)} />
+          <NewProjectDialog
+            clients={clients}
+            companies={companies}
+            existingCompanyNames={Array.from(
+              new Set(
+                projects
+                  .map((p: any) => String(p.company_name || p.studying_company || "").trim())
+                  .filter(Boolean)
+              )
+            )}
+            defaultOpen={Boolean(urlNew)}
+          />
         </div>
       </div>
 
@@ -439,7 +450,7 @@ function ProjectsIndex() {
                   <th className="px-3 py-3 font-medium">No</th>
                   <th className="px-3 py-3 font-medium">Code</th>
                   <th className="px-3 py-3 font-medium">{t("projects.client", "العميل")}</th>
-                  <th className="px-3 py-3 font-medium">{t("projects.contractingEntity", "جهة التعاقد")}</th>
+                  <th className="px-3 py-3 font-medium">{t("projects.projectOwner", "اسم مالك المشروع")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.name", "اسم المشروع")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.location", "الموقع")}</th>
                   <th className="px-3 py-3 font-medium">{t("projects.area", "المنطقة")}</th>
@@ -567,7 +578,7 @@ function ProjectsIndex() {
                         {p.client_name ? (
                           <div className="flex items-center gap-1">
                             <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
-                            <span className="truncate font-medium text-foreground">جهة التعاقد: {p.client_name}</span>
+                            <span className="truncate font-medium text-foreground">مالك المشروع: {p.client_name}</span>
                           </div>
                         ) : null}
                       </div>
@@ -968,10 +979,12 @@ function NoEditor({ value, onSave }: { value: number | null | undefined; onSave:
 export function NewProjectDialog({
   clients = [],
   companies = [],
+  existingCompanyNames = [],
   defaultOpen = false,
 }: {
   clients?: Client[];
   companies?: Array<{ id: string; name: string; code: string | null }>;
+  existingCompanyNames?: string[];
   defaultOpen?: boolean;
 }) {
   const { t } = useLanguage();
@@ -1010,9 +1023,15 @@ export function NewProjectDialog({
       if (!user_id) throw new Error(t("auth.notLoggedIn", "غير مسجل دخول"));
       if (!form.name.trim()) throw new Error(t("projects.nameRequired", "اسم المشروع مطلوب"));
 
-      const resolvedCompanyId = form.companyId && form.companyId !== "__custom__" ? form.companyId : null;
+      const resolvedCompanyId =
+        form.companyId && form.companyId !== "__custom__" && !form.companyId.startsWith("name:")
+          ? form.companyId
+          : null;
       const matchedCompany = companies.find((c) => c.id === resolvedCompanyId);
-      const company_name = matchedCompany ? matchedCompany.name : form.companyName.trim() || null;
+      const company_name =
+        matchedCompany?.name ??
+        (form.companyId.startsWith("name:") ? form.companyId.slice(5) : null) ??
+        (form.companyName.trim() || null);
 
       const resolvedClientId = form.clientId && form.clientId !== "__custom__" ? form.clientId : null;
       const matchedClient = clients.find((c) => c.id === resolvedClientId);
@@ -1088,10 +1107,10 @@ export function NewProjectDialog({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            {/* 1. العميل (يمثل الشركات) */}
+            {/* 1. العميل (الشركة التي يتم التسعير لها فقط — دون خلط ملاك المشاريع) */}
             <div className="grid gap-1.5">
-              <Label>{t("projects.client", "العميل")}</Label>
-              {companies.length > 0 && form.companyId !== "__custom__" ? (
+              <Label>{t("projects.client", "العميل (الشركة)")}</Label>
+              {form.companyId !== "__custom__" ? (
                 <Select
                   value={form.companyId}
                   onValueChange={(val) => {
@@ -1100,11 +1119,17 @@ export function NewProjectDialog({
                       return;
                     }
                     const c = companies.find((x) => x.id === val);
-                    setForm((f) => ({ ...f, companyId: val, companyName: c?.name ?? "" }));
+                    if (c) {
+                      setForm((f) => ({ ...f, companyId: val, companyName: c.name }));
+                      return;
+                    }
+                    if (val.startsWith("name:")) {
+                      setForm((f) => ({ ...f, companyId: val, companyName: val.slice(5) }));
+                    }
                   }}
                 >
                   <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="اختر الشركة…" />
+                    <SelectValue placeholder="اختر العميل (الشركة)…" />
                   </SelectTrigger>
                   <SelectContent>
                     {companies.map((c) => (
@@ -1112,6 +1137,13 @@ export function NewProjectDialog({
                         {c.name}{c.code ? ` (${c.code})` : ""}
                       </SelectItem>
                     ))}
+                    {existingCompanyNames
+                      .filter((name) => !companies.some((c) => c.name.trim() === name.trim()))
+                      .map((name) => (
+                        <SelectItem key={`name:${name}`} value={`name:${name}`}>
+                          {name}
+                        </SelectItem>
+                      ))}
                     <SelectItem value="__custom__">+ إدخال اسم شركة يدوياً…</SelectItem>
                   </SelectContent>
                 </Select>
@@ -1122,25 +1154,23 @@ export function NewProjectDialog({
                     onChange={(e) => set("companyName", e.target.value)}
                     placeholder="اسم الشركة (العميل)"
                   />
-                  {companies.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0 text-xs px-2"
-                      onClick={() => setForm((f) => ({ ...f, companyId: "", companyName: "" }))}
-                    >
-                      قائمة
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="shrink-0 text-xs px-2"
+                    onClick={() => setForm((f) => ({ ...f, companyId: "", companyName: "" }))}
+                  >
+                    قائمة
+                  </Button>
                 </div>
               )}
             </div>
 
-            {/* 2. جهة التعاقد (تمثل العميل / الجهة المالكة) */}
+            {/* 2. اسم مالك المشروع (الجهة المالكة للمشروع) */}
             <div className="grid gap-1.5">
-              <Label>{t("projects.contractingEntity", "جهة التعاقد")}</Label>
-              {clients.length > 0 && form.clientId !== "__custom__" ? (
+              <Label>{t("projects.projectOwner", "اسم مالك المشروع")}</Label>
+              {form.clientId !== "__custom__" ? (
                 <Select
                   value={form.clientId}
                   onValueChange={(val) => {
@@ -1153,15 +1183,15 @@ export function NewProjectDialog({
                   }}
                 >
                   <SelectTrigger className="text-xs">
-                    <SelectValue placeholder="اختر جهة التعاقد…" />
+                    <SelectValue placeholder="اختر مالك المشروع…" />
                   </SelectTrigger>
                   <SelectContent>
                     {clients.map((c) => (
                       <SelectItem key={c.id} value={c.id}>
-                        {c.name} ({c.code})
+                        {c.name}{c.code ? ` (${c.code})` : ""}
                       </SelectItem>
                     ))}
-                    <SelectItem value="__custom__">+ إدخال جهة تعاقد يدوياً…</SelectItem>
+                    <SelectItem value="__custom__">+ إدخال اسم مالك المشروع يدوياً…</SelectItem>
                   </SelectContent>
                 </Select>
               ) : (
@@ -1169,19 +1199,17 @@ export function NewProjectDialog({
                   <Input
                     value={form.clientName}
                     onChange={(e) => set("clientName", e.target.value)}
-                    placeholder="اسم جهة التعاقد"
+                    placeholder="اسم مالك المشروع"
                   />
-                  {clients.length > 0 && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0 text-xs px-2"
-                      onClick={() => setForm((f) => ({ ...f, clientId: "", clientName: "" }))}
-                    >
-                      قائمة
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="shrink-0 text-xs px-2"
+                    onClick={() => setForm((f) => ({ ...f, clientId: "", clientName: "" }))}
+                  >
+                    قائمة
+                  </Button>
                 </div>
               )}
             </div>

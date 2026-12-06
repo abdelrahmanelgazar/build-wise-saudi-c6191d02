@@ -3,7 +3,10 @@ import * as XLSX from "xlsx";
 import { describe, expect, it } from "vitest";
 import { getAllBreakdownTemplates } from "@/lib/breakdown-library";
 import { matchBoqItemToTemplates } from "@/lib/boq-matching-engine";
-import { resolveTwoAxisComparisonDecision } from "@/lib/boq-comparison-service";
+import {
+  createBoqComparisonBatch,
+  resolveTwoAxisComparisonDecision,
+} from "@/lib/boq-comparison-service";
 import {
   bindTemplateRowsToPriceSources,
   computeDraftLineDelta,
@@ -17,7 +20,9 @@ import {
 import {
   parsePricedBoqAnalysisWorkbook,
   reconcilePricedBoqWithProject,
+  applyPricedBoqAnalysesToProject,
 } from "@/lib/priced-boq-analysis-importer";
+import { setMvpOperationalGatePaused } from "@/lib/workspace-settings";
 import { applyLocalDraft } from "../../scripts/local-estimation-query";
 
 describe("Dec 6 Five-Priority Platform Plan Acceptance Suite", () => {
@@ -297,5 +302,35 @@ describe("Dec 6 Five-Priority Platform Plan Acceptance Suite", () => {
     expect(applied.boq_items[0].material_cost).toBeCloseTo(405.5, 2);
     expect(applied.boq_items[0].analysis_revision).toBe(2);
     expect(applied.price_analysis_items.map((r: { unit_price: number }) => r.unit_price)).toEqual([315, 248]);
+  });
+
+  it("MVP Rollback Kill-Switch: pauses priced BOQ batch write and comparison draft creation immediately and restores cleanly", async () => {
+    await setMvpOperationalGatePaused("pricedBoqBatchWrite", true);
+    try {
+      await expect(
+        applyPricedBoqAnalysesToProject({
+          projectId: "p1",
+          userId: "u1",
+          approvedRows: [],
+          replaceExisting: false,
+        }),
+      ).rejects.toThrow("OPERATIONAL_GATE_PAUSED");
+    } finally {
+      await setMvpOperationalGatePaused("pricedBoqBatchWrite", false);
+    }
+
+    await setMvpOperationalGatePaused("comparisonDraftCreate", true);
+    try {
+      await expect(
+        createBoqComparisonBatch({
+          projectId: "p1",
+          userId: "u1",
+          source: "boq_import",
+          boqItems: [],
+        }),
+      ).rejects.toThrow("OPERATIONAL_GATE_PAUSED");
+    } finally {
+      await setMvpOperationalGatePaused("comparisonDraftCreate", false);
+    }
   });
 });
