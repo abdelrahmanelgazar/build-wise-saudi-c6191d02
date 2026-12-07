@@ -28,9 +28,9 @@ export type MvpOperationalGateKey =
   | "comparisonDraftCreate";
 
 function readGateEnvPauseFlag(gate: MvpOperationalGateKey): string | undefined {
-  if (gate === "pricedBoqBatchWrite") return import.meta.env?.VITE_PAUSE_PRICED_BOQ_WRITE;
-  if (gate === "ownerOoxmlExport") return import.meta.env?.VITE_PAUSE_OWNER_EXPORT;
-  return import.meta.env?.VITE_PAUSE_COMPARISON_DRAFTS;
+  if (gate === "pricedBoqBatchWrite") return import.meta.env?.["VITE_PAUSE_PRICED_BOQ_WRITE"];
+  if (gate === "ownerOoxmlExport") return import.meta.env?.["VITE_PAUSE_OWNER_EXPORT"];
+  return import.meta.env?.["VITE_PAUSE_COMPARISON_DRAFTS"];
 }
 
 /**
