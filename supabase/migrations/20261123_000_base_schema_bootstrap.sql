@@ -244,6 +244,8 @@ CREATE TABLE IF NOT EXISTS public.price_analysis_items (
   unit text NOT NULL,
   quantity numeric(14,4) NOT NULL DEFAULT 0,
   unit_price numeric(14,2) NOT NULL DEFAULT 0,
+  waste_pct numeric(6,2) DEFAULT 0,
+  productivity numeric(14,4),
   cell_styles jsonb,
   sort_order integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now()
