@@ -121,7 +121,7 @@ FOR SELECT USING (
     EXISTS (
       SELECT 1 FROM public.projects p
       LEFT JOIN public.companies c ON c.id = p.company_id
-      WHERE name LIKE ('%/' || p.id::text || '/%')
+      WHERE storage.objects.name LIKE ('%/' || p.id::text || '/%')
         AND (
           p.user_id = auth.uid()
           OR EXISTS (
@@ -143,7 +143,7 @@ FOR INSERT WITH CHECK (
     EXISTS (
       SELECT 1 FROM public.projects p
       LEFT JOIN public.companies c ON c.id = p.company_id
-      WHERE name LIKE ('%/' || p.id::text || '/%')
+      WHERE storage.objects.name LIKE ('%/' || p.id::text || '/%')
         AND (
           p.user_id = auth.uid()
           OR EXISTS (
@@ -166,7 +166,7 @@ FOR DELETE USING (
   AND EXISTS (
     SELECT 1 FROM public.projects p
     LEFT JOIN public.companies c ON c.id = p.company_id
-    WHERE name LIKE ('staging/' || p.id::text || '/%')
+    WHERE storage.objects.name LIKE ('staging/' || p.id::text || '/%')
       AND (
         p.user_id = auth.uid()
         OR EXISTS (
