@@ -171,6 +171,158 @@ describe("Dec 6 Five-Priority Platform Plan Acceptance Suite", () => {
     expect(reconciled[1]!.eligibleForSave).toBe(false);
   });
 
+  it("Priority 4 (Fifa real structure): Reconciles exact Arabic Fifa sheets and formulas for 02-01-02, 02-04-01, and 04-01-01", async () => {
+    const wb = XLSX.utils.book_new();
+
+    const div02 = XLSX.utils.aoa_to_sheet([]);
+    div02["!ref"] = "A1:V16";
+    // Header row 6 (matches Fifa Div02 structure)
+    XLSX.utils.sheet_add_aoa(
+      div02,
+      [["ITEM", "Item Description", "UNIT", "QTY", "", "", "", "", "", "", "", "", "Material", "Acc.", "Transp. And other", "Sub.", "TOTAL", "TOTAL * OVERHEAD", "COMPANY MARK-UP"]],
+      { origin: "A6" },
+    );
+    // Row 11: 02-01-02
+    div02["A11"] = { t: "s", v: "02-01-02" };
+    div02["B11"] = { t: "s", v: "أعمال الحفر والقطع الصخري" };
+    div02["C11"] = { t: "s", v: "m3" };
+    div02["D11"] = { t: "n", v: 75000 };
+    div02["M11"] = { t: "n", v: 35.81, f: "'Rate Analysis (1 M3)'!K115" };
+    div02["N11"] = { t: "n", v: 33.62, f: "'Rate Analysis (1 M3)'!K121" };
+    div02["O11"] = { t: "n", v: 6.0, f: "'Rate Analysis (1 M3)'!K127" };
+    div02["P11"] = { t: "n", v: 5.75, f: "'Rate Analysis (1 M3)'!K133" };
+    div02["Q11"] = { t: "n", v: 81.18, f: "SUM(M11:P11)" };
+    div02["R11"] = { t: "n", v: 107.0 };
+    div02["S11"] = { t: "n", v: 1.318 };
+
+    // Row 15: 02-04-01
+    div02["A15"] = { t: "s", v: "02-04-01" };
+    div02["B15"] = { t: "s", v: "طبقة أساس من الحصى المكسور" };
+    div02["C15"] = { t: "s", v: "m2" };
+    div02["D15"] = { t: "n", v: 850 };
+    div02["M15"] = { t: "n", v: 20.0 };
+    div02["N15"] = { t: "n", v: 102.79, f: "'Rate Analysis (1 M3)'!F140" };
+    div02["O15"] = { t: "n", v: 2.7, f: "45*(1*1*0.06)" };
+    div02["P15"] = { t: "n", v: 15.0 };
+    div02["Q15"] = { t: "n", v: 140.49, f: "SUM(M15:P15)" };
+    div02["R15"] = { t: "n", v: 185.0 };
+    div02["S15"] = { t: "n", v: 1.317 };
+
+    const ra1m3 = XLSX.utils.aoa_to_sheet([]);
+    ra1m3["!ref"] = "A1:L165";
+    ra1m3["A110"] = { t: "s", v: "02-01-02" };
+    ra1m3["A112"] = { t: "s", v: "Material" };
+    ra1m3["A113"] = { t: "s", v: "Explosives & Fuel" };
+    ra1m3["E113"] = { t: "s", v: "m3" };
+    ra1m3["G113"] = { t: "n", v: 35.81 };
+    ra1m3["K115"] = { t: "n", v: 35.81, f: "G113" };
+
+    ra1m3["A116"] = { t: "s", v: "Labors or S/C Total" };
+    ra1m3["A117"] = { t: "s", v: "3 Labors" };
+    ra1m3["E117"] = { t: "s", v: "day" };
+    ra1m3["G117"] = { t: "n", v: 9.0 };
+    ra1m3["A118"] = { t: "s", v: "Civil Supervisor" };
+    ra1m3["E118"] = { t: "s", v: "day" };
+    ra1m3["G118"] = { t: "n", v: 4.62 };
+    ra1m3["A119"] = { t: "s", v: "logistic" };
+    ra1m3["E119"] = { t: "s", v: "m3" };
+    ra1m3["G119"] = { t: "n", v: 20.0 };
+    ra1m3["K121"] = { t: "n", v: 33.62, f: "SUM(G117:G119)" };
+
+    ra1m3["A124"] = { t: "s", v: "Equipment" };
+    ra1m3["E124"] = { t: "s", v: "m3" };
+    ra1m3["G124"] = { t: "n", v: 6.0 };
+    ra1m3["K127"] = { t: "n", v: 6.0, f: "G124" };
+
+    ra1m3["A130"] = { t: "s", v: "Subcontractor" };
+    ra1m3["E130"] = { t: "s", v: "m3" };
+    ra1m3["G130"] = { t: "n", v: 5.75 };
+    ra1m3["K133"] = { t: "n", v: 5.75, f: "G130" };
+
+    // 02-04-01 linked subtotal F140
+    ra1m3["A139"] = { t: "s", v: "02-04-01 Base Course" };
+    ra1m3["F140"] = { t: "n", v: 102.79, f: "SUM(F141:F143)" };
+    ra1m3["A141"] = { t: "s", v: "Crushed Aggregate" };
+    ra1m3["F141"] = { t: "n", v: 69.98 };
+    ra1m3["A142"] = { t: "s", v: "QC Testing" };
+    ra1m3["F142"] = { t: "n", v: 0.81 };
+    ra1m3["A143"] = { t: "s", v: "Subcontractor Laying" };
+    ra1m3["F143"] = { t: "n", v: 32.0 };
+
+    const div04 = XLSX.utils.aoa_to_sheet([]);
+    div04["!ref"] = "A1:V12";
+    XLSX.utils.sheet_add_aoa(
+      div04,
+      [["ITEM", "Item Description", "UNIT", "QTY", "", "", "", "", "", "", "", "", "Material", "Acc.", "Transp. And other", "Sub.", "TOTAL", "TOTAL * OVERHEAD", "COMPANY MARK-UP"]],
+      { origin: "A6" },
+    );
+    div04["A10"] = { t: "s", v: "04-01-01" };
+    div04["B10"] = { t: "s", v: "بلوك أسمنتي مفرغ 100 مم" };
+    div04["C10"] = { t: "s", v: "m2" };
+    div04["D10"] = { t: "n", v: 500 };
+    div04["M10"] = { t: "n", v: 28.28, f: "'بلوك أسمنتي مفرغ 100 مم '!E34" };
+    div04["N10"] = { t: "n", v: 4.25, f: "'بلوك أسمنتي مفرغ 100 مم '!E39" };
+    div04["O10"] = { t: "n", v: 3.85, f: "'بلوك أسمنتي مفرغ 100 مم '!E47+'بلوك أسمنتي مفرغ 100 مم '!E50" };
+    div04["P10"] = { t: "n", v: 16.0, f: "'بلوك أسمنتي مفرغ 100 مم '!E44" };
+    div04["Q10"] = { t: "n", v: 52.38, f: "SUM(M10:P10)" };
+    div04["R10"] = { t: "n", v: 69.0 };
+    div04["S10"] = { t: "n", v: 1.317 };
+
+    const blockSheet = XLSX.utils.aoa_to_sheet([]);
+    blockSheet["!ref"] = "A1:F55";
+    blockSheet["A33"] = { t: "s", v: "Hollow Block 100mm" };
+    blockSheet["E34"] = { t: "n", v: 28.28 };
+    blockSheet["A38"] = { t: "s", v: "Accessories" };
+    blockSheet["E39"] = { t: "n", v: 4.25 };
+    blockSheet["A43"] = { t: "s", v: "Labor/Sub" };
+    blockSheet["E44"] = { t: "n", v: 16.0 };
+    blockSheet["A46"] = { t: "s", v: "Transport" };
+    blockSheet["E47"] = { t: "n", v: 3.5 };
+    blockSheet["A49"] = { t: "s", v: "Other" };
+    blockSheet["E50"] = { t: "n", v: 0.35 };
+
+    XLSX.utils.book_append_sheet(wb, div02, "القسم الثاني-أعمال الموقع");
+    XLSX.utils.book_append_sheet(wb, div04, "القسم الرابع-اعمال البناء");
+    XLSX.utils.book_append_sheet(wb, ra1m3, "Rate Analysis (1 M3)");
+    XLSX.utils.book_append_sheet(wb, blockSheet, "بلوك أسمنتي مفرغ 100 مم ");
+
+    const bytes = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+    const inspection = await parsePricedBoqAnalysisWorkbook({ pricedBytes: bytes });
+    const reconciled = reconcilePricedBoqWithProject({
+      inspection,
+      boqItems: [
+        { id: "f1", item_no: "02-01-02", description_ar: "أعمال الحفر والقطع الصخري", unit: "m3", quantity: 75000, sheet_name: "القسم الثاني-أعمال الموقع", is_group: false },
+        { id: "f2", item_no: "02-04-01", description_ar: "طبقة أساس من الحصى المكسور", unit: "m2", quantity: 850, sheet_name: "القسم الثاني-أعمال الموقع", is_group: false },
+        { id: "f3", item_no: "04-01-01", description_ar: "بلوك أسمنتي مفرغ 100 مم", unit: "m2", quantity: 500, sheet_name: "القسم الرابع-اعمال البناء", is_group: false },
+      ],
+      existingAnalysisItemIds: new Set(),
+    });
+
+    const row020102 = reconciled.find((r) => r.matchedBoqItem?.id === "f1");
+    const row020401 = reconciled.find((r) => r.matchedBoqItem?.id === "f2");
+    const row040101 = reconciled.find((r) => r.matchedBoqItem?.id === "f3");
+
+    expect(row020102?.extracted.directUnitCost).toBeCloseTo(81.18, 2);
+    expect(row020102?.extracted.sellingRate).toBeCloseTo(107.0, 2);
+    // Exact Fifa Rate Analysis (1 M3)!G119 = 20.00 scalar logistic leaf is traced -> 0 discrepancy
+    expect(row020102?.proposedDirectUnit).toBeCloseTo(81.18, 2);
+    expect(row020102?.directDiscrepancy).toBe(0);
+    expect(row020102?.eligibleForSave).toBe(true);
+
+    // 02-04-01: N15 = 'Rate Analysis (1 M3)'!F140 (102.79) + M15 (20) + O15 (2.70) + P15 (15) = 140.49 -> 0 discrepancy
+    expect(row020401?.extracted.directUnitCost).toBeCloseTo(140.49, 2);
+    expect(row020401?.proposedDirectUnit).toBeCloseTo(140.49, 2);
+    expect(row020401?.directDiscrepancy).toBe(0);
+    expect(row020401?.eligibleForSave).toBe(true);
+
+    // 04-01-01: linked to 'بلوك أسمنتي مفرغ 100 مم '!E34/E39/E47+E50/E44 = 52.38, selling = 69.00
+    expect(row040101?.extracted.directUnitCost).toBeCloseTo(52.38, 2);
+    expect(row040101?.extracted.sellingRate).toBeCloseTo(69.0, 2);
+    expect(row040101?.proposedDirectUnit).toBeCloseTo(52.38, 2);
+    expect(row040101?.directDiscrepancy).toBe(0);
+    expect(row040101?.eligibleForSave).toBe(true);
+  });
+
   it("Priority 5: Two tabs competing on same item -> first succeeds, second sees revision conflict; backup/restore matches", () => {
     const t0 = "2026-12-06T09:00:00.000Z";
     const dbInitial = JSON.stringify({

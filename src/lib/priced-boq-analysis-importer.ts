@@ -648,6 +648,7 @@ export async function parsePricedBoqAnalysisWorkbook(params: {
         const traceRoots = catFields.length > 0 ? catFields : directField?.formula ? [directField] : [];
         const resources: ExtractedPricedResource[] = [];
         const seenKeys = new Set<string>();
+        const tracedRootHandled = new Set<string>();
         let traceStopReason: string | undefined;
         let formatPattern: BoqFormatPattern = "horizontal_categories";
 
@@ -659,6 +660,9 @@ export async function parsePricedBoqAnalysisWorkbook(params: {
             startSheet: name,
             startRef: root.ref,
           });
+          if (traced.resources.length > 0 || traced.stopReason) {
+            tracedRootHandled.add(root.ref);
+          }
           for (const f of traced.flags) {
             if (!flags.includes(f)) flags.push(f);
           }
@@ -671,7 +675,7 @@ export async function parsePricedBoqAnalysisWorkbook(params: {
             }
           }
         }
-        // Include plain numeric category cells alongside formula-traced category cells (mixed breakdown)
+        // Include plain numeric or scalar-formula category cells alongside formula-traced category cells (mixed breakdown)
         if (resources.length > 0 && catFields.length > 0) {
           const plainCatRoles: Array<{
             role: ColumnSemanticRole;
@@ -690,7 +694,7 @@ export async function parsePricedBoqAnalysisWorkbook(params: {
           ];
           for (const pc of plainCatRoles) {
             const f = readField(pc.role);
-            if (!f || f.formula) continue;
+            if (!f || tracedRootHandled.has(f.ref)) continue;
             const val = parseNum(f.value);
             if (val != null && val > 0) {
               const rk = `${name}::${name}!${f.ref}`;
