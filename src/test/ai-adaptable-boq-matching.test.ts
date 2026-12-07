@@ -22,7 +22,7 @@ describe("Adaptable BOQ Matching Plan (Dec 5 Spec)", () => {
     });
     expect(arRes.profile.elementType).toBe("stairs");
     expect(arRes.profile.concreteGradeMpa).toBe(40);
-    expect(arRes.topCandidates[0]!.templateCode).toBe("03-30-28-STAIR");
+    expect(arRes.topCandidates[0]!.templateCode).toBe("03-30-29-STRC");
     expect(arRes.topCandidates[0]!.structuralVerdict).toBe("adaptable");
     expect(arRes.topCandidates[0]!.pricingReadiness).toBe("requires_resource_update");
 
@@ -34,17 +34,18 @@ describe("Adaptable BOQ Matching Plan (Dec 5 Spec)", () => {
       unit: "m3",
       templates: [...allTemplates].reverse(),
     });
-    expect(enReversed.topCandidates[0]!.templateCode).toBe("03-30-28-STAIR");
+    expect(enReversed.topCandidates[0]!.templateCode).toBe(arRes.topCandidates[0]!.templateCode);
     expect(enReversed.topCandidates[0]!.structuralVerdict).toBe("adaptable");
 
     // When an equivalent C40 Stairs template IS present, it ranks #1 as "compatible" ahead of C35 "adaptable"
     const stairsC40: BreakdownTemplate = {
-      ...allTemplates.find((t) => t.code === "03-30-28-STAIR")!,
+      ...allTemplates.find((t) => t.code === "03-30-29-STRC")!,
       id: "stairs-c40-eq",
       code: "03-30-28-STAIR-C40",
       title_ar: "خرسانة سلالم ودرج وبسطات مسلحة مصبوبة بالموقع C40",
       title_en: "Cast-in-Place RC Stairs C40",
-      description_ar: "خرسانة مسلحة للسلالم المائلة والمنحدرات C40 مع الحديد والشدة",
+      description_ar: "خرسانة مسلحة C40 لقلبات وبسطات السلالم مع التسليح والشدات",
+      description_en: "C40 reinforced concrete for stair flights and landings, including rebar and formwork",
     };
     const withC40 = matchBoqItemToTemplates({
       boqItemId: "s-c40",
@@ -55,7 +56,8 @@ describe("Adaptable BOQ Matching Plan (Dec 5 Spec)", () => {
     });
     expect(withC40.topCandidates[0]!.templateCode).toBe("03-30-28-STAIR-C40");
     expect(withC40.topCandidates[0]!.structuralVerdict).toBe("compatible");
-    expect(withC40.topCandidates[1]!.templateCode).toBe("03-30-28-STAIR");
+    expect(withC40.topCandidates[1]!.structuralVerdict).toBe("adaptable");
+    expect(withC40.topCandidates[1]!.pricingReadiness).toBe("requires_resource_update");
   });
 
   it("2. Distinguishes Marble Stairs, Handrail, Precast Stairs, Concrete Supply-Only & Parent-Header Stairs", () => {
@@ -108,7 +110,7 @@ describe("Adaptable BOQ Matching Plan (Dec 5 Spec)", () => {
       templates: allTemplates,
     });
     expect(parentInherited.profile.elementType).toBe("stairs");
-    expect(parentInherited.topCandidates[0]!.templateCode).toBe("03-30-28-STAIR");
+    expect(parentInherited.topCandidates[0]!.templateCode).toBe("03-30-29-STRC");
   });
 
   it("3. Handles UOM basis (m2 vs m3 -> needs_clarification), C35/45 vs 35 MPa, Full-Library Search & Company Isolation", () => {

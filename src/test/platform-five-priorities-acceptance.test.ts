@@ -36,7 +36,7 @@ describe("Dec 6 Five-Priority Platform Plan Acceptance Suite", () => {
       templates,
     });
     const top = match.topCandidates[0]!;
-    expect(top.templateCode).toBe("03-30-28-STAIR");
+    expect(top.templateCode).toBe("03-30-29-STRC");
 
     const decision = resolveTwoAxisComparisonDecision({
       candidate: top,

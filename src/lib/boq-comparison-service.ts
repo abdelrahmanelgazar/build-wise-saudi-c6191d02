@@ -9,6 +9,10 @@ import { getAllBreakdownTemplates, type BreakdownTemplate } from "./breakdown-li
 import {
   extractBoqEngineeringProfile,
   matchBoqItemToTemplates,
+  normalizeArabicText,
+  workFamilyForElement,
+  type EngineeringElementType,
+  type BoqEngineeringProfile,
   scoreTemplateCompatibility,
   type BoqMatchCandidate,
   type PricingReadiness,
@@ -122,6 +126,9 @@ export interface ComparisonItemRecord {
   ownerUnit: string;
   ownerQuantity: number;
   ownerSpec: string;
+  engineeringProfile?: BoqEngineeringProfile;
+  classificationOverride?: EngineeringElementType;
+  classificationReason?: string;
   sectionName: string;
   matchStatus: BoqComparisonMatchStatus;
   proposedCandidateId: string | null;
@@ -400,6 +407,7 @@ export function searchAuthorizedTemplatesForItem(params: {
   ownerUnit: string;
   sectionName?: string | null;
   query: string;
+  elementOverride?: EngineeringElementType | undefined;
   page?: number;
   pageSize?: number;
   authorizedCompanyId?: string | null;
@@ -422,12 +430,21 @@ export function searchAuthorizedTemplatesForItem(params: {
     return Boolean(params.authorizedCompanyId && tpl.company_id === params.authorizedCompanyId);
   });
 
-  const q = params.query.trim().toLowerCase();
+  const q = normalizeArabicText(params.query);
+  const synonyms = [
+    ["سلالم", "سلم", "درج", "stairs", "staircase"],
+    ["خرسانه", "concrete"],
+    ["حفر", "excavation"],
+    ["ردم", "backfill"],
+    ["سيراميك", "ceramic"],
+    ["ابواب", "باب", "doors", "door"],
+  ];
+  const queryTerms = synonyms.find((group) => group.includes(q)) ?? [q];
   const filtered = q
     ? permitted.filter((t) =>
-        `${t.code} ${t.division} ${t.title_ar} ${t.title_en} ${t.description_ar} ${t.unit}`
-          .toLowerCase()
-          .includes(q),
+        queryTerms.some((term) => normalizeArabicText(
+          `${t.code} ${t.division} ${t.title_ar} ${t.title_en} ${t.description_ar} ${t.description_en ?? ""} ${t.unit}`,
+        ).includes(term)),
       )
     : permitted;
 
@@ -436,6 +453,11 @@ export function searchAuthorizedTemplatesForItem(params: {
     unit: params.ownerUnit,
     parentDescription: params.sectionName ?? null,
   });
+  if (params.elementOverride) {
+    profile.elementType = params.elementOverride;
+    profile.workFamily = workFamilyForElement(params.elementOverride);
+    profile.hasParentConflict = false;
+  }
 
   const scored = filtered
     .map((tpl) => scoreTemplateCompatibility(profile, params.ownerDescription, params.ownerUnit, null, tpl))
@@ -885,6 +907,7 @@ export async function createBoqComparisonBatch(input: CreateComparisonBatchInput
       owner_description: row.description_ar ?? row.description_en ?? "",
       owner_unit: unit,
       owner_quantity: qty,
+      engineering_profile: matchRes.profile,
       owner_spec: matchRes.profile.finishType === "fair_faced" ? "خرسانة وجه أملس (Fair-Faced)" : matchRes.profile.scope,
       section_name: row.section_name ?? "عام",
       match_status: matchStatus,
@@ -966,6 +989,9 @@ function mapItemRow(r: any): ComparisonItemRecord {
     ownerUnit: r.owner_unit ?? "",
     ownerQuantity: Number(r.owner_quantity ?? 0),
     ownerSpec: r.owner_spec ?? "",
+    ...(r.engineering_profile ? { engineeringProfile: r.engineering_profile } : {}),
+    ...(r.classification_override ? { classificationOverride: r.classification_override } : {}),
+    ...(r.classification_reason ? { classificationReason: r.classification_reason } : {}),
     sectionName: r.section_name ?? "",
     matchStatus: r.match_status ?? "NO_MATCH_FOUND",
     proposedCandidateId: r.proposed_candidate_id ?? null,

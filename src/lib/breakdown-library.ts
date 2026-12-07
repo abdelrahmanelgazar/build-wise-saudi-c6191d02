@@ -6,6 +6,8 @@ import { CSI_01_10_ASSEMBLIES } from "./csi-01-10-assemblies";
 import { CSI_REMAINING_WORKS_ASSEMBLIES } from "./csi-remaining-works-assemblies";
 import { CSI_V2_EXPANSION_ASSEMBLIES } from "./csi-v2-expansion-assemblies";
 import { CSI_CONCRETE_ELEMENTS_ASSEMBLIES } from "./csi-concrete-elements-assemblies";
+import { CSI_MULTI_TRADE_EXPANSION_ASSEMBLIES } from "./csi-multi-trade-expansion-assemblies";
+import { CSI_CIVIL_ARCH_EXPANSION_ASSEMBLIES } from "./csi-civil-arch-expansion-assemblies";
 import type { Database } from "@/integrations/supabase/types";
 
 export type BreakdownResourceType = "material" | "labor" | "equipment" | "subcontractor" | "quality_control";
@@ -359,6 +361,8 @@ export const DEFAULT_BREAKDOWN_TEMPLATES: BreakdownTemplate[] = [
   ...CSI_REMAINING_WORKS_ASSEMBLIES,
   ...CSI_V2_EXPANSION_ASSEMBLIES,
   ...CSI_CONCRETE_ELEMENTS_ASSEMBLIES,
+  ...CSI_MULTI_TRADE_EXPANSION_ASSEMBLIES,
+  ...CSI_CIVIL_ARCH_EXPANSION_ASSEMBLIES,
   ...originalTemplates.map(template => ({
     ...template,
     items: template.items.map(item => ({

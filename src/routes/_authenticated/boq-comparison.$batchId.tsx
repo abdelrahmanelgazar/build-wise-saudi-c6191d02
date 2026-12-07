@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -25,6 +25,7 @@ import { estimationClient } from "@/lib/estimation-client";
 import { useActiveProjectId } from "@/lib/active-project";
 import { useLanguage } from "@/lib/i18n";
 import { fmtNumber, fmtSAR } from "@/lib/format";
+import { extractBoqEngineeringProfile, type EngineeringElementType } from "@/lib/boq-matching-engine";
 import {
   applyApprovedComparisonBatch,
   bulkApproveSelectedComparisonItems,
@@ -92,14 +93,20 @@ function BoqComparisonReviewPage() {
 
   const [search, setSearch] = useState("");
   const [sectionFilter, setSectionFilter] = useState("all");
+  const [unitFilter, setUnitFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [conflictsOnly, setConflictsOnly] = useState(false);
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const restoredBatch = useRef<string | null>(null);
+  const savedScroll = useRef(0);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [applying, setApplying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [runningAiChunks, setRunningAiChunks] = useState(false);
   const [libraryQuery, setLibraryQuery] = useState("");
+  const classificationReasonRef = useRef<HTMLInputElement>(null);
+  const [savingClassification, setSavingClassification] = useState(false);
   const [libraryPage, setLibraryPage] = useState(1);
   const [applyConfirmOpen, setApplyConfirmOpen] = useState(false);
   const [breakdownDrawerItem, setBreakdownDrawerItem] = useState<ComparisonItemRecord | null>(null);
@@ -109,6 +116,25 @@ function BoqComparisonReviewPage() {
     staleReturnedCount: number;
     blockedConflictOrMissingCount: number;
   } | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(`boq-comparison-view:${batchId}`);
+      if (saved) {
+        const view = JSON.parse(saved);
+        setSearch(typeof view.search === "string" ? view.search : "");
+        setSectionFilter(typeof view.section === "string" ? view.section : "all");
+        setUnitFilter(typeof view.unit === "string" ? view.unit : "all");
+        setStatusFilter(typeof view.status === "string" ? view.status : "all");
+        setConflictsOnly(view.conflicts === true);
+        setActiveItemId(typeof view.item === "string" ? view.item : null);
+        savedScroll.current = typeof view.scroll === "number" ? view.scroll : 0;
+      }
+    } catch {
+      savedScroll.current = 0;
+    }
+    restoredBatch.current = batchId;
+  }, [batchId]);
 
   const { data: accessibleProjects = [] } = useQuery({
     queryKey: ["accessible_projects_scope"],
@@ -131,6 +157,23 @@ function BoqComparisonReviewPage() {
     },
     enabled: accessibleProjects.length >= 0,
   });
+
+  useEffect(() => {
+    if (restoredBatch.current !== batchId || !summary) return;
+    if (listRef.current) listRef.current.scrollTop = savedScroll.current;
+  }, [batchId, summary]);
+
+  useEffect(() => {
+    if (restoredBatch.current !== batchId || !summary) return;
+    try {
+      sessionStorage.setItem(`boq-comparison-view:${batchId}`, JSON.stringify({
+        search, section: sectionFilter, unit: unitFilter, status: statusFilter,
+        conflicts: conflictsOnly, item: activeItemId, scroll: savedScroll.current,
+      }));
+    } catch {
+      // The comparison remains usable when browser storage is unavailable.
+    }
+  }, [batchId, summary, search, sectionFilter, unitFilter, statusFilter, conflictsOnly, activeItemId]);
 
   const projectRow = useMemo(
     () => accessibleProjects.find((p: any) => p.id === summary?.batch.projectId),
@@ -189,6 +232,7 @@ function BoqComparisonReviewPage() {
     const q = search.trim().toLowerCase();
     return (summary?.items ?? []).filter((item) => {
       if (sectionFilter !== "all" && item.sectionName !== sectionFilter) return false;
+      if (unitFilter !== "all" && item.ownerUnit !== unitFilter) return false;
       if (statusFilter === "stale_needs_re_review") {
         if (item.applyStatus !== "stale_needs_re_review") return false;
       } else if (statusFilter !== "all" && item.reviewDecision !== statusFilter) {
@@ -202,7 +246,7 @@ function BoqComparisonReviewPage() {
         (item.proposedCandidateTitle ?? "").toLowerCase().includes(q)
       );
     });
-  }, [summary?.items, sectionFilter, statusFilter, conflictsOnly, search]);
+  }, [summary?.items, sectionFilter, unitFilter, statusFilter, conflictsOnly, search]);
 
   useEffect(() => {
     if (!summary?.items.length) return;
@@ -213,8 +257,8 @@ function BoqComparisonReviewPage() {
   }, [summary?.items, activeItemId]);
 
   const activeItem = useMemo(
-    () => (summary?.items ?? []).find((i) => i.id === activeItemId) ?? filteredItems[0] ?? null,
-    [summary?.items, activeItemId, filteredItems],
+    () => filteredItems.find((i) => i.id === activeItemId) ?? filteredItems[0] ?? null,
+    [activeItemId, filteredItems],
   );
 
   const markups = useMemo(
@@ -625,6 +669,17 @@ function BoqComparisonReviewPage() {
         </select>
         <select
           className="h-8 rounded border border-border bg-background px-2 text-xs"
+          value={unitFilter}
+          onChange={(e) => setUnitFilter(e.target.value)}
+          aria-label={isEn ? "Unit of measurement" : "وحدة القياس"}
+        >
+          <option value="all">{isEn ? "All Units" : "جميع وحدات القياس"}</option>
+          {Array.from(new Set((summary?.items ?? []).map((item) => item.ownerUnit).filter(Boolean))).sort().map((unit) => (
+            <option key={unit} value={unit}>{unit}</option>
+          ))}
+        </select>
+        <select
+          className="h-8 rounded border border-border bg-background px-2 text-xs"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
         >
@@ -635,6 +690,21 @@ function BoqComparisonReviewPage() {
           <option value="deferred">{isEn ? "Deferred" : "مؤجلة"}</option>
           <option value="stale_needs_re_review">{isEn ? "Stale / Changed Price" : "متغيّر السعر"}</option>
         </select>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 text-[11px]"
+          disabled={!filteredItems.some((item) => item.reviewDecision === "pending_decision")}
+          onClick={() => {
+            const currentIndex = filteredItems.findIndex((item) => item.id === activeItemId);
+            const ordered = [...filteredItems.slice(currentIndex + 1), ...filteredItems.slice(0, currentIndex + 1)];
+            const next = ordered.find((item) => item.reviewDecision === "pending_decision");
+            if (next) setActiveItemId(next.id);
+          }}
+        >
+          {isEn ? "Next pending item" : "التالي بحاجة إلى مراجعة"}
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -662,7 +732,16 @@ function BoqComparisonReviewPage() {
               <span>{isEn ? "Owner BOQ Sheet Order" : "بنود المالك حسب ترتيب الورقة"} ({filteredItems.length})</span>
             </CardTitle>
           </CardHeader>
-          <CardContent className="p-2 max-h-[600px] overflow-y-auto space-y-1.5">
+          <CardContent ref={listRef} onScroll={(event) => {
+            savedScroll.current = event.currentTarget.scrollTop;
+            try {
+              const key = `boq-comparison-view:${batchId}`;
+              const view = JSON.parse(sessionStorage.getItem(key) ?? "{}");
+              sessionStorage.setItem(key, JSON.stringify({ ...view, scroll: savedScroll.current }));
+            } catch {
+              // Scrolling works even if browser storage is unavailable.
+            }
+          }} className="p-2 max-h-[600px] overflow-y-auto space-y-1.5">
             {filteredItems.map((item) => {
               const isSelected = activeItem?.id === item.id;
               const isChecked = checkedIds.has(item.id);
@@ -874,12 +953,61 @@ function BoqComparisonReviewPage() {
                       className="h-7 flex-1 text-[11px]"
                     />
                   </div>
-                  {libraryQuery.trim().length > 0 && (() => {
+                  {(() => {
+                    const currentType = (activeItem.engineeringProfile ?? extractBoqEngineeringProfile({
+                      descriptionAr: activeItem.ownerDescription,
+                      parentDescription: activeItem.sectionName,
+                      unit: activeItem.ownerUnit,
+                    })).elementType;
+                    const options = {
+                      stairs: ["سلالم", "Stairs"], stairs_finish: ["تكسية درج", "Stair finishes"],
+                      handrail: ["درابزين", "Handrail"], wood_door: ["باب خشبي", "Wood door"],
+                      metal_door: ["باب معدني", "Metal door"], excavation: ["حفر", "Excavation"],
+                      backfill: ["ردم", "Backfill"], masonry: ["مبانٍ", "Masonry"],
+                      slab: ["بلاطة", "Slab"], finishing: ["تشطيبات", "Finishes"],
+                    } as const;
+                    return <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <Input ref={classificationReasonRef} key={activeItem.id} placeholder={isEn ? "Reason for changing classification" : "سبب تغيير التصنيف"}
+                        aria-label={isEn ? "Classification reason" : "سبب تغيير التصنيف"}
+                        defaultValue={activeItem.classificationReason ?? ""} />
+                      <select className="rounded border bg-background p-1"
+                        aria-label={isEn ? "Classification for library search" : "تصنيف البند للبحث في المكتبة"}
+                        disabled={savingClassification || activeItem.applyStatus === "applied"}
+                        value={activeItem.classificationOverride ?? ""}
+                        onChange={async (event) => {
+                          const value = event.target.value;
+                          const reason = classificationReasonRef.current?.value.trim();
+                          if (!reason) {
+                            toast.error(isEn ? "Enter the reason first" : "اكتب سبب تعديل التصنيف أولاً");
+                            return;
+                          }
+                          setSavingClassification(true);
+                          try {
+                            const { data, error } = await estimationClient.from("boq_comparison_items")
+                              .update({ classification_override: value || null, classification_reason: reason } as any)
+                              .eq("id", activeItem.id).eq("batch_id", batchId)
+                              .eq("updated_at", activeItem.updatedAt).neq("apply_status", "applied").select("id").single();
+                            if (error || !data) throw new Error(error?.message ?? "Classification changed");
+                            setLibraryPage(1);
+                            await refetch();
+                          } catch {
+                            toast.error(isEn ? "Could not save classification. Refresh and retry." : "تعذّر حفظ التصنيف. حدّث الصفحة وحاول مجدداً.");
+                          } finally {
+                            setSavingClassification(false);
+                          }
+                        }}>
+                        <option value="">{isEn ? "Detected" : "التصنيف المستنتج"} · {options[currentType as keyof typeof options]?.[isEn ? 1 : 0] ?? currentType}</option>
+                        {Object.entries(options).map(([key, label]) => <option key={key} value={key}>{label[isEn ? 1 : 0]}</option>)}
+                      </select>
+                    </div>;
+                  })()}
+                  {(libraryQuery.trim().length > 0 || activeItem.classificationOverride) && (() => {
                     const searchRes = searchAuthorizedTemplatesForItem({
                       ownerDescription: activeItem.ownerDescription,
                       ownerUnit: activeItem.ownerUnit,
                       sectionName: activeItem.sectionName,
                       query: libraryQuery,
+                      elementOverride: activeItem.classificationOverride,
                       page: libraryPage,
                       pageSize: 6,
                     });

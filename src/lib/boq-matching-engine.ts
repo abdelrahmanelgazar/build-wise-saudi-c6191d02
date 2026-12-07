@@ -12,12 +12,16 @@ import { csiDivisionCode } from "./csi-divisions";
 import { normalizeArabicNumerals } from "./quote-document-extractor";
 import { previewUomConversion, resolveCanonicalUom } from "./uom-registry";
 
-export const ENGINEERING_DICTIONARY_VERSION = "eng-dict-2026.12.05";
+export const ENGINEERING_DICTIONARY_VERSION = "eng-dict-2026.12.07";
 
 export type EngineeringElementType =
   | "stairs"
   | "stairs_finish"
   | "handrail"
+  | "wood_door"
+  | "metal_door"
+  | "excavation"
+  | "backfill"
   | "ramp"
   | "retaining_wall"
   | "raft_foundation"
@@ -42,6 +46,8 @@ export type WorkFamily =
   | "waterproofing"
   | "mep"
   | "site_general"
+  | "openings"
+  | "earthwork"
   | "unknown";
 
 export type ExecutionScope = "supply_and_install" | "supply_only" | "install_only";
@@ -114,7 +120,7 @@ export interface BoqItemMatchResult {
   summaryReason: string;
 }
 
-function normalizeArabicText(raw: string): string {
+export function normalizeArabicText(raw: string): string {
   return normalizeArabicNumerals(raw)
     .toLowerCase()
     .replace(/[أإآ]/g, "ا")
@@ -138,6 +144,10 @@ export function isEligibleForBoqMatching(item: {
 }
 
 function detectElementFromText(normText: string): EngineeringElementType {
+  if (/(?:باب|ابواب)\s*(?:من\s*)?خشب|\b(?:wood(?:en)?|timber)\s+doors?\b/i.test(normText)) return "wood_door";
+  if (/(?:باب|ابواب)\s*(?:من\s*)?(?:معدن|حديد|فولاذ)|\b(?:metal|steel)\s+doors?\b/i.test(normText)) return "metal_door";
+  if (/(?:^|\s)(?:ال)?حفر(?:\s|$)|\bexcavat(?:ion|ing|e)\b/i.test(normText)) return "excavation";
+  if (/(?:^|\s)(?:ال)?ردم(?:\s|$)|\bbackfill(?:ing)?\b/i.test(normText)) return "backfill";
   // 1. Handrails / Balustrades take priority over generic "stairs" even when "درج" appears in "درابزين درج"
   if (/(درابزين|سياج\s*درج|handrail|balustrade|guard\s*rail|railing)/i.test(normText)) {
     return "handrail";
@@ -190,8 +200,14 @@ function detectElementFromText(normText: string): EngineeringElementType {
   return "unknown";
 }
 
-function workFamilyForElement(el: EngineeringElementType): WorkFamily {
+export function workFamilyForElement(el: EngineeringElementType): WorkFamily {
   switch (el) {
+    case "wood_door":
+    case "metal_door":
+      return "openings";
+    case "excavation":
+    case "backfill":
+      return "earthwork";
     case "stairs":
     case "ramp":
     case "retaining_wall":
@@ -301,7 +317,7 @@ export function extractBoqEngineeringProfile(params: {
 
   const explicitExclusions: string[] = [];
   if (
-    /(بدون\s*حديد|غير\s*شامل\s*(?:ال)?حديد|استثناء\s*(?:ال)?تسليح|rebar\s*excluded|without\s*rebar|excl\.?\s*rebar)/i.test(
+    /(بدون\s*حديد|غير\s*شامل\s*(?:ال)?حديد|عدا\s*(?:ال)?(?:حديد|تسليح)|استثناء\s*(?:ال)?تسليح|rebar\s*excluded|without\s*rebar|excl\.?\s*rebar)/i.test(
       combined,
     )
   ) {
@@ -513,6 +529,9 @@ export function scoreTemplateCompatibility(
       structuralBlocker = true;
       conflicts.push("نموذج جزئي: يستثني حديد التسليح والشدات بينما البند خرسانة مسلحة كاملة");
     } else {
+      needsClarification = true;
+      requiresResourceUpdate = true;
+      adaptationActions.push("مراجعة نطاق التسليح وإضافة تكلفته أو توثيق قياسه ببند مستقل");
       conflicts.push("النموذج يستثني حديد التسليح بينما البند خرسانة مسلحة");
     }
   }

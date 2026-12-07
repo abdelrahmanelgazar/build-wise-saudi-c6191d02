@@ -9,7 +9,9 @@ import {
 } from "../lib/excel-roundtrip";
 import { scopeRowsByTender } from "../lib/tender-pricing-scope";
 import { CSI_V2_EXPANSION_ASSEMBLIES } from "../lib/csi-v2-expansion-assemblies";
-import { calculateBreakdownCost, DEFAULT_BREAKDOWN_TEMPLATES } from "../lib/breakdown-library";
+import { CSI_MULTI_TRADE_EXPANSION_ASSEMBLIES } from "../lib/csi-multi-trade-expansion-assemblies";
+import { CSI_CIVIL_ARCH_EXPANSION_ASSEMBLIES } from "../lib/csi-civil-arch-expansion-assemblies";
+import { calculateBreakdownCost, calculateLibraryDirectCost, DEFAULT_BREAKDOWN_TEMPLATES } from "../lib/breakdown-library";
 
 describe("V2 Excel Roundtrip, Diff & Carry-Forward Detection", () => {
   it("computes deterministic SHA-256 hex digest for workbook buffer", async () => {
@@ -114,6 +116,28 @@ describe("Per-Tender Pricing Isolation & CSI V2 Expansion", () => {
       const calc = calculateBreakdownCost(tpl);
       expect(calc.directUnitCost).toBeGreaterThan(0);
       expect(calc.unitSellingPrice).toBeGreaterThanOrEqual(calc.directUnitCost);
+    }
+  });
+
+  it("includes curated Multi-Trade STR/ARCH/MEP/LC/Elevator expansion assemblies with unique IDs and positive direct costs", () => {
+    expect(CSI_MULTI_TRADE_EXPANSION_ASSEMBLIES.length).toBeGreaterThanOrEqual(35);
+    const ids = DEFAULT_BREAKDOWN_TEMPLATES.map((t) => t.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const screed = DEFAULT_BREAKDOWN_TEMPLATES.find((t) => t.id === "mt-03-screed-protection-7cm");
+    expect(screed).toBeDefined();
+    for (const tpl of CSI_MULTI_TRADE_EXPANSION_ASSEMBLIES) {
+      const direct = calculateLibraryDirectCost(tpl);
+      expect(direct.directUnitCost).toBeGreaterThan(0);
+    }
+  });
+
+  it("includes curated Civil & Architectural deep expansion pack with unique IDs and positive direct costs", () => {
+    expect(CSI_CIVIL_ARCH_EXPANSION_ASSEMBLIES.length).toBeGreaterThanOrEqual(40);
+    const ids = DEFAULT_BREAKDOWN_TEMPLATES.map((t) => t.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const tpl of CSI_CIVIL_ARCH_EXPANSION_ASSEMBLIES) {
+      const direct = calculateLibraryDirectCost(tpl);
+      expect(direct.directUnitCost).toBeGreaterThan(0);
     }
   });
 });
