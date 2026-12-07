@@ -101,13 +101,13 @@ function patchWorksheetCellXml(
   // Check if the cell already exists anywhere in the worksheet
   const escapedRef = cellRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const cellRegex = new RegExp(
-    `<c\\b([^>]*\\br="${escapedRef}"[^>]*)>([\\s\\S]*?)<\\/c>|<c\\b([^>]*\\br="${escapedRef}"[^>]*)\\/>`,
+    `<c\\b([^>]*\\br="${escapedRef}"[^>]*)\\/>|<c\\b([^>]*\\br="${escapedRef}"[^>]*)>([\\s\\S]*?)<\\/c>`,
   );
   const cellMatch = cellRegex.exec(xml);
 
   if (cellMatch) {
-    const attrs = cellMatch[1] ?? cellMatch[3] ?? "";
-    const inner = cellMatch[2] ?? "";
+    const attrs = cellMatch[1] ?? cellMatch[2] ?? "";
+    const inner = cellMatch[3] ?? "";
     const styleMatch = /\bs="([^"]+)"/.exec(attrs);
     const styleAttr = styleMatch ? ` s="${styleMatch[1]}"` : "";
 
@@ -315,7 +315,7 @@ export async function verifyOoxmlOwnerPreservation(params: {
       const allowed = params.allowedCellsBySheetPath.get(name) ?? new Set<string>();
       const cellMap = (xml: string) => {
         const out = new Map<string, string>();
-        const re = /<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>(?:[\s\S]*?<\/c>)?|<c\b[^>]*\br="([A-Z]+\d+)"[^>]*\/>/g;
+        const re = /<c\b[^>]*\br="([A-Z]+\d+)"[^>]*\/>|<c\b[^>]*\br="([A-Z]+\d+)"[^>]*>[\s\S]*?<\/c>/g;
         let m: RegExpExecArray | null;
         while ((m = re.exec(xml)) !== null) {
           out.set((m[1] ?? m[2])!, m[0]);

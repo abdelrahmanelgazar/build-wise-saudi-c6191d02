@@ -27,11 +27,11 @@ export type MvpOperationalGateKey =
   | "ownerOoxmlExport"
   | "comparisonDraftCreate";
 
-const GATE_ENV_KEYS: Record<MvpOperationalGateKey, string> = {
-  pricedBoqBatchWrite: "VITE_PAUSE_PRICED_BOQ_WRITE",
-  ownerOoxmlExport: "VITE_PAUSE_OWNER_EXPORT",
-  comparisonDraftCreate: "VITE_PAUSE_COMPARISON_DRAFTS",
-};
+function readGateEnvPauseFlag(gate: MvpOperationalGateKey): string | undefined {
+  if (gate === "pricedBoqBatchWrite") return import.meta.env?.VITE_PAUSE_PRICED_BOQ_WRITE;
+  if (gate === "ownerOoxmlExport") return import.meta.env?.VITE_PAUSE_OWNER_EXPORT;
+  return import.meta.env?.VITE_PAUSE_COMPARISON_DRAFTS;
+}
 
 /**
  * Operational kill-switches (MVP Release Plan — Monitoring & Rollback):
@@ -39,8 +39,7 @@ const GATE_ENV_KEYS: Record<MvpOperationalGateKey, string> = {
  * while keeping preview and read-only access intact.
  */
 export function isMvpOperationalGateEnabled(gate: MvpOperationalGateKey): boolean {
-  const envKey = GATE_ENV_KEYS[gate];
-  const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env?.[envKey];
+  const envVal = readGateEnvPauseFlag(gate);
   if (envVal === "1" || envVal === "true") return false;
   const saved = readWorkspaceSetting(`mvp_gate_pause:${gate}`);
   if (saved === "1" || saved === "true") return false;
