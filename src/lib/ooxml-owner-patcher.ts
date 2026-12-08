@@ -13,7 +13,12 @@ import {
   type OwnerDeliveryMode,
   type WritebackRowInput,
 } from "./excel-roundtrip";
+import { computeFileSha256 } from "./excel-roundtrip";
 import { isMvpOperationalGateEnabled } from "./workspace-settings";
+import {
+  processSheetTotalsAndSummaryInZip,
+  type SheetTotalsPreviewReport,
+} from "./ooxml-sheet-totals";
 
 function escapeXml(text: string): string {
   return text
@@ -285,6 +290,7 @@ export async function verifyOoxmlOwnerPreservation(params: {
   allowedCellsBySheetPath: Map<string, Set<string>>;
   mode: OwnerDeliveryMode;
   extraForbiddenTokens?: string[] | undefined;
+  allowSummarySheet?: boolean | undefined;
 }): Promise<OoxmlPreservationReport> {
   const origZip = await JSZip.loadAsync(params.originalBytes);
   const patchedZip = await JSZip.loadAsync(params.patchedBytes);
@@ -334,7 +340,10 @@ export async function verifyOoxmlOwnerPreservation(params: {
         }
       }
       if (changedRefs.length > 0) changedCellsBySheet[name] = changedRefs;
-    } else if (name !== "xl/workbook.xml") {
+    } else if (
+      name !== "xl/workbook.xml" &&
+      !(params.allowSummarySheet && (name === "[Content_Types].xml" || name === "xl/_rels/workbook.xml.rels"))
+    ) {
       const origBuf = await origEntry.async("uint8array");
       const patchedBuf = await patchedEntry.async("uint8array");
       if (origBuf.length !== patchedBuf.length || origBuf.some((v, i) => v !== patchedBuf[i])) {
@@ -355,7 +364,10 @@ export async function verifyOoxmlOwnerPreservation(params: {
 
   if (params.mode === "owner_only") {
     const countSheets = (wb: string | undefined) => (wb?.match(/<sheet\b/g) ?? []).length;
-    if (countSheets(origWbXml) !== countSheets(patchedWbXml)) {
+    const origSheets = countSheets(origWbXml);
+    const patchedSheets = countSheets(patchedWbXml);
+    const allowedExtra = params.allowSummarySheet ? 1 : 0;
+    if (patchedSheets > origSheets + allowedExtra || patchedSheets < origSheets) {
       structuralDiffs.push("extra_sheet_added_in_owner_only");
     }
     const forbidden = [
@@ -396,6 +408,16 @@ export async function verifyOoxmlOwnerPreservation(params: {
  * only authorized pricing cells in the original workbook archive, optionally
  * appending `Rate_Analysis_Appendix` or `Direct_Cost_Summary`.
  */
+export interface OwnerExportReceipt {
+  originalSha256: string;
+  outputSha256: string;
+  mode: OwnerDeliveryMode;
+  completeSheetTotalsAndSummary: boolean;
+  reconciliationPassed: boolean;
+  summarySheetName: string | null;
+  baseProjectTotal: number | null;
+}
+
 export async function buildOoxmlPreservedOwnerWorkbook(params: {
   originalWorkbookB64: string;
   rows: WritebackRowInput[];
@@ -404,12 +426,16 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
   markupsByItemId?: Map<string, MarkupSettings>;
   paRawRowsByItemId?: Map<string, Array<ResourceCostInput & { description_ar?: string; unit?: string }>>;
   mode: OwnerDeliveryMode;
+  completeSheetTotalsAndSummary?: boolean | undefined;
+  summaryPlacementOverrides?: Record<string, string> | undefined;
 }): Promise<{
   bytes: Uint8Array;
   updatedCells: number;
   preservedFormulaCells: number;
   appendixRowsCount: number;
   preservation: OoxmlPreservationReport;
+  sheetTotalsReport?: SheetTotalsPreviewReport | undefined;
+  receipt?: OwnerExportReceipt | undefined;
 }> {
   if (!isMvpOperationalGateEnabled("ownerOoxmlExport")) {
     throw new Error("OPERATIONAL_GATE_PAUSED: تم إيقاف تصدير ملف المالك مؤقتاً بقرار التشغيل.");
@@ -421,6 +447,7 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
 
   const sheetXmlCache = new Map<string, string>();
   const allowedCellsBySheetPath = new Map<string, Set<string>>();
+  const resolvedLineTotalsByRowId = new Map<string, { rate: number; total: number }>();
   let updatedCells = 0;
   let preservedFormulaCells = 0;
 
@@ -444,6 +471,7 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
       params.paItemsByItemId,
       params.markupsByItemId,
     );
+    resolvedLineTotalsByRowId.set(row.id, { rate: cleanRate, total: cleanTotal });
 
     if (row.rate_cell_ref) {
       allowed.add(row.rate_cell_ref);
@@ -556,12 +584,30 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
     await appendSheetToOoxmlZip(zip, "Rate_Analysis_Appendix", ws);
   }
 
+  let sheetTotalsReport: SheetTotalsPreviewReport | undefined;
+  const shouldRunSheetTotals =
+    Boolean(params.completeSheetTotalsAndSummary) && isMvpOperationalGateEnabled("ownerSheetTotalsAndSummary");
+
+  if (shouldRunSheetTotals) {
+    sheetTotalsReport = await processSheetTotalsAndSummaryInZip({
+      zip,
+      sheetPaths,
+      rows: params.rows,
+      resolvedLineTotalsByRowId,
+      placementOverrides: params.summaryPlacementOverrides,
+      appendSheetFn: appendSheetToOoxmlZip,
+      writeChanges: true,
+      allowedCellsBySheetPath,
+    });
+  }
+
   const outBytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
   const preservation = await verifyOoxmlOwnerPreservation({
     originalBytes,
     patchedBytes: outBytes,
     allowedCellsBySheetPath,
     mode: params.mode,
+    allowSummarySheet: Boolean(shouldRunSheetTotals && sheetTotalsReport?.summaryAction === "created_new"),
   });
 
   if (params.mode === "owner_only" && !preservation.preserved) {
@@ -574,12 +620,25 @@ export async function buildOoxmlPreservedOwnerWorkbook(params: {
     );
   }
 
+  const originalSha256 = await computeFileSha256(originalBytes.buffer as ArrayBuffer);
+  const outputSha256 = await computeFileSha256(outBytes.buffer as ArrayBuffer);
+
   return {
     bytes: outBytes,
     updatedCells,
     preservedFormulaCells,
     appendixRowsCount,
     preservation,
+    sheetTotalsReport,
+    receipt: {
+      originalSha256,
+      outputSha256,
+      mode: params.mode,
+      completeSheetTotalsAndSummary: shouldRunSheetTotals,
+      reconciliationPassed: sheetTotalsReport ? sheetTotalsReport.reconciliationPassed : preservation.preserved,
+      summarySheetName: sheetTotalsReport?.summarySheetName ?? null,
+      baseProjectTotal: sheetTotalsReport?.baseProjectTotal ?? null,
+    },
   };
 }
 

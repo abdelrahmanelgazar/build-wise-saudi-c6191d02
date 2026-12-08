@@ -3,7 +3,7 @@ import * as XLSX from "xlsx";
 import { expect, it } from "vitest";
 import { matchBoqItemToTemplates } from "@/lib/boq-matching-engine";
 
-const workbookPath = process.env.TAQDIRI_REVIEW_WORKBOOK;
+const workbookPath = process.env["TAQDIRI_REVIEW_WORKBOOK"];
 
 it.skipIf(!workbookPath)("ranks twenty actual civil BOQ rows without modifying their source", () => {
   const workbook = XLSX.read(readFileSync(workbookPath!), { type: "buffer" });

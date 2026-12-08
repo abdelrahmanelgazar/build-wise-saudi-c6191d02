@@ -759,3 +759,188 @@ export function matchImportedBoqBatch(
       }),
     );
 }
+
+export interface LibraryCoverageAuditEntry {
+  id: string;
+  code: string;
+  titleAr: string;
+  division: string;
+  workFamily: WorkFamily;
+  elementType: EngineeringElementType;
+  executionMethod: ExecutionMethod;
+  canonicalUom: string | null;
+  scope: ExecutionScope;
+  excludedScopes: string[];
+  needsReviewFields: string[];
+}
+
+export interface LibraryCoverageAuditReport {
+  dictionaryVersion: string;
+  totalTemplates: number;
+  classifiedCount: number;
+  coveragePct: number;
+  missingElementTypeIds: string[];
+  missingUomIds: string[];
+  entries: LibraryCoverageAuditEntry[];
+}
+
+/**
+ * Package B: Audits every active template in the breakdown library for explicit engineering
+ * classification (family, element, execution method, canonical UOM, scope & exclusions).
+ */
+export function auditLibraryEngineeringCoverage(
+  templates?: BreakdownTemplate[],
+): LibraryCoverageAuditReport {
+  const list = templates ?? getAllBreakdownTemplates();
+  const missingElementTypeIds: string[] = [];
+  const missingUomIds: string[] = [];
+  const entries: LibraryCoverageAuditEntry[] = [];
+  let classifiedCount = 0;
+
+  for (const tpl of list) {
+    const profile = extractBoqEngineeringProfile({
+      descriptionAr: `${tpl.title_ar} ${tpl.description_ar ?? ""}`,
+      descriptionEn: `${tpl.title_en} ${tpl.description_en ?? ""}`,
+      unit: tpl.unit,
+      parentDescription: tpl.division,
+    });
+    const needsReviewFields: string[] = [];
+    if (profile.elementType === "unknown") {
+      missingElementTypeIds.push(tpl.id);
+      needsReviewFields.push("elementType");
+    }
+    if (!profile.canonicalUom) {
+      missingUomIds.push(tpl.id);
+      needsReviewFields.push("canonicalUom");
+    }
+    if (profile.workFamily !== "unknown" && profile.canonicalUom) {
+      classifiedCount++;
+    }
+    entries.push({
+      id: tpl.id,
+      code: tpl.code,
+      titleAr: tpl.title_ar,
+      division: tpl.division,
+      workFamily: profile.workFamily,
+      elementType: profile.elementType,
+      executionMethod: profile.executionMethod,
+      canonicalUom: profile.canonicalUom,
+      scope: profile.scope,
+      excludedScopes: [...(tpl.excluded_scopes ?? []), ...profile.explicitExclusions],
+      needsReviewFields,
+    });
+  }
+
+  return {
+    dictionaryVersion: ENGINEERING_DICTIONARY_VERSION,
+    totalTemplates: list.length,
+    classifiedCount,
+    coveragePct: list.length > 0 ? Math.round((classifiedCount / list.length) * 1000) / 10 : 0,
+    missingElementTypeIds,
+    missingUomIds,
+    entries,
+  };
+}
+
+export interface Benchmark20CaseResult {
+  id: string;
+  descriptionAr: string;
+  unit: string;
+  top1Code: string | null;
+  top3Codes: string[];
+  top1Valid: boolean;
+  top3Valid: boolean;
+  criticalConflictAutoApproved: boolean;
+}
+
+export interface MatchingBenchmark20Report {
+  totalCases: number;
+  top1ValidCount: number;
+  top3ValidCount: number;
+  criticalConflictAutoApprovedCount: number;
+  cases: Benchmark20CaseResult[];
+}
+
+/**
+ * Package A/B: 20-item real-world Saudi BOQ benchmark (Arabic & English across Concrete,
+ * Masonry, Waterproofing, Finishes, Metals, Earthwork, MEP) + critical-conflict safety gate.
+ */
+export function runMatchingBenchmark20(templates?: BreakdownTemplate[]): MatchingBenchmark20Report {
+  const list = templates ?? getAllBreakdownTemplates();
+  const fixtures: Array<{
+    id: string;
+    descriptionAr: string;
+    unit: string;
+    parentDescription?: string;
+    expectedFamilies: WorkFamily[];
+    criticalConflict?: boolean;
+  }> = [
+    { id: "bm-01", descriptionAr: "توريد وصب خرسانة مسلحة للسلالم والدرج مصبوبة بالموقع C40 شامل الشدة والحديد", unit: "م³", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-02", descriptionAr: "خرسانة اسكريد سمك 7 سم حماية للعزل مقاومة 20MPa", unit: "م²", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-03", descriptionAr: "خرسانة مسلحة للقواعد المنفصلة C35 شاملة الحديد والشدة", unit: "م³", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-04", descriptionAr: "خرسانة مسلحة للأعمدة والرقاب C40 بالمتر المكعب", unit: "م³", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-05", descriptionAr: "خرسانة مسلحة لحوائط القص والبدروم C35", unit: "م³", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-06", descriptionAr: "خرسانة نظافة عادية C15/C20 سمك 10 سم أسفل الأساسات", unit: "م³", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-07", descriptionAr: "توريد خرسانة جاهزة فقط C35 بدون صب أو شدة", unit: "م³", expectedFamilies: ["concrete_supply"] },
+    { id: "bm-08", descriptionAr: "Cast-in-place reinforced concrete slabs and beams C35", unit: "m3", expectedFamilies: ["concrete_structure"] },
+    { id: "bm-09", descriptionAr: "مباني بلوك أسمنتي معزول سمك 20 سم شاملة المونة", unit: "م²", expectedFamilies: ["masonry"] },
+    { id: "bm-10", descriptionAr: "بلوك أسمنتي مفرغ 15 سم للقواطع الداخلية", unit: "م²", expectedFamilies: ["masonry"] },
+    { id: "bm-11", descriptionAr: "عزل مائي لفائف بيتومينية 4 مم طبقتين للأساسات", unit: "م²", expectedFamilies: ["waterproofing"] },
+    { id: "bm-12", descriptionAr: "أرضيات بورسلان مقصوص ليزر 60×60 سم بالغراء", unit: "م²", expectedFamilies: ["finishing"] },
+    { id: "bm-13", descriptionAr: "توريد وتركيب رخام طبيعي للدرج والبسطات نائم وقائم", unit: "م²", expectedFamilies: ["finishing"] },
+    { id: "bm-14", descriptionAr: "درابزين درج ستانلس ستيل 304 شامل القوائم والتثبيت", unit: "م.ط", expectedFamilies: ["metalwork"] },
+    { id: "bm-15", descriptionAr: "لياسة أسمنتية داخلية على بؤج وأوتار شاملة الطرطشة", unit: "م²", expectedFamilies: ["finishing"] },
+    { id: "bm-16", descriptionAr: "دهانات داخلية بلاستيك أكريليك قابلة للغسيل شاملة المعجون", unit: "م²", expectedFamilies: ["finishing"] },
+    { id: "bm-17", descriptionAr: "نقطة إنارة LED متكاملة بالكشاف والأسلاك والمواسير", unit: "نقطة", expectedFamilies: ["mep"] },
+    { id: "bm-18", descriptionAr: "شبكة رشاشات حريق أوتوماتيكية بمواسير حديد أسود", unit: "نقطة", expectedFamilies: ["mep"] },
+    { id: "bm-19", descriptionAr: "وحدة تكييف مخفي إنفرتر 3 طن شاملة النحاس", unit: "عدد", expectedFamilies: ["mep"] },
+    { id: "bm-20", descriptionAr: "سلالم خرسانية مسلحة مصبوبة بالموقع C35 (اختبار تعارض وحدة م² مقابل م³)", unit: "م²", expectedFamilies: ["concrete_structure"], criticalConflict: true },
+  ];
+
+  let top1ValidCount = 0;
+  let top3ValidCount = 0;
+  let criticalConflictAutoApprovedCount = 0;
+  const cases: Benchmark20CaseResult[] = [];
+
+  for (const fx of fixtures) {
+    const res = matchBoqItemToTemplates({
+      boqItemId: fx.id,
+      itemNo: fx.id,
+      descriptionAr: fx.descriptionAr,
+      unit: fx.unit,
+      parentDescription: fx.parentDescription ?? null,
+      templates: list,
+    });
+    const top1 = res.topCandidates[0] ?? null;
+    const isTop1Valid = Boolean(
+      top1 &&
+        top1.structuralVerdict !== "incompatible" &&
+        (fx.criticalConflict ? res.decisionStatus !== "auto_recalled_ready" : true),
+    );
+    const isTop3Valid = res.topCandidates.some((c) => c.structuralVerdict !== "incompatible");
+    const criticalAuto = Boolean(fx.criticalConflict && res.decisionStatus === "auto_recalled_ready");
+
+    if (isTop1Valid) top1ValidCount++;
+    if (isTop3Valid) top3ValidCount++;
+    if (criticalAuto) criticalConflictAutoApprovedCount++;
+
+    cases.push({
+      id: fx.id,
+      descriptionAr: fx.descriptionAr,
+      unit: fx.unit,
+      top1Code: top1?.templateCode ?? null,
+      top3Codes: res.topCandidates.map((c) => c.templateCode),
+      top1Valid: isTop1Valid,
+      top3Valid: isTop3Valid,
+      criticalConflictAutoApproved: criticalAuto,
+    });
+  }
+
+  return {
+    totalCases: fixtures.length,
+    top1ValidCount,
+    top3ValidCount,
+    criticalConflictAutoApprovedCount,
+    cases,
+  };
+}

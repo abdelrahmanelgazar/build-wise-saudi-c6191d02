@@ -151,6 +151,7 @@ function BoqPage() {
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
   const [creatingComparison, setCreatingComparison] = useState(false);
+  const [completeSheetTotalsAndSummary, setCompleteSheetTotalsAndSummary] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeSheet, setActiveSheet] = useState<string>(() => {
     const saved = readWorkspaceViewState<BoqViewState>({
@@ -667,6 +668,21 @@ function BoqPage() {
               <DropdownMenuContent align="end">
                 {latestExcelVersion?.original_workbook_b64 && rows.every(row => !(row.rate_cell_ref || row.total_cell_ref) || row.excel_version_id === latestExcelVersion.id) && (
                   <>
+                    <div
+                      className="px-2 py-1.5 text-xs border-b border-border/60 mb-1 flex items-center gap-2 select-none cursor-pointer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCompleteSheetTotalsAndSummary((v) => !v);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={completeSheetTotalsAndSummary}
+                        onChange={(e) => setCompleteSheetTotalsAndSummary(e.target.checked)}
+                      />
+                      <span className="font-medium">استكمال إجماليات الأوراق وربطها بملخص المشروع</span>
+                    </div>
                     <DropdownMenuItem
                       onClick={async () => {
                         try {
@@ -678,9 +694,13 @@ function BoqPage() {
                             paItemsByItemId: paRates.grouped,
                             markupsByItemId: paRates.markupBy,
                             mode: "owner_only",
+                            completeSheetTotalsAndSummary,
                           });
+                          const summaryNote = res.sheetTotalsReport
+                            ? ` · ${res.sheetTotalsReport.summarySheetName}: ${res.sheetTotalsReport.baseProjectTotal.toLocaleString()}`
+                            : "";
                           toast.success(
-                            `تم تصدير مقايسة المالك فقط مع حفظ التنسيق والطباعة (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة)`,
+                            `تم تصدير مقايسة المالك فقط مع حفظ التنسيق والطباعة (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة${summaryNote})`,
                           );
                         } catch (err: any) {
                           toast.error(err?.message || "تعذر التصدير داخل القالب الأصلي");
@@ -703,6 +723,7 @@ function BoqPage() {
                             markupsByItemId: paRates.markupBy,
                             paRawRowsByItemId: paRates.grouped as any,
                             mode,
+                            completeSheetTotalsAndSummary,
                           });
                           toast.success(
                             `تم تصدير مقايسة المالك + الملحق مع حفظ تنسيق المالك (${res.appendixRowsCount} سطر ملحق)`,

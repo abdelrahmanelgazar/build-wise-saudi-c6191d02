@@ -25,11 +25,13 @@ export async function writeWorkspaceSetting(key: string, value: string) {
 export type MvpOperationalGateKey =
   | "pricedBoqBatchWrite"
   | "ownerOoxmlExport"
-  | "comparisonDraftCreate";
+  | "comparisonDraftCreate"
+  | "ownerSheetTotalsAndSummary";
 
 function readGateEnvPauseFlag(gate: MvpOperationalGateKey): string | undefined {
   if (gate === "pricedBoqBatchWrite") return import.meta.env?.["VITE_PAUSE_PRICED_BOQ_WRITE"];
   if (gate === "ownerOoxmlExport") return import.meta.env?.["VITE_PAUSE_OWNER_EXPORT"];
+  if (gate === "ownerSheetTotalsAndSummary") return import.meta.env?.["VITE_PAUSE_SHEET_TOTALS_SUMMARY"];
   return import.meta.env?.["VITE_PAUSE_COMPARISON_DRAFTS"];
 }
 
