@@ -713,6 +713,38 @@ export function linkParents(rows: ParsedRow[]) {
   return prepared;
 }
 
+function checkImportRequest(
+  step: string,
+  result: { error: { message: string }; status?: number } | { error: null; status?: number },
+) {
+  if (!result.error) return;
+  const message = result.error.message;
+  const detail = result.status === 413
+    ? "حجم الطلب تجاوز الحد الذي يقبله الخادم."
+    : result.status === 0 || /failed to fetch|networkerror|load failed/i.test(message)
+      ? "لم يصل رد من خادم البيانات. تحقق من الاتصال وراجع جدول الكميات قبل إعادة المحاولة."
+      : message;
+  throw new Error(`${step} — ${detail}`);
+}
+
+function* importRowBatches<T>(rows: T[]) {
+  const encoder = new TextEncoder();
+  const maxBytes = 512 * 1024;
+  let batch: T[] = [];
+  let bytes = 2;
+  for (const row of rows) {
+    const rowBytes = encoder.encode(JSON.stringify(row)).byteLength + 1;
+    if (batch.length && (batch.length === 50 || bytes + rowBytes > maxBytes)) {
+      yield batch;
+      batch = [];
+      bytes = 2;
+    }
+    batch.push(row);
+    bytes += rowBytes;
+  }
+  if (batch.length) yield batch;
+}
+
 export function ImportExcelDialog() {
   const [open, setOpen] = useState(false);
   const [fileName, setFileName] = useState<string>("");
@@ -903,8 +935,10 @@ export function ImportExcelDialog() {
   const importMut = useMutation({
     mutationFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const { data: userData } = await estimationClient.auth.getUser();
-      const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const session = await estimationClient.auth.getUser();
+      checkImportRequest("التحقق من جلسة المستخدم", session);
+      const user_id = session.data.user?.id;
+      if (!user_id) throw new Error("انتهت جلسة تسجيل الدخول. سجّل الدخول ثم أعد فتح الاستيراد.");
       if (!workbook) throw new Error("لم يتم تحميل الملف");
       if (replaceExisting) {
 
@@ -944,14 +978,14 @@ export function ImportExcelDialog() {
           });
         }
         if (!stagedRows.some(row => !row["is_group"])) throw new Error("لا توجد بنود صالحة للاستبدال.");
-        const { data, error } = await commitBoqScope({
+        const result = await commitBoqScope({
           p_project_id: projectId, p_tender_id: activeTenderId ?? null, p_operation_id: crypto.randomUUID(),
           p_expected_ids: existingProjectBoq.map(row => String(row.id)).sort(), p_rows: stagedRows,
           p_workbook: { file_name: fileName || "BOQ.xlsx", file_sha256: fileSha256 || "unknown",
             sheet_names: names, writeback_map: writebackMap, original_workbook_b64: originalWorkbookB64 },
         });
-        if (error) throw error;
-        return Number(data.imported_count);
+        checkImportRequest("استبدال جدول الكميات وحفظ ملف المالك", result);
+        return Number(result.data.imported_count);
       }
 
       const allHeaders: Record<string, ExcelHeader[]> = {};
@@ -959,9 +993,9 @@ export function ImportExcelDialog() {
       const writebackMap: Record<string, Record<string, { excelRowIndex: number; rateCellRef: string | null; totalCellRef: string | null; noteCellRef: string | null }>> = {};
       let totalImported = 0;
 
-      // Save workbook version record first so imported items link cleanly to this version
+      // Attach rows to the original workbook before making it available for export.
       const excelVersionId = crypto.randomUUID();
-      await estimationClient.from("boq_excel_versions").insert({
+      const versionResult = await estimationClient.from("boq_excel_versions").insert({
         id: excelVersionId,
         project_id: projectId,
         tender_id: activeTenderId ?? null,
@@ -972,8 +1006,9 @@ export function ImportExcelDialog() {
         writeback_map: {} as unknown as never,
         original_workbook_b64: originalWorkbookB64,
         imported_count: 0,
-        status: "active",
+        status: "archived",
       });
+      checkImportRequest("حفظ ملف المالك الأصلي", versionResult);
 
       const useSmartMerge = Boolean(existingProjectBoq.length > 0 && smartDiffMerge && !replaceExisting && reimportDiff);
 
@@ -1018,23 +1053,25 @@ export function ImportExcelDialog() {
             : sheetName;
 
           // Check if group already exists in current tender/baseline scope
-          const { data: existingGroups } = await estimationClient
+          const groupsResult = await estimationClient
             .from("boq_items")
             .select("id, item_no, tender_id")
             .eq("project_id", projectId)
+            .eq("sheet_name", sheetName)
             .eq("is_group", true);
 
-          const scopedGroups = scopeRowsByTender((existingGroups as any[]) ?? [], activeTenderId);
+          checkImportRequest(`قراءة مجموعات الورقة «${sheetName}»`, groupsResult);
+          const scopedGroups = scopeRowsByTender(groupsResult.data ?? [], activeTenderId);
           const matchedGroup = scopedGroups.find(
             (g) =>
               (divCode && (g.item_no === divCode || g.item_no?.startsWith(divCode + " "))) ||
-              g.item_no === sheetName,
+              g.item_no === sheetName.slice(0, 10),
           );
 
           if (matchedGroup) {
             sheetGroupDbId = matchedGroup.id;
           } else {
-            const { data: createdGrp, error: grpErr } = await estimationClient
+            const groupResult = await estimationClient
               .from("boq_items")
               .insert({
                 user_id,
@@ -1052,8 +1089,8 @@ export function ImportExcelDialog() {
               })
               .select("id")
               .single();
-            if (grpErr) throw grpErr;
-            sheetGroupDbId = (createdGrp as any)?.id;
+            checkImportRequest(`إنشاء مجموعة الورقة «${sheetName}»`, groupResult);
+            sheetGroupDbId = groupResult.data?.id ?? null;
           }
         }
 
@@ -1062,9 +1099,7 @@ export function ImportExcelDialog() {
         // If top-level sheet group exists, assign it as parent for items with no parent
         if (sheetGroupDbId) {
           prepared.forEach((r) => {
-            if (!r._parentTmpId) {
-              r._level = r._level + 1;
-            }
+            r._level += 1;
           });
         }
 
@@ -1101,7 +1136,7 @@ export function ImportExcelDialog() {
 
             if (matchedExistingId) {
               // Update matched item in place to preserve linked price_analysis_items, notes, and manual rates
-              await estimationClient
+              const updateResult = await estimationClient
                 .from("boq_items")
                 .update({
                   item_no: r.item_no,
@@ -1117,6 +1152,7 @@ export function ImportExcelDialog() {
                   row_kind: r.row_kind,
                 })
                 .eq("id", matchedExistingId);
+              checkImportRequest(`تحديث البند «${r.item_no}» في «${sheetName}»`, updateResult);
               tmpToDbId.set(r._tmpId, matchedExistingId);
             } else {
               toUpsert.push({
@@ -1150,14 +1186,14 @@ export function ImportExcelDialog() {
             }
           }
 
-          if (toUpsert.length > 0) {
-            const { data, error } = await estimationClient
+          for (const rowsToSave of importRowBatches(toUpsert)) {
+            const saveResult = await estimationClient
               .from("boq_items")
-              .upsert(toUpsert, { onConflict: "user_id,project_id,sheet_name,item_no" })
+              .upsert(rowsToSave, { onConflict: "user_id,project_id,sheet_name,item_no" })
               .select("id, item_no");
-            if (error) throw error;
-            (data ?? []).forEach((row: any, i: number) => {
-              const source = batch.find((b) => b.item_no === row.item_no) ?? batch[i];
+            checkImportRequest(`حفظ بنود الورقة «${sheetName}»`, saveResult);
+            (saveResult.data ?? []).forEach((row) => {
+              const source = batch.find((candidate) => candidate.item_no === row.item_no);
               if (source) tmpToDbId.set(source._tmpId, row.id);
             });
           }
@@ -1165,15 +1201,16 @@ export function ImportExcelDialog() {
         totalImported += sheetParsed.data.length;
       }
 
-      await estimationClient
+      const mappingResult = await estimationClient
         .from("boq_excel_versions")
         .update({
           writeback_map: writebackMap as unknown as never,
           imported_count: totalImported,
         })
         .eq("id", excelVersionId);
+      checkImportRequest("حفظ روابط خلايا ملف المالك", mappingResult);
 
-      await estimationClient
+      const projectResult = await estimationClient
         .from("projects")
         .update({
           excel_headers: allHeaders as unknown as never,
@@ -1181,6 +1218,13 @@ export function ImportExcelDialog() {
           excel_sheets_order: workbook.SheetNames as unknown as never,
         })
         .eq("id", projectId);
+      checkImportRequest("حفظ عناوين أوراق المشروع وترتيبها", projectResult);
+
+      const activationResult = await estimationClient
+        .from("boq_excel_versions")
+        .update({ status: "active" })
+        .eq("id", excelVersionId);
+      checkImportRequest("تفعيل نسخة ملف المالك للتصدير", activationResult);
 
       return totalImported;
     },
@@ -1248,7 +1292,12 @@ export function ImportExcelDialog() {
         setOpen(false);
       }
     },
-    onError: (e: Error) => toast.error(e.message),
+    onError: (error: Error) => {
+      toast.error(error.message);
+      void qc.invalidateQueries({ queryKey: ["boq_items"] });
+      void qc.invalidateQueries({ queryKey: ["boq_items_diff_baseline", projectId, activeTenderId] });
+      void qc.invalidateQueries({ queryKey: ["boq_excel_version", projectId] });
+    },
   });
 
   const totalEffectiveItems =
@@ -1258,6 +1307,7 @@ export function ImportExcelDialog() {
     <Dialog
       open={open}
       onOpenChange={(o) => {
+        if (!o && importMut.isPending) return;
         setOpen(o);
         if (!o) reset();
       }}
@@ -1749,8 +1799,14 @@ export function ImportExcelDialog() {
           </div>
         ) : (
         <DialogFooter className="mt-3 gap-2">
+          {importMut.isError && (
+            <p role="alert" className="w-full text-sm text-destructive">
+              {importMut.error.message}
+            </p>
+          )}
           <Button
             variant="outline"
+            disabled={importMut.isPending}
             onClick={() => {
               reset();
               setOpen(false);
