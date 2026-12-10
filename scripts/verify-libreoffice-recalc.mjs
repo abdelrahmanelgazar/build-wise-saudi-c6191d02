@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import * as XLSX from "xlsx";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const XLSX = require("xlsx");
 
 const outDir = path.join(process.cwd(), ".tmp-recalc-ci");
 fs.mkdirSync(outDir, { recursive: true });
@@ -21,7 +24,7 @@ const wb = XLSX.utils.book_new();
 XLSX.utils.book_append_sheet(wb, ws, "Rate Build-Up");
 
 const srcFile = path.join(outDir, "wall-recalc-input.xlsx");
-XLSX.writeFile(wb, srcFile);
+fs.writeFileSync(srcFile, XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
 
 let sofficeBin = null;
 for (const candidate of ["soffice", "libreoffice"]) {
@@ -47,7 +50,7 @@ execFileSync(sofficeBin, ["--headless", "--convert-to", "xlsx", "--outdir", conv
 });
 
 const outFile = path.join(convertedDir, "wall-recalc-input.xlsx");
-const readWb = XLSX.readFile(outFile);
+const readWb = XLSX.read(fs.readFileSync(outFile), { type: "buffer" });
 const readWs = readWb.Sheets["Rate Build-Up"];
 
 const g2 = Number(readWs?.["G2"]?.v ?? NaN);
