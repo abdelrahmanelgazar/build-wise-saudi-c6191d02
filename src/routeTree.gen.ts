@@ -30,6 +30,7 @@ import { Route as AuthenticatedClientsClientIdRouteImport } from './routes/_auth
 import { Route as AuthenticatedProjectsIndexRouteImport } from './routes/_authenticated/projects.index'
 import { Route as AuthenticatedProjectsSplatRouteImport } from './routes/_authenticated/projects.$'
 import { Route as AuthenticatedProjectsProjectIdRouteImport } from './routes/_authenticated/projects.$projectId'
+import { Route as AuthenticatedItemBreakdownLibraryEditTemplateIdRouteImport } from './routes/_authenticated/item-breakdown-library_.edit.$templateId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -145,6 +146,12 @@ const AuthenticatedProjectsProjectIdRoute =
     path: '/$projectId',
     getParentRoute: () => AuthenticatedProjectsRoute,
   } as any)
+const AuthenticatedItemBreakdownLibraryEditTemplateIdRoute =
+  AuthenticatedItemBreakdownLibraryEditTemplateIdRouteImport.update({
+    id: '/item-breakdown-library_/edit/$templateId',
+    path: '/item-breakdown-library/edit/$templateId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -167,6 +174,7 @@ export interface FileRoutesByFullPath {
   '/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
   '/clients/': typeof AuthenticatedClientsIndexRoute
   '/projects/': typeof AuthenticatedProjectsIndexRoute
+  '/item-breakdown-library/edit/$templateId': typeof AuthenticatedItemBreakdownLibraryEditTemplateIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -188,6 +196,7 @@ export interface FileRoutesByTo {
   '/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
   '/clients': typeof AuthenticatedClientsIndexRoute
   '/projects': typeof AuthenticatedProjectsIndexRoute
+  '/item-breakdown-library/edit/$templateId': typeof AuthenticatedItemBreakdownLibraryEditTemplateIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -212,6 +221,7 @@ export interface FileRoutesById {
   '/_authenticated/projects/$projectId': typeof AuthenticatedProjectsProjectIdRoute
   '/_authenticated/clients/': typeof AuthenticatedClientsIndexRoute
   '/_authenticated/projects/': typeof AuthenticatedProjectsIndexRoute
+  '/_authenticated/item-breakdown-library_/edit/$templateId': typeof AuthenticatedItemBreakdownLibraryEditTemplateIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -236,6 +246,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId'
     | '/clients/'
     | '/projects/'
+    | '/item-breakdown-library/edit/$templateId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -257,6 +268,7 @@ export interface FileRouteTypes {
     | '/projects/$projectId'
     | '/clients'
     | '/projects'
+    | '/item-breakdown-library/edit/$templateId'
   id:
     | '__root__'
     | '/'
@@ -280,6 +292,7 @@ export interface FileRouteTypes {
     | '/_authenticated/projects/$projectId'
     | '/_authenticated/clients/'
     | '/_authenticated/projects/'
+    | '/_authenticated/item-breakdown-library_/edit/$templateId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -437,6 +450,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedProjectsProjectIdRouteImport
       parentRoute: typeof AuthenticatedProjectsRoute
     }
+    '/_authenticated/item-breakdown-library_/edit/$templateId': {
+      id: '/_authenticated/item-breakdown-library_/edit/$templateId'
+      path: '/item-breakdown-library/edit/$templateId'
+      fullPath: '/item-breakdown-library/edit/$templateId'
+      preLoaderRoute: typeof AuthenticatedItemBreakdownLibraryEditTemplateIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
   }
 }
 
@@ -473,6 +493,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedBoqComparisonBatchIdRoute: typeof AuthenticatedBoqComparisonBatchIdRoute
   AuthenticatedClientsClientIdRoute: typeof AuthenticatedClientsClientIdRoute
   AuthenticatedClientsIndexRoute: typeof AuthenticatedClientsIndexRoute
+  AuthenticatedItemBreakdownLibraryEditTemplateIdRoute: typeof AuthenticatedItemBreakdownLibraryEditTemplateIdRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
@@ -493,6 +514,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedBoqComparisonBatchIdRoute,
   AuthenticatedClientsClientIdRoute: AuthenticatedClientsClientIdRoute,
   AuthenticatedClientsIndexRoute: AuthenticatedClientsIndexRoute,
+  AuthenticatedItemBreakdownLibraryEditTemplateIdRoute:
+    AuthenticatedItemBreakdownLibraryEditTemplateIdRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
@@ -117,6 +117,7 @@ function ItemBreakdownLibraryPage() {
   const { t, language } = useLanguage();
   const isEn = language === "en";
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const projectId = useActiveProjectId();
   const { view: urlView } = Route.useSearch();
 
@@ -378,20 +379,11 @@ function ItemBreakdownLibraryPage() {
   };
 
   function openEditor(template: BreakdownTemplate, mode: "edit" | "duplicate") {
-    const draft = structuredClone(template);
-    if (mode === "duplicate") {
-      const prefix = `${template.code}-COPY`;
-      const usedCodes = new Set(templates.map(({ code }) => code.trim().toLowerCase()));
-      draft.code = prefix;
-      for (let suffix = 2; usedCodes.has(draft.code.toLowerCase()); suffix++) {
-        draft.code = `${prefix}-${suffix}`;
-      }
-      draft.id = crypto.randomUUID();
-      draft.items = draft.items.map((item) => ({ ...item, id: crypto.randomUUID() }));
-    }
-    setEditorMode(mode);
-    setEditingTemplate(draft);
-    setCreateModalOpen(true);
+    void navigate({
+      to: "/item-breakdown-library/edit/$templateId",
+      params: { templateId: template.id },
+      search: { mode },
+    });
   }
 
   function updateResource(id: string, changes: Partial<BreakdownResourceItem>) {
@@ -867,32 +859,11 @@ function ItemBreakdownLibraryPage() {
           </label>
           <Button
             onClick={() => {
-              setEditorMode("new");
-              setEditingTemplate({
-                id: "tmpl-" + Date.now(),
-                code: "DIV-CUSTOM",
-                division: "01",
-                title_ar: "بند تحليل تكلفة جديد",
-                title_en: "New Rate Breakdown Item",
-                description_ar: "توصيف البند ومكونات موارده ومصنعيته...",
-                description_en: "Description of resources, specifications and execution...",
-                unit: "m2",
-                recommended_overhead_pct: 10,
-                recommended_profit_pct: 8,
-                recommended_risk_pct: 2,
-                items: [
-                  {
-                    id: "res-1",
-                    resource_type: "material",
-                    description_ar: "مواد أساسية",
-                    description_en: "Basic materials",
-                    unit: "m2",
-                    quantity: 1,
-                    unit_price: 25,
-                  },
-                ],
+              void navigate({
+                to: "/item-breakdown-library/edit/$templateId",
+                params: { templateId: "new" },
+                search: { mode: "new" },
               });
-              setCreateModalOpen(true);
             }}
             className="gap-2 text-xs"
           >
