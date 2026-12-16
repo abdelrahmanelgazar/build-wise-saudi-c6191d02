@@ -635,6 +635,62 @@ async function resolveBearerTokenForServerFn(): Promise<string> {
   }
 }
 
+async function requireAuthenticatedServerUser(opts?: {
+  projectId?: string | null;
+  tenderId?: string | null;
+}): Promise<{ bearerToken: string; userId: string | null }> {
+  const bearerToken = await resolveBearerTokenForServerFn();
+  const isProd = process.env["NODE_ENV"] === "production";
+
+  if (!isProd && !bearerToken) {
+    return { bearerToken: "", userId: null };
+  }
+
+  if (!bearerToken) {
+    throw new Error("Unauthorized (401): يرجى تسجيل الدخول لاستخدام خدمات المساعد الذكي.");
+  }
+
+  const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+  const supabaseKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error("Unauthorized (401): إعدادات التحقق من الهوية غير مكتملة على الخادم.");
+  }
+
+  const { createClient } = await import("@supabase/supabase-js");
+  const scopedSupabase = createClient(supabaseUrl, supabaseKey, {
+    global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+  });
+  const { data: userRes, error: userErr } = await scopedSupabase.auth.getUser(bearerToken);
+  if (userErr || !userRes?.user) {
+    throw new Error("Unauthorized (401): جلسة المستخدم غير صالحة أو منتهية.");
+  }
+
+  if (opts?.projectId) {
+    const { data: projRow, error: projErr } = await scopedSupabase
+      .from("projects")
+      .select("id")
+      .eq("id", opts.projectId)
+      .maybeSingle();
+    if (projErr || !projRow) {
+      throw new Error("Forbidden (403): المشروع المحدد خارج نطاق صلاحياتك.");
+    }
+  }
+
+  if (opts?.tenderId) {
+    const { data: tenderRow, error: tenderErr } = await scopedSupabase
+      .from("client_tenders")
+      .select("id")
+      .eq("id", opts.tenderId)
+      .maybeSingle();
+    if (tenderErr || !tenderRow) {
+      throw new Error("Forbidden (403): المنافسة المحددة خارج نطاق صلاحياتك.");
+    }
+  }
+
+  return { bearerToken, userId: userRes.user.id };
+}
+
 export const getAiProviderSettingsServerFn = createServerFn({ method: "POST" })
   .inputValidator((input: Record<string, never> = {}) => input)
   .handler(async () => {
@@ -811,12 +867,12 @@ export const qualifyTaskModelServerFn = createServerFn({ method: "POST" })
     const requestId = `qual-${Date.now().toString(36)}`;
     const t0 = Date.now();
     const [
-      bearerToken,
+      { bearerToken },
       { resolveRuntimeAiExecutionConfig },
       { getCachedProviderModelCatalog },
       { evaluateTaskModelEligibility, recordQualificationResultServerStore },
     ] = await Promise.all([
-      resolveBearerTokenForServerFn(),
+      requireAuthenticatedServerUser(),
       import("./ai-provider-server-store"),
       import("./ai-model-discovery"),
       import("./ai-task-policy-service"),
@@ -951,6 +1007,7 @@ export const qualifyTaskModelServerFn = createServerFn({ method: "POST" })
 export const activateQualifiedTaskPolicyServerFn = createServerFn({ method: "POST" })
   .inputValidator((input: { policyId: string }) => input)
   .handler(async ({ data }) => {
+    await requireAuthenticatedServerUser();
     const { activateQualifiedTaskPolicyServerStore } = await import("./ai-task-policy-service");
     return activateQualifiedTaskPolicyServerStore({ policyId: data.policyId });
   });
@@ -958,6 +1015,7 @@ export const activateQualifiedTaskPolicyServerFn = createServerFn({ method: "POS
 export const rollbackTaskPolicyServerFn = createServerFn({ method: "POST" })
   .inputValidator((input: { taskType: AiTaskType }) => input)
   .handler(async ({ data }) => {
+    await requireAuthenticatedServerUser();
     const { rollbackTaskPolicyServerStore } = await import("./ai-task-policy-service");
     return rollbackTaskPolicyServerStore({ taskType: data.taskType });
   });
@@ -965,6 +1023,8 @@ export const rollbackTaskPolicyServerFn = createServerFn({ method: "POST" })
 export const matchBoqChunkServerFn = createServerFn({ method: "POST" })
   .inputValidator(
     (input: {
+      projectId?: string;
+      tenderId?: string | null;
       provider?: AiProviderId;
       modelId?: string;
       systemPrompt: string;
@@ -983,14 +1043,48 @@ export const matchBoqChunkServerFn = createServerFn({ method: "POST" })
     }) => input,
   )
   .handler(async ({ data }) => {
-    const [bearerToken, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
-      resolveBearerTokenForServerFn(),
+    const [{ bearerToken, userId }, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
+      requireAuthenticatedServerUser({
+        projectId: data.projectId ?? null,
+        tenderId: data.tenderId ?? null,
+      }),
       import("./ai-provider-server-store"),
     ]);
-    const runtime = await resolveRuntimeAiExecutionConfig({
-      preferredProvider: data.provider,
-      bearerToken: bearerToken || undefined,
-    });
+
+    // P4: Reserve central daily quota & concurrency lease when authenticated via Supabase
+    let leaseId: string | null = null;
+    if (bearerToken && userId) {
+      const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+      const supabaseKey =
+        process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+      if (supabaseUrl && supabaseKey) {
+        const { createClient } = await import("@supabase/supabase-js");
+        const scopedSupabase = createClient(supabaseUrl, supabaseKey, {
+          global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+        });
+        const { data: leaseData, error: leaseErr } = await scopedSupabase.rpc("reserve_ai_quota_and_lease", {
+          p_workspace_id: userId,
+          p_task_type: "match",
+          p_daily_limit: 100,
+          p_max_concurrent: 2,
+          p_lease_ttl_seconds: 60,
+        });
+        if (leaseErr) {
+          return {
+            ok: false,
+            statusCode: 429,
+            errorMessage: leaseErr.message || "تم بلوغ حد الحصة اليومية أو التزامن للمطابقة.",
+          };
+        }
+        leaseId = (leaseData as { lease_id?: string } | null)?.lease_id ?? null;
+      }
+    }
+
+    try {
+      const runtime = await resolveRuntimeAiExecutionConfig({
+        preferredProvider: data.provider,
+        bearerToken: bearerToken || undefined,
+      });
     const modelId = data.modelId?.trim() || runtime.model;
     if (!runtime.apiKey) {
       return {
@@ -1057,6 +1151,24 @@ export const matchBoqChunkServerFn = createServerFn({ method: "POST" })
         errorMessage: "استجابة JSON مبتورة أو غير صالحة من النموذج",
       };
     }
+    } finally {
+      if (leaseId && bearerToken) {
+        try {
+          const supabaseUrl = process.env["SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"];
+          const supabaseKey =
+            process.env["SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+          if (supabaseUrl && supabaseKey) {
+            const { createClient } = await import("@supabase/supabase-js");
+            const scopedSupabase = createClient(supabaseUrl, supabaseKey, {
+              global: { headers: { Authorization: `Bearer ${bearerToken}` } },
+            });
+            await scopedSupabase.rpc("release_ai_concurrency_lease", { p_lease_id: leaseId });
+          }
+        } catch {
+          // Lease expires automatically via TTL if release fails
+        }
+      }
+    }
   });
 
 export const checkAiProviderHealthServer = createServerFn({ method: "POST" })
@@ -1070,8 +1182,8 @@ export const checkAiProviderHealthServer = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<AiDiagnosticsInfo> => {
     const requestId = `health-${Date.now().toString(36)}`;
     const t0 = Date.now();
-    const [bearerToken, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
-      resolveBearerTokenForServerFn(),
+    const [{ bearerToken }, { resolveRuntimeAiExecutionConfig }] = await Promise.all([
+      requireAuthenticatedServerUser({ projectId: data?.projectId ?? null }),
       import("./ai-provider-server-store"),
     ]);
 

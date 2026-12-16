@@ -21,12 +21,19 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps || npm install --force
 
+      - name: Audit client bundle env prefixes (no VITE_* server secrets)
+        run: |
+          if grep -rnE "VITE_.*(SERVICE_ROLE|OPENAI_API_KEY|GEMINI_API_KEY|ANTHROPIC_API_KEY|SECRET)" src/ --exclude-dir=test; then
+            echo "ERROR: Forbidden server secret prefix VITE_* found in src/"
+            exit 1
+          fi
+
       - name: Strict migration & environment preflight
         env:
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://desjchcthsjaeiplhuls.supabase.co' }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_7fJcrVmM18B9gBGeXhRpjA_jFmgOxC-' }}
-          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID || 'desjchcthsjaeiplhuls' }}
-          VITE_SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID || 'desjchcthsjaeiplhuls' }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+          VITE_SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
         run: node scripts/cloud-release-check.mjs --strict
 
       - name: TypeScript typecheck & Vitest suite

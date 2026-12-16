@@ -449,6 +449,7 @@ function BoqComparisonReviewPage() {
             : "gemini";
           return matchBoqChunkServerFn({
             data: {
+              projectId: summary.batch.projectId,
               provider: prov,
               modelId: chunkArgs.modelId,
               systemPrompt: chunkArgs.systemPrompt,

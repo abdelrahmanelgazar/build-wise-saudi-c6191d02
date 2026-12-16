@@ -436,9 +436,58 @@ export function loadSavedTemplateDraft(
   return draft;
 }
 
+function computeCanonicalPayloadHash(draft: TemplateDraftRecord, approve: boolean): string {
+  const canonical = JSON.stringify({
+    templateId: draft.templateId,
+    code: draft.code.trim(),
+    unit: draft.unit.trim(),
+    title_ar: draft.title_ar.trim(),
+    approve,
+    lines: draft.lines.map((l) => ({
+      id: l.resourceLineId,
+      t: l.resource_type,
+      q: l.quantity,
+      p: l.unit_price,
+      w: l.waste_pct,
+      wi: l.is_waste_inclusive,
+      rc: l.reuse_cycles,
+    })),
+  });
+  let hash = 2166136261;
+  for (let i = 0; i < canonical.length; i++) {
+    hash ^= canonical.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return `p2-${hash.toString(16).padStart(8, "0")}-${canonical.length}`;
+}
+
+export async function loadSavedTemplateDraftAsync(
+  templateId: string,
+  authorizedUser?: string,
+): Promise<TemplateDraftRecord | null> {
+  try {
+    const { supabase } = await import("@/integrations/supabase/client");
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData?.session?.user?.id;
+    if (userId) {
+      const { data } = await supabase
+        .from("template_drafts")
+        .select("payload")
+        .eq("template_id", templateId)
+        .maybeSingle();
+      if (data?.payload) {
+        return data.payload as unknown as TemplateDraftRecord;
+      }
+    }
+  } catch {
+    // Fall back to isolated local draft store when unauthenticated / offline test mode
+  }
+  return loadSavedTemplateDraft(templateId, authorizedUser);
+}
+
 /**
  * Idempotent, revision-checked draft save & optional approval into the direct-cost library.
- * Rejects selling/markup payloads and detects concurrent edits between two tabs/users.
+ * Uses PostgreSQL RPC `save_template_draft_atomic` when authenticated, and rejects selling/markup payloads.
  */
 export async function saveTemplateDraftAtomic(params: {
   draft: TemplateDraftRecord;
@@ -446,12 +495,95 @@ export async function saveTemplateDraftAtomic(params: {
   operationId: string;
   approve?: boolean;
   rawPayloadCheck?: Record<string, unknown>;
+  workspaceId?: string;
 }): Promise<{
   savedDraft: TemplateDraftRecord;
   idempotentReplay: boolean;
 }> {
   if (params.rawPayloadCheck) {
     assertDirectCostTemplatePayload({ ...params.rawPayloadCheck, strictDirectCostOnly: true });
+  }
+
+  const payloadHash = computeCanonicalPayloadHash(params.draft, Boolean(params.approve));
+
+  // Server-authoritative PostgreSQL RPC path when an authenticated Supabase session is active
+  try {
+    const { supabase } = await import("@/integrations/supabase/client");
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData?.session?.user?.id;
+    if (userId) {
+      const targetWorkspaceId = params.workspaceId || userId;
+      const { data: rpcData, error: rpcErr } = await supabase.rpc("save_template_draft_atomic", {
+        p_workspace_id: targetWorkspaceId,
+        p_template_id: params.draft.templateId,
+        p_base_template_id: params.draft.baseTemplateId,
+        p_base_version_no: params.draft.baseVersionNo,
+        p_expected_revision: params.expectedRevision,
+        p_operation_id: params.operationId,
+        p_payload_hash: payloadHash,
+        p_approve: Boolean(params.approve),
+        p_payload: params.draft as unknown as Record<string, never>,
+      });
+      if (rpcErr) {
+        throw new Error(rpcErr.message);
+      }
+      const parsed = (rpcData ?? {}) as { idempotent_replay?: boolean; saved_draft?: TemplateDraftRecord };
+      if (parsed.saved_draft) {
+        if (params.approve) {
+          await saveCustomTemplate({
+            id: parsed.saved_draft.templateId,
+            code: parsed.saved_draft.code.trim(),
+            division: parsed.saved_draft.division,
+            title_ar: parsed.saved_draft.title_ar.trim(),
+            title_en: parsed.saved_draft.title_en.trim() || parsed.saved_draft.title_ar.trim(),
+            description_ar: parsed.saved_draft.description_ar,
+            description_en: parsed.saved_draft.description_en,
+            unit: parsed.saved_draft.unit.trim(),
+            basis: "direct_cost",
+            ...(parsed.saved_draft.execution_method ? { execution_method: parsed.saved_draft.execution_method } : {}),
+            included_scopes: parsed.saved_draft.included_scopes,
+            excluded_scopes: parsed.saved_draft.excluded_scopes,
+            version_no: parsed.saved_draft.baseVersionNo,
+            recommended_indirect_pct: 0,
+            recommended_overhead_pct: 0,
+            recommended_profit_pct: 0,
+            recommended_risk_pct: 0,
+            items: parsed.saved_draft.lines.map((l) => ({
+              ...(l.legacyExtra ?? {}),
+              id: l.resourceLineId,
+              resource_type: l.resource_type,
+              material_category: l.material_category,
+              description_ar: l.description_ar,
+              description_en: l.description_en,
+              unit: l.unit,
+              quantity: l.quantity,
+              unit_price: l.unit_price ?? 0,
+              waste_pct: l.waste_pct,
+              is_waste_inclusive: l.is_waste_inclusive,
+              reuse_cycles: l.reuse_cycles,
+              ...(l.productivity != null ? { productivity: l.productivity } : {}),
+              ...(l.scope_tag ? { scope_tag: l.scope_tag } : {}),
+              ...(l.notes ? { notes: l.notes } : {}),
+            })) as BreakdownResourceItem[],
+          });
+        }
+        return {
+          savedDraft: parsed.saved_draft,
+          idempotentReplay: Boolean(parsed.idempotent_replay),
+        };
+      }
+    }
+  } catch (err: any) {
+    const msg = String(err?.message ?? "");
+    if (
+      msg.includes("CONCURRENT_EDIT_CONFLICT") ||
+      msg.includes("IDEMPOTENCY_PAYLOAD_MISMATCH") ||
+      msg.includes("OPERATIONAL_GATE_PAUSED") ||
+      msg.includes("Forbidden") ||
+      msg.includes("Unauthorized")
+    ) {
+      throw err;
+    }
   }
 
   const receipts = readReceiptStore();

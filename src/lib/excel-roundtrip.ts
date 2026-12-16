@@ -92,24 +92,24 @@ export function base64ToUint8Array(base64: string): Uint8Array {
 
 /** Computes SHA-256 hex digest of an uploaded Excel workbook ArrayBuffer. */
 export async function computeFileSha256(buffer: ArrayBuffer): Promise<string> {
-  if (typeof globalThis.crypto !== "undefined" && globalThis.crypto.subtle) {
-    const digest = await globalThis.crypto.subtle.digest("SHA-256", buffer);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  }
-  // Pure JS fallback when WebCrypto subtle is unavailable (e.g. non-secure context)
   const bytes = new Uint8Array(buffer);
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < bytes.length; i++) {
-    const byteVal = bytes[i] ?? 0;
-    h1 ^= byteVal;
-    h1 = Math.imul(h1, 0x01000193) >>> 0;
-    h2 ^= byteVal + i;
-    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.subtle?.digest === "function") {
+    try {
+      const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+      if (/^[0-9a-f]{64}$/.test(hex)) return hex;
+    } catch {
+      // Cross-realm ArrayBuffer/BufferSource in Node 20 -> fall back to node:crypto below
+    }
   }
-  return `fallback-${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+  if (typeof process !== "undefined" && Boolean(process.versions?.node)) {
+    const nodeCrypto = await import("node:crypto");
+    const hex = nodeCrypto.createHash("sha256").update(bytes).digest("hex");
+    if (/^[0-9a-f]{64}$/.test(hex)) return hex;
+  }
+  throw new Error("SHA256_UNAVAILABLE: تعذر حساب بصمة SHA-256 الحقيقية للملف — تم إيقاف الاعتماد.");
 }
 
 /**

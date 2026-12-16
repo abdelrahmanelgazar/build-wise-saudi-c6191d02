@@ -1,5 +1,15 @@
 import "@testing-library/jest-dom/vitest";
 
+// Provide isolated placeholder env vars only in Vitest when .env is absent (e.g. CI without secrets)
+if (typeof process !== "undefined" && process.env["VITEST"]) {
+  if (!process.env["VITE_SUPABASE_URL"]) {
+    process.env["VITE_SUPABASE_URL"] = "https://vitest-placeholder.supabase.co";
+  }
+  if (!process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]) {
+    process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] = "sb_publishable_vitest_placeholder";
+  }
+}
+
 Object.defineProperty(window, "scrollTo", {
   writable: true,
   value: () => {},

@@ -39,7 +39,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { exportBoq } from "@/lib/boq-export";
 import { exportOriginalWorkbookToFile } from "@/lib/excel-roundtrip";
-import { exportOoxmlPreservedOwnerWorkbookToFile } from "@/lib/ooxml-owner-patcher";
+import {
+  buildOoxmlPreservedOwnerWorkbook,
+  exportOoxmlPreservedOwnerWorkbookToFile,
+} from "@/lib/ooxml-owner-patcher";
+import type { SheetTotalsPreviewReport } from "@/lib/ooxml-sheet-totals";
+import { assertMvpOperationalGateEnabledAsync } from "@/lib/workspace-settings";
 import { PricedBoqImportDialog } from "@/components/price-analysis/priced-boq-import-dialog";
 import { separateCategoryAndRate } from "@/lib/boq-header-mapping";
 import { PageHeader } from "./resources";
@@ -152,6 +157,14 @@ function BoqPage() {
   const activeTenderId = useActiveTenderId();
   const [creatingComparison, setCreatingComparison] = useState(false);
   const [completeSheetTotalsAndSummary, setCompleteSheetTotalsAndSummary] = useState(true);
+  const [exportPreview, setExportPreview] = useState<{
+    mode: "owner_only" | "owner_with_appendix" | "owner_with_summary";
+    report: SheetTotalsPreviewReport | null;
+    updatedCells: number;
+    preservedFormulaCells: number;
+    appendixRowsCount: number;
+  } | null>(null);
+  const [exportingPreview, setExportingPreview] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activeSheet, setActiveSheet] = useState<string>(() => {
     const saved = readWorkspaceViewState<BoqViewState>({
@@ -686,9 +699,11 @@ function BoqPage() {
                     <DropdownMenuItem
                       onClick={async () => {
                         try {
-                          const res = await exportOoxmlPreservedOwnerWorkbookToFile({
-                            originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
-                            projectName: project?.name || "BOQ",
+                          if (!latestExcelVersion?.original_workbook_b64) return;
+                          setExportingPreview(true);
+                          await assertMvpOperationalGateEnabledAsync("ownerOoxmlExport", { projectId });
+                          const preview = await buildOoxmlPreservedOwnerWorkbook({
+                            originalWorkbookB64: latestExcelVersion.original_workbook_b64,
                             rows: rows as any[],
                             paSellingRates: paRates.selling,
                             paItemsByItemId: paRates.grouped,
@@ -696,14 +711,17 @@ function BoqPage() {
                             mode: "owner_only",
                             completeSheetTotalsAndSummary,
                           });
-                          const summaryNote = res.sheetTotalsReport
-                            ? ` · ${res.sheetTotalsReport.summarySheetName}: ${res.sheetTotalsReport.baseProjectTotal.toLocaleString()}`
-                            : "";
-                          toast.success(
-                            `تم تصدير مقايسة المالك فقط مع حفظ التنسيق والطباعة (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة${summaryNote})`,
-                          );
+                          setExportPreview({
+                            mode: "owner_only",
+                            report: preview.sheetTotalsReport ?? null,
+                            updatedCells: preview.updatedCells,
+                            preservedFormulaCells: preview.preservedFormulaCells,
+                            appendixRowsCount: preview.appendixRowsCount,
+                          });
                         } catch (err: any) {
-                          toast.error(err?.message || "تعذر التصدير داخل القالب الأصلي");
+                          toast.error(err?.message || "تعذر تجهيز معاينة التصدير");
+                        } finally {
+                          setExportingPreview(false);
                         }
                       }}
                     >
@@ -714,9 +732,11 @@ function BoqPage() {
                     <DropdownMenuItem key={mode}
                       onClick={async () => {
                         try {
-                          const res = await exportOoxmlPreservedOwnerWorkbookToFile({
-                            originalWorkbookB64: latestExcelVersion.original_workbook_b64!,
-                            projectName: project?.name || "BOQ",
+                          if (!latestExcelVersion?.original_workbook_b64) return;
+                          setExportingPreview(true);
+                          await assertMvpOperationalGateEnabledAsync("ownerOoxmlExport", { projectId });
+                          const preview = await buildOoxmlPreservedOwnerWorkbook({
+                            originalWorkbookB64: latestExcelVersion.original_workbook_b64,
                             rows: rows as any[],
                             paSellingRates: paRates.selling,
                             paItemsByItemId: paRates.grouped,
@@ -725,11 +745,17 @@ function BoqPage() {
                             mode,
                             completeSheetTotalsAndSummary,
                           });
-                          toast.success(
-                            `تم تصدير مقايسة المالك + الملحق مع حفظ تنسيق المالك (${res.appendixRowsCount} سطر ملحق)`,
-                          );
+                          setExportPreview({
+                            mode,
+                            report: preview.sheetTotalsReport ?? null,
+                            updatedCells: preview.updatedCells,
+                            preservedFormulaCells: preview.preservedFormulaCells,
+                            appendixRowsCount: preview.appendixRowsCount,
+                          });
                         } catch (err: any) {
-                          toast.error(err?.message || "تعذر التصدير مع الملحق");
+                          toast.error(err?.message || "تعذر تجهيز معاينة التصدير");
+                        } finally {
+                          setExportingPreview(false);
                         }
                       }}
                     >
@@ -1007,6 +1033,103 @@ function BoqPage() {
             >
               <Trash2 className="h-4 w-4" />
               {isClearing ? "جاري الحذف..." : "تأكيد إفراغ الجدول"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(exportPreview)} onOpenChange={(open) => { if (!open) setExportPreview(null); }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>معاينة مواضع الإجماليات وملخص المشروع قبل التصدير</DialogTitle>
+            <DialogDescription>
+              راجع الخلايا المحدّثة وإجماليات الأوراق وروابط ورقة SUMMARY قبل تنزيل ملف Excel.
+            </DialogDescription>
+          </DialogHeader>
+          {exportPreview && (
+            <div className="space-y-3 text-xs max-h-[60vh] overflow-y-auto">
+              <div className="grid grid-cols-3 gap-2 rounded border p-2.5 bg-muted/30">
+                <div>الخلايا المحدثة: <span className="font-bold">{exportPreview.updatedCells}</span></div>
+                <div>الصيغ المحفوظة: <span className="font-bold">{exportPreview.preservedFormulaCells}</span></div>
+                <div>
+                  إجمالي SUMMARY:{" "}
+                  <span className="font-bold text-primary">
+                    {exportPreview.report ? `${exportPreview.report.baseProjectTotal.toLocaleString()} ريال` : "غير مفعّل"}
+                  </span>
+                </div>
+              </div>
+              {exportPreview.report && exportPreview.report.sheetReports.length > 0 && (
+                <div className="rounded border overflow-hidden">
+                  <table className="w-full text-right">
+                    <thead className="bg-muted text-[11px]">
+                      <tr>
+                        <th className="p-2">الورقة</th>
+                        <th className="p-2">الإجراء</th>
+                        <th className="p-2">خلية الإجمالي</th>
+                        <th className="p-2">صيغة الإجمالي</th>
+                        <th className="p-2">القيمة</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exportPreview.report.sheetReports.map((s) => (
+                        <tr key={s.sheetName} className="border-t">
+                          <td className="p-2 font-medium">{s.sheetName}</td>
+                          <td className="p-2">{s.action}</td>
+                          <td className="p-2 font-mono">{s.totalCellRef || "—"}</td>
+                          <td className="p-2 font-mono">{s.formulaWritten || "—"}</td>
+                          <td className="p-2 tabular-nums">{s.computedTotalValue.toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {exportPreview.report && exportPreview.report.warnings.length > 0 && (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200 space-y-1">
+                  {exportPreview.report.warnings.map((w, idx) => (
+                    <div key={idx}>• {w}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setExportPreview(null)}>
+              إلغاء
+            </Button>
+            <Button
+              size="sm"
+              disabled={exportingPreview || !exportPreview || !latestExcelVersion?.original_workbook_b64}
+              onClick={async () => {
+                if (!exportPreview || !latestExcelVersion?.original_workbook_b64) return;
+                try {
+                  setExportingPreview(true);
+                  await assertMvpOperationalGateEnabledAsync("ownerOoxmlExport", { projectId });
+                  const res = await exportOoxmlPreservedOwnerWorkbookToFile({
+                    originalWorkbookB64: latestExcelVersion.original_workbook_b64,
+                    projectName: project?.name || "BOQ",
+                    rows: rows as any[],
+                    paSellingRates: paRates.selling,
+                    paItemsByItemId: paRates.grouped,
+                    markupsByItemId: paRates.markupBy,
+                    ...(exportPreview.mode !== "owner_only" ? { paRawRowsByItemId: paRates.grouped as any } : {}),
+                    mode: exportPreview.mode,
+                    completeSheetTotalsAndSummary,
+                  });
+                  toast.success(
+                    exportPreview.mode === "owner_only"
+                      ? `تم تصدير مقايسة المالك فقط (تحديث ${res.updatedCells} خلية، حفظ ${res.preservedFormulaCells} صيغة)`
+                      : `تم تصدير مقايسة المالك + الملحق (${res.appendixRowsCount} سطر ملحق)`,
+                  );
+                  setExportPreview(null);
+                } catch (err: any) {
+                  toast.error(err?.message || "تعذر التصدير");
+                } finally {
+                  setExportingPreview(false);
+                }
+              }}
+            >
+              {exportingPreview ? "جاري التصدير..." : "تأكيد التصدير والتنزيل"}
             </Button>
           </DialogFooter>
         </DialogContent>

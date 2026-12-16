@@ -21,6 +21,22 @@ export default defineConfig(async ({ command, mode }) => {
   ];
 
   if (command === "build") {
+    const clientUrl = (env["VITE_SUPABASE_URL"] || process.env["VITE_SUPABASE_URL"] || "").replace(/\/+$/, "");
+    const serverUrl = (process.env["SUPABASE_URL"] || "").replace(/\/+$/, "");
+    if (clientUrl && serverUrl && clientUrl !== serverUrl) {
+      throw new Error(
+        `Build aborted: VITE_SUPABASE_URL (${clientUrl}) does not match SUPABASE_URL (${serverUrl}).`,
+      );
+    }
+    if (process.env["VITE_REQUIRE_EXPLICIT_SUPABASE"] === "true" || process.env["REQUIRE_EXPLICIT_SUPABASE"] === "true") {
+      const clientKey = env["VITE_SUPABASE_PUBLISHABLE_KEY"] || process.env["VITE_SUPABASE_PUBLISHABLE_KEY"] || "";
+      if (!clientUrl || !clientKey) {
+        throw new Error(
+          "Build aborted: VITE_REQUIRE_EXPLICIT_SUPABASE=true requires VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.",
+        );
+      }
+    }
+
     const { nitro } = await import("nitro/vite");
     plugins.push(
       nitro({

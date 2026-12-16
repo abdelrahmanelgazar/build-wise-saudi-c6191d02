@@ -36,7 +36,7 @@ import {
   computeTemplateDraftCosts,
   convertTemplateToDraft,
   diffTemplateDrafts,
-  loadSavedTemplateDraft,
+  loadSavedTemplateDraftAsync,
   mergeSubAssemblyIntoDraft,
   resolveTemplateById,
   saveTemplateDraftAtomic,
@@ -90,26 +90,34 @@ function LibraryTemplateEditorPage() {
   const rowRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
-    try {
-      setLoadError(null);
-      if (mode === "new" || templateId === "new") {
-        setDraft(convertTemplateToDraft({ template: null, mode: "new" }));
-        return;
+    let cancelled = false;
+    async function loadDraft() {
+      try {
+        setLoadError(null);
+        if (mode === "new" || templateId === "new") {
+          if (!cancelled) setDraft(convertTemplateToDraft({ template: null, mode: "new" }));
+          return;
+        }
+        const savedDraft = mode === "edit" ? await loadSavedTemplateDraftAsync(templateId) : null;
+        if (cancelled) return;
+        if (savedDraft) {
+          setDraft(savedDraft);
+          return;
+        }
+        const source = resolveTemplateById(templateId);
+        if (!source) {
+          setLoadError(isEn ? "Template not found or access denied." : "تعذر العثور على النموذج أو لا تملك صلاحية تحريره.");
+          return;
+        }
+        setDraft(convertTemplateToDraft({ template: source, mode }));
+      } catch (err: any) {
+        if (!cancelled) setLoadError(err?.message || "تعذر تحميل النموذج");
       }
-      const savedDraft = mode === "edit" ? loadSavedTemplateDraft(templateId) : null;
-      if (savedDraft) {
-        setDraft(savedDraft);
-        return;
-      }
-      const source = resolveTemplateById(templateId);
-      if (!source) {
-        setLoadError(isEn ? "Template not found or access denied." : "تعذر العثور على النموذج أو لا تملك صلاحية تحريره.");
-        return;
-      }
-      setDraft(convertTemplateToDraft({ template: source, mode }));
-    } catch (err: any) {
-      setLoadError(err?.message || "تعذر تحميل النموذج");
     }
+    void loadDraft();
+    return () => {
+      cancelled = true;
+    };
   }, [templateId, mode, isEn]);
 
   useEffect(() => {

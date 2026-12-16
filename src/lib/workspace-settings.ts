@@ -26,12 +26,16 @@ export type MvpOperationalGateKey =
   | "pricedBoqBatchWrite"
   | "ownerOoxmlExport"
   | "comparisonDraftCreate"
-  | "ownerSheetTotalsAndSummary";
+  | "ownerSheetTotalsAndSummary"
+  | "templateLibraryWrite"
+  | "aiExternalCall";
 
 function readGateEnvPauseFlag(gate: MvpOperationalGateKey): string | undefined {
   if (gate === "pricedBoqBatchWrite") return import.meta.env?.["VITE_PAUSE_PRICED_BOQ_WRITE"];
   if (gate === "ownerOoxmlExport") return import.meta.env?.["VITE_PAUSE_OWNER_EXPORT"];
   if (gate === "ownerSheetTotalsAndSummary") return import.meta.env?.["VITE_PAUSE_SHEET_TOTALS_SUMMARY"];
+  if (gate === "templateLibraryWrite") return import.meta.env?.["VITE_PAUSE_TEMPLATE_LIBRARY_WRITE"];
+  if (gate === "aiExternalCall") return import.meta.env?.["VITE_PAUSE_AI_EXTERNAL_CALL"];
   return import.meta.env?.["VITE_PAUSE_COMPARISON_DRAFTS"];
 }
 
@@ -46,6 +50,40 @@ export function isMvpOperationalGateEnabled(gate: MvpOperationalGateKey): boolea
   const saved = readWorkspaceSetting(`mvp_gate_pause:${gate}`);
   if (saved === "1" || saved === "true") return false;
   return true;
+}
+
+/**
+ * Central PostgreSQL-backed operational kill-switch check (P4).
+ * Fails closed when authenticated and the central policy cannot be read.
+ */
+export async function assertMvpOperationalGateEnabledAsync(
+  gate: MvpOperationalGateKey,
+  opts?: { workspaceId?: string | null; projectId?: string | null },
+): Promise<void> {
+  if (!isMvpOperationalGateEnabled(gate)) {
+    throw new Error(`OPERATIONAL_GATE_PAUSED: المسار (${gate}) متوقف مؤقتاً من إعدادات التشغيل.`);
+  }
+  try {
+    const { supabase } = await import("@/integrations/supabase/client");
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData?.session?.user?.id;
+    if (!userId) return;
+    const { data: isPaused, error } = await supabase.rpc("is_operational_gate_paused", {
+      p_gate_key: gate,
+      p_workspace_id: opts?.workspaceId ?? userId,
+      p_project_id: opts?.projectId ?? null,
+    });
+    if (error) {
+      throw new Error("OPERATIONAL_GATE_UNAVAILABLE: تعذر قراءة سياسة الإيقاف المركزي — تم إيقاف العملية الحساسة احترازياً.");
+    }
+    if (isPaused === true) {
+      throw new Error(`OPERATIONAL_GATE_PAUSED: المسار (${gate}) موقوف مركزياً من قبل الإدارة.`);
+    }
+  } catch (err: any) {
+    const msg = String(err?.message ?? "");
+    if (msg.includes("OPERATIONAL_GATE_")) throw err;
+    throw new Error("OPERATIONAL_GATE_UNAVAILABLE: تعذر التحقق من سياسة الإيقاف المركزي — تم إيقاف العملية الحساسة احترازياً.");
+  }
 }
 
 export async function setMvpOperationalGatePaused(gate: MvpOperationalGateKey, paused: boolean): Promise<void> {

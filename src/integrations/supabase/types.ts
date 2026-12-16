@@ -2198,11 +2198,67 @@ export type Database = {
         Update: Record<string, any>
         Relationships: []
       }
+      template_drafts: {
+        Row: { id: string; workspace_id: string; template_id: string; base_template_id: string | null; base_version_no: number; owner_id: string; revision: number; status: string; payload: Json; updated_at: string }
+        Insert: { id?: string; workspace_id: string; template_id: string; base_template_id?: string | null; base_version_no?: number; owner_id: string; revision?: number; status?: string; payload: Json; updated_at?: string }
+        Update: { id?: string; workspace_id?: string; template_id?: string; base_template_id?: string | null; base_version_no?: number; owner_id?: string; revision?: number; status?: string; payload: Json; updated_at?: string }
+        Relationships: []
+      }
+      template_operation_receipts: {
+        Row: { id: string; workspace_id: string; operation_id: string; payload_hash: string; result_payload: Json; created_by: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; operation_id: string; payload_hash: string; result_payload: Json; created_by: string; created_at?: string }
+        Update: { id?: string; workspace_id?: string; operation_id?: string; payload_hash?: string; result_payload?: Json; created_by?: string; created_at?: string }
+        Relationships: []
+      }
+      operational_gates: {
+        Row: { id: string; gate_key: string; scope_type: string; scope_id: string | null; is_paused: boolean; reason: string | null; updated_by: string | null; updated_at: string }
+        Insert: { id?: string; gate_key: string; scope_type: string; scope_id?: string | null; is_paused?: boolean; reason?: string | null; updated_by?: string | null; updated_at?: string }
+        Update: { id?: string; gate_key?: string; scope_type?: string; scope_id?: string | null; is_paused?: boolean; reason?: string | null; updated_by?: string | null; updated_at?: string }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      is_operational_gate_paused: {
+        Args: {
+          p_gate_key: string
+          p_workspace_id?: string | null
+          p_project_id?: string | null
+        }
+        Returns: boolean
+      }
+      save_template_draft_atomic: {
+        Args: {
+          p_workspace_id: string
+          p_template_id: string
+          p_base_template_id: string | null
+          p_base_version_no: number
+          p_expected_revision: number
+          p_operation_id: string
+          p_payload_hash: string
+          p_approve: boolean
+          p_payload: Json
+        }
+        Returns: Json
+      }
+      reserve_ai_quota_and_lease: {
+        Args: {
+          p_workspace_id: string
+          p_task_type: string
+          p_daily_limit?: number
+          p_max_concurrent?: number
+          p_lease_ttl_seconds?: number
+        }
+        Returns: Json
+      }
+      release_ai_concurrency_lease: {
+        Args: {
+          p_lease_id: string
+        }
+        Returns: undefined
+      }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
