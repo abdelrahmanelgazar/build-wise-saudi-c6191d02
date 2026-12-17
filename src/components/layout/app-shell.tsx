@@ -1,4 +1,4 @@
-import taqdiriMark from "@/assets/taqdiri-mark.svg";
+import { TaqdiriBrand } from "@/components/taqdiri-brand";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { clearAllWorkspaceViewStates } from "@/lib/workspace-view-state";
@@ -72,6 +72,8 @@ const SECONDARY_NAV_ITEMS = [
   { to: "/price-analysis", translationKey: "nav.priceAnalysis", defaultLabel: "تحليل الأسعار", icon: TrendingUp },
   { to: "/tender-assurance", translationKey: "nav.tenderAssurance", defaultLabel: "جاهزية العطاء والتعليقات", icon: ShieldCheck },
   { to: "/financial", translationKey: "nav.financial", defaultLabel: "المراجعة المالية", icon: ShieldCheck },
+  { to: "/pricing-intelligence", translationKey: "nav.pricingIntelligence", defaultLabel: "مركز ذكاء التسعير", icon: BarChart3 },
+  { to: "/enterprise-hub", translationKey: "nav.enterpriseHub", defaultLabel: "القرارات والموردون", icon: Briefcase },
   { to: "/reports", translationKey: "nav.reports", defaultLabel: "التقارير", icon: BarChart3 },
   { to: "/ai-assistant", translationKey: "nav.aiAssistant", defaultLabel: "مساعد الذكاء الاصطناعي", icon: Sparkles },
   { to: "/settings", translationKey: "nav.settings", defaultLabel: "الإعدادات والصلاحيات", icon: Settings },
@@ -394,13 +396,14 @@ function AppShellInner({ children }: { children: ReactNode }) {
         dir={direction}
         className="sticky top-0 hidden md:flex h-screen w-68 shrink-0 flex-col border-e border-sidebar-border bg-sidebar"
       >
-        <div className="flex h-14 items-center gap-2.5 border-b border-sidebar-border px-4">
-          <img src={taqdiriMark} alt="" width={32} height={32} />
-          <div className="leading-tight">
-            <div className="text-sm font-bold text-sidebar-foreground">{t("nav.brand", "تقديري")}</div>
-            <div className="text-[10px] text-muted-foreground">{t("nav.subtitle", "منصة التسعير الاحترافية")}</div>
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => guardedNavigate("/dashboard", t("nav.dashboard", "لوحة التحكم"))}
+          aria-label={t("nav.dashboard", "الصفحة الرئيسية — لوحة التحكم")}
+          className="flex h-14 w-full cursor-pointer items-center gap-2.5 border-b border-sidebar-border px-4 text-start transition-colors hover:bg-sidebar-accent/50"
+        >
+          <TaqdiriBrand />
+        </button>
 
         <div className="border-b border-sidebar-border p-2">
           <ProjectSwitcher projects={projects} />
@@ -1151,10 +1154,17 @@ function AppShellInner({ children }: { children: ReactNode }) {
               >
                 <SheetTitle className="sr-only">{t("nav.brand", "تقديري")}</SheetTitle>
                 <SheetDescription className="sr-only">{t("nav.dashboard", "لوحة التحكم")}</SheetDescription>
-                <div className="mb-3 flex items-center gap-2 border-b border-border pb-3">
-                  <img src={taqdiriMark} alt="" width={28} height={28} />
-                  <span className="font-bold text-sm">{t("nav.brand", "تقديري")}</span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    guardedNavigate("/dashboard", t("nav.dashboard", "لوحة التحكم"));
+                  }}
+                  aria-label={t("nav.dashboard", "الصفحة الرئيسية — لوحة التحكم")}
+                  className="mb-3 flex w-full cursor-pointer items-center gap-2 border-b border-border pb-3 text-start transition-opacity hover:opacity-85"
+                >
+                  <TaqdiriBrand />
+                </button>
                 <div className="mb-3">
                   <ProjectSwitcher projects={projects} />
                 </div>

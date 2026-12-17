@@ -1161,3 +1161,60 @@ export function evaluateCanonicalReferenceCases(): CanonicalReferenceCaseResult[
     },
   ];
 }
+
+export interface FinancialContractMetrics {
+  directCost: number;
+  indirectCost: number;
+  overhead: number;
+  riskAllowance: number;
+  totalEstimatedCost: number;
+  sellingPrice: number;
+  estimatedProfit: number;
+  profitMarginPct: number;
+  markupOnCostPct: number;
+  vatAmount: number;
+  grandTotalWithVat: number;
+  roundingDifference: number;
+  manualAdjustment: number;
+}
+
+/**
+ * Canonical Financial Calculation Contract (TAQDIRI_PRODUCT_ROADMAP_AR §2).
+ * Preserves zero and negative profit, separates Margin on Selling Price vs Markup on Cost,
+ * and guards against division by zero.
+ */
+export function computeFinancialContractMetrics(
+  summary: ProjectFinancialSummary,
+  currencyDecimals = 2,
+): FinancialContractMetrics {
+  const directCost = roundTo(summary.totalDirectCost, currencyDecimals);
+  const indirectCost = roundTo(summary.indirectTotal, currencyDecimals);
+  const overhead = roundTo(summary.overheadTotal, currencyDecimals);
+  const riskAllowance = roundTo(summary.riskTotal, currencyDecimals);
+  const totalEstimatedCost = roundTo(
+    directCost + indirectCost + overhead + riskAllowance,
+    currencyDecimals,
+  );
+  const sellingPrice = roundTo(summary.netSellingPrice, currencyDecimals);
+  const estimatedProfit = roundTo(sellingPrice - totalEstimatedCost, currencyDecimals);
+  const profitMarginPct =
+    sellingPrice > 0 ? roundTo((estimatedProfit / sellingPrice) * 100, 2) : 0;
+  const markupOnCostPct =
+    totalEstimatedCost > 0 ? roundTo((estimatedProfit / totalEstimatedCost) * 100, 2) : 0;
+
+  return {
+    directCost,
+    indirectCost,
+    overhead,
+    riskAllowance,
+    totalEstimatedCost,
+    sellingPrice,
+    estimatedProfit,
+    profitMarginPct,
+    markupOnCostPct,
+    vatAmount: roundTo(summary.vatAmount, currencyDecimals),
+    grandTotalWithVat: roundTo(summary.grandTotalWithVat, currencyDecimals),
+    roundingDifference: roundTo(summary.totalRoundingDifference, currencyDecimals),
+    manualAdjustment: roundTo(summary.totalManualAdjustment, currencyDecimals),
+  };
+}

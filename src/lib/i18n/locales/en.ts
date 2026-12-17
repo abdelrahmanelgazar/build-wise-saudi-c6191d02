@@ -3,7 +3,7 @@ import type { TranslationKey } from "./ar";
 export const enTranslations: Record<TranslationKey, string> = {
   // Navigation & Shell
   "nav.brand": "Taqdiri",
-  "nav.subtitle": "Professional Pricing Platform",
+  "nav.subtitle": "Estimating & Tender Management",
   "nav.dashboard": "Dashboard",
   "nav.projects": "Projects",
   "nav.boq": "Bill of Quantities (BOQ)",
@@ -67,7 +67,8 @@ export const enTranslations: Record<TranslationKey, string> = {
 
   // Auth Page
   "auth.pageTitle": "Sign In — Taqdiri",
-  "auth.brandTitle": "Taqdiri",
+  "auth.secondaryBrand": "تقديري",
+  "auth.brandTagline": "Estimate with Precision. Bid with Confidence.",
   "auth.brandSubtitle": "Construction Estimation & Tender Management Platform",
   "auth.signInTab": "Sign In",
   "auth.signUpTab": "Create Account",

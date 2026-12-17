@@ -211,7 +211,7 @@ function FinancialPage() {
     return map;
   }, [paItems]);
 
-  // Unified calculation using central estimation engine
+  // Unified calculation using central estimation engine (weighted per-item totals, preserving zero/negative profit)
   const financials = useMemo(() => {
     const summary = computeProjectFinancials({
       boqItems: boqItems as any,
@@ -221,31 +221,31 @@ function FinancialPage() {
       vatRate,
     });
 
-    const count = markups.length || 1;
-    const avgIndirectPct = markups.reduce((s, m) => s + Number(m.indirect_pct ?? 0), 0) / count;
-    const avgOverheadPct = markups.reduce((s, m) => s + Number(m.overhead_pct ?? 0), 0) / count;
-    const avgRiskPct = markups.reduce((s, m) => s + Number(m.risk_pct ?? 0), 0) / count;
-    const avgProfitPct = markups.reduce((s, m) => s + Number(m.profit_pct ?? 0), 0) / count;
-
-    const indirectAmount = (summary.totalDirectCost * avgIndirectPct) / 100;
-    const overheadAmount = (summary.totalDirectCost * avgOverheadPct) / 100;
-    const riskAmount = (summary.totalDirectCost * avgRiskPct) / 100;
-    const profitAmount = summary.totalMarkupAmount - (indirectAmount + overheadAmount + riskAmount);
+    const totalDirect = summary.totalDirectCost;
+    const avgIndirectPct = totalDirect > 0 ? (summary.indirectTotal / totalDirect) * 100 : 0;
+    const avgOverheadPct = totalDirect > 0 ? (summary.overheadTotal / totalDirect) * 100 : 0;
+    const avgRiskPct = totalDirect > 0 ? (summary.riskTotal / totalDirect) * 100 : 0;
+    const avgProfitPct = totalDirect > 0 ? (summary.profitTotal / totalDirect) * 100 : 0;
+    const actualProfitAmount =
+      summary.netSellingPrice -
+      (summary.totalDirectCost + summary.indirectTotal + summary.overheadTotal + summary.riskTotal);
 
     return {
       materialCost: summary.materialTotal,
       laborCost: summary.laborTotal,
       equipmentCost: summary.equipmentTotal,
       subcontractorCost: summary.subcontractorTotal,
-      totalDirect: summary.totalDirectCost,
+      totalDirect,
       avgIndirectPct,
       avgOverheadPct,
       avgRiskPct,
       avgProfitPct,
-      indirectAmount,
-      overheadAmount,
-      riskAmount,
-      profitAmount: profitAmount > 0 ? profitAmount : summary.totalMarkupAmount,
+      indirectAmount: summary.indirectTotal,
+      overheadAmount: summary.overheadTotal,
+      riskAmount: summary.riskTotal,
+      profitAmount: actualProfitAmount,
+      roundingDifference: summary.totalRoundingDifference,
+      manualAdjustment: summary.totalManualAdjustment,
       netSellingPrice: summary.netSellingPrice,
       vatAmount: summary.vatAmount,
       grandTotalWithVat: summary.grandTotalWithVat,
@@ -257,7 +257,7 @@ function FinancialPage() {
       missingPriceItems: summary.missingPriceItems,
       canIssueTender: summary.canIssueTender,
     };
-  }, [boqItems, markupsMap, markups, vatRate]);
+  }, [boqItems, paItemsByItemId, markupsMap, vatRate]);
 
   const costDistribution = [
     { name: t("pa.materials", "المواد"), value: financials.materialCost || 1, color: "#10b981" },

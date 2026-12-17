@@ -2210,6 +2210,60 @@ export type Database = {
         Update: { id?: string; workspace_id?: string; operation_id?: string; payload_hash?: string; result_payload?: Json; created_by?: string; created_at?: string }
         Relationships: []
       }
+      pricing_scenarios: {
+        Row: { id: string; workspace_id: string; project_id: string; tender_id: string | null; name: string; base_input_hash: string; indirect_pct_override: number | null; overhead_pct_override: number | null; risk_pct_override: number | null; profit_pct_override: number | null; resource_multipliers: Json; status: string; revision: number; created_by: string; created_at: string; updated_at: string }
+        Insert: { id?: string; workspace_id: string; project_id: string; tender_id?: string | null; name: string; base_input_hash: string; indirect_pct_override?: number | null; overhead_pct_override?: number | null; risk_pct_override?: number | null; profit_pct_override?: number | null; resource_multipliers?: Json; status?: string; revision?: number; created_by: string; created_at?: string; updated_at?: string }
+        Update: { id?: string; workspace_id?: string; project_id?: string; tender_id?: string | null; name?: string; base_input_hash?: string; indirect_pct_override?: number | null; overhead_pct_override?: number | null; risk_pct_override?: number | null; profit_pct_override?: number | null; resource_multipliers?: Json; status?: string; revision?: number; created_by?: string; created_at?: string; updated_at?: string }
+        Relationships: []
+      }
+      pricing_scenario_overrides: {
+        Row: { id: string; scenario_id: string; workspace_id: string; boq_item_id: string; manual_unit_price: number | null; notes: string | null; created_at: string }
+        Insert: { id?: string; scenario_id: string; workspace_id: string; boq_item_id: string; manual_unit_price?: number | null; notes?: string | null; created_at?: string }
+        Update: { id?: string; scenario_id?: string; workspace_id?: string; boq_item_id?: string; manual_unit_price?: number | null; notes?: string | null; created_at?: string }
+        Relationships: []
+      }
+      pricing_scenario_receipts: {
+        Row: { id: string; workspace_id: string; operation_id: string; payload_hash: string; result_payload: Json; created_by: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; operation_id: string; payload_hash: string; result_payload: Json; created_by: string; created_at?: string }
+        Update: { id?: string; workspace_id?: string; operation_id: string; payload_hash?: string; result_payload?: Json; created_by?: string; created_at?: string }
+        Relationships: []
+      }
+      crews: {
+        Row: { id: string; workspace_id: string; code: string; name_ar: string; name_en: string | null; trade: string; members_json: Json; daily_cost_sar: number; is_reference: boolean; created_at: string }
+        Insert: { id?: string; workspace_id: string; code: string; name_ar: string; name_en?: string | null; trade: string; members_json?: Json; daily_cost_sar?: number; is_reference?: boolean; created_at?: string }
+        Update: { id?: string; workspace_id?: string; code?: string; name_ar?: string; name_en?: string | null; trade?: string; members_json?: Json; daily_cost_sar?: number; is_reference?: boolean; created_at?: string }
+        Relationships: []
+      }
+      productivity_rates: {
+        Row: { id: string; workspace_id: string; crew_id: string | null; activity_name_ar: string; activity_name_en: string | null; csi_code: string | null; unit: string; daily_output: number; difficulty_factor: number; source_label: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; crew_id?: string | null; activity_name_ar: string; activity_name_en?: string | null; csi_code?: string | null; unit: string; daily_output: number; difficulty_factor?: number; source_label?: string; created_at?: string }
+        Update: { id?: string; workspace_id?: string; crew_id?: string | null; activity_name_ar?: string; activity_name_en?: string | null; csi_code?: string | null; unit?: string; daily_output?: number; difficulty_factor?: number; source_label?: string; created_at?: string }
+        Relationships: []
+      }
+      rfq_requests: {
+        Row: { id: string; workspace_id: string; project_id: string; tender_id: string | null; title: string; due_date: string | null; hide_owner_name: boolean; hide_sensitive_quantities: boolean; items_json: Json; status: string; created_by: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; project_id: string; tender_id?: string | null; title: string; due_date?: string | null; hide_owner_name?: boolean; hide_sensitive_quantities?: boolean; items_json?: Json; status?: string; created_by: string; created_at?: string }
+        Update: { id?: string; workspace_id?: string; project_id?: string; tender_id?: string | null; title?: string; due_date?: string | null; hide_owner_name?: boolean; hide_sensitive_quantities?: boolean; items_json?: Json; status?: string; created_by?: string; created_at?: string }
+        Relationships: []
+      }
+      rfq_quotes: {
+        Row: { id: string; rfq_id: string; workspace_id: string; supplier_name: string; unit_prices_json: Json; transport_cost_sar: number; delivery_days: number; payment_terms: string | null; validity_days: number; is_awarded: boolean; award_reason: string | null; created_at: string }
+        Insert: { id?: string; rfq_id: string; workspace_id: string; supplier_name: string; unit_prices_json?: Json; transport_cost_sar?: number; delivery_days?: number; payment_terms?: string | null; validity_days?: number; is_awarded?: boolean; award_reason?: string | null; created_at?: string }
+        Update: { id?: string; rfq_id?: string; workspace_id?: string; supplier_name?: string; unit_prices_json?: Json; transport_cost_sar?: number; delivery_days?: number; payment_terms?: string | null; validity_days?: number; is_awarded?: boolean; award_reason?: string | null; created_at?: string }
+        Relationships: []
+      }
+      bid_no_bid_assessments: {
+        Row: { id: string; workspace_id: string; project_id: string; criteria_json: Json; total_score: number; decision: string; notes: string | null; approved_by: string | null; created_at: string }
+        Insert: { id?: string; workspace_id: string; project_id: string; criteria_json?: Json; total_score?: number; decision: string; notes?: string | null; approved_by?: string | null; created_at?: string }
+        Update: { id?: string; workspace_id?: string; project_id?: string; criteria_json?: Json; total_score?: number; decision?: string; notes?: string | null; approved_by?: string | null; created_at?: string }
+        Relationships: []
+      }
+      tender_outcomes: {
+        Row: { id: string; workspace_id: string; project_id: string; tender_id: string | null; our_bid_sar: number; winning_bid_sar: number | null; our_rank: number | null; competitor_count: number | null; outcome: string; reason: string | null; key_divisions: Json; recorded_at: string }
+        Insert: { id?: string; workspace_id: string; project_id: string; tender_id?: string | null; our_bid_sar: number; winning_bid_sar?: number | null; our_rank?: number | null; competitor_count?: number | null; outcome: string; reason?: string | null; key_divisions?: Json; recorded_at?: string }
+        Update: { id?: string; workspace_id?: string; project_id?: string; tender_id?: string | null; our_bid_sar?: number; winning_bid_sar?: number | null; our_rank?: number | null; competitor_count?: number | null; outcome?: string; reason?: string | null; key_divisions?: Json; recorded_at?: string }
+        Relationships: []
+      }
       operational_gates: {
         Row: { id: string; gate_key: string; scope_type: string; scope_id: string | null; is_paused: boolean; reason: string | null; updated_by: string | null; updated_at: string }
         Insert: { id?: string; gate_key: string; scope_type: string; scope_id?: string | null; is_paused?: boolean; reason?: string | null; updated_by?: string | null; updated_at?: string }
@@ -2221,6 +2275,17 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      approve_pricing_scenario_atomic: {
+        Args: {
+          p_workspace_id: string
+          p_scenario_id: string
+          p_expected_revision: number
+          p_operation_id: string
+          p_payload_hash: string
+          p_current_input_hash: string
+        }
+        Returns: Json
+      }
       is_operational_gate_paused: {
         Args: {
           p_gate_key: string

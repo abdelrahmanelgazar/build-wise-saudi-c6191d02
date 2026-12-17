@@ -16,9 +16,11 @@ import { Route as AuthenticatedAiAssistantRouteImport } from './routes/_authenti
 import { Route as AuthenticatedBoqRouteImport } from './routes/_authenticated/boq'
 import { Route as AuthenticatedCompaniesRouteImport } from './routes/_authenticated/companies'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
+import { Route as AuthenticatedEnterpriseHubRouteImport } from './routes/_authenticated/enterprise-hub'
 import { Route as AuthenticatedFinancialRouteImport } from './routes/_authenticated/financial'
 import { Route as AuthenticatedItemBreakdownLibraryRouteImport } from './routes/_authenticated/item-breakdown-library'
 import { Route as AuthenticatedPriceAnalysisRouteImport } from './routes/_authenticated/price-analysis'
+import { Route as AuthenticatedPricingIntelligenceRouteImport } from './routes/_authenticated/pricing-intelligence'
 import { Route as AuthenticatedProjectsRouteImport } from './routes/_authenticated/projects'
 import { Route as AuthenticatedReportsRouteImport } from './routes/_authenticated/reports'
 import { Route as AuthenticatedResourcesRouteImport } from './routes/_authenticated/resources'
@@ -67,6 +69,12 @@ const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedEnterpriseHubRoute =
+  AuthenticatedEnterpriseHubRouteImport.update({
+    id: '/enterprise-hub',
+    path: '/enterprise-hub',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedFinancialRoute = AuthenticatedFinancialRouteImport.update({
   id: '/financial',
   path: '/financial',
@@ -82,6 +90,12 @@ const AuthenticatedPriceAnalysisRoute =
   AuthenticatedPriceAnalysisRouteImport.update({
     id: '/price-analysis',
     path: '/price-analysis',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedPricingIntelligenceRoute =
+  AuthenticatedPricingIntelligenceRouteImport.update({
+    id: '/pricing-intelligence',
+    path: '/pricing-intelligence',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedProjectsRoute = AuthenticatedProjectsRouteImport.update({
@@ -160,9 +174,11 @@ export interface FileRoutesByFullPath {
   '/boq': typeof AuthenticatedBoqRoute
   '/companies': typeof AuthenticatedCompaniesRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
+  '/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
   '/financial': typeof AuthenticatedFinancialRoute
   '/item-breakdown-library': typeof AuthenticatedItemBreakdownLibraryRoute
   '/price-analysis': typeof AuthenticatedPriceAnalysisRoute
+  '/pricing-intelligence': typeof AuthenticatedPricingIntelligenceRoute
   '/projects': typeof AuthenticatedProjectsRouteWithChildren
   '/reports': typeof AuthenticatedReportsRoute
   '/resources': typeof AuthenticatedResourcesRoute
@@ -183,9 +199,11 @@ export interface FileRoutesByTo {
   '/boq': typeof AuthenticatedBoqRoute
   '/companies': typeof AuthenticatedCompaniesRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
+  '/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
   '/financial': typeof AuthenticatedFinancialRoute
   '/item-breakdown-library': typeof AuthenticatedItemBreakdownLibraryRoute
   '/price-analysis': typeof AuthenticatedPriceAnalysisRoute
+  '/pricing-intelligence': typeof AuthenticatedPricingIntelligenceRoute
   '/reports': typeof AuthenticatedReportsRoute
   '/resources': typeof AuthenticatedResourcesRoute
   '/settings': typeof AuthenticatedSettingsRoute
@@ -207,9 +225,11 @@ export interface FileRoutesById {
   '/_authenticated/boq': typeof AuthenticatedBoqRoute
   '/_authenticated/companies': typeof AuthenticatedCompaniesRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
+  '/_authenticated/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
   '/_authenticated/financial': typeof AuthenticatedFinancialRoute
   '/_authenticated/item-breakdown-library': typeof AuthenticatedItemBreakdownLibraryRoute
   '/_authenticated/price-analysis': typeof AuthenticatedPriceAnalysisRoute
+  '/_authenticated/pricing-intelligence': typeof AuthenticatedPricingIntelligenceRoute
   '/_authenticated/projects': typeof AuthenticatedProjectsRouteWithChildren
   '/_authenticated/reports': typeof AuthenticatedReportsRoute
   '/_authenticated/resources': typeof AuthenticatedResourcesRoute
@@ -232,9 +252,11 @@ export interface FileRouteTypes {
     | '/boq'
     | '/companies'
     | '/dashboard'
+    | '/enterprise-hub'
     | '/financial'
     | '/item-breakdown-library'
     | '/price-analysis'
+    | '/pricing-intelligence'
     | '/projects'
     | '/reports'
     | '/resources'
@@ -255,9 +277,11 @@ export interface FileRouteTypes {
     | '/boq'
     | '/companies'
     | '/dashboard'
+    | '/enterprise-hub'
     | '/financial'
     | '/item-breakdown-library'
     | '/price-analysis'
+    | '/pricing-intelligence'
     | '/reports'
     | '/resources'
     | '/settings'
@@ -278,9 +302,11 @@ export interface FileRouteTypes {
     | '/_authenticated/boq'
     | '/_authenticated/companies'
     | '/_authenticated/dashboard'
+    | '/_authenticated/enterprise-hub'
     | '/_authenticated/financial'
     | '/_authenticated/item-breakdown-library'
     | '/_authenticated/price-analysis'
+    | '/_authenticated/pricing-intelligence'
     | '/_authenticated/projects'
     | '/_authenticated/reports'
     | '/_authenticated/resources'
@@ -352,6 +378,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedDashboardRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/enterprise-hub': {
+      id: '/_authenticated/enterprise-hub'
+      path: '/enterprise-hub'
+      fullPath: '/enterprise-hub'
+      preLoaderRoute: typeof AuthenticatedEnterpriseHubRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/financial': {
       id: '/_authenticated/financial'
       path: '/financial'
@@ -371,6 +404,13 @@ declare module '@tanstack/react-router' {
       path: '/price-analysis'
       fullPath: '/price-analysis'
       preLoaderRoute: typeof AuthenticatedPriceAnalysisRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/pricing-intelligence': {
+      id: '/_authenticated/pricing-intelligence'
+      path: '/pricing-intelligence'
+      fullPath: '/pricing-intelligence'
+      preLoaderRoute: typeof AuthenticatedPricingIntelligenceRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/projects': {
@@ -482,9 +522,11 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedBoqRoute: typeof AuthenticatedBoqRoute
   AuthenticatedCompaniesRoute: typeof AuthenticatedCompaniesRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
+  AuthenticatedEnterpriseHubRoute: typeof AuthenticatedEnterpriseHubRoute
   AuthenticatedFinancialRoute: typeof AuthenticatedFinancialRoute
   AuthenticatedItemBreakdownLibraryRoute: typeof AuthenticatedItemBreakdownLibraryRoute
   AuthenticatedPriceAnalysisRoute: typeof AuthenticatedPriceAnalysisRoute
+  AuthenticatedPricingIntelligenceRoute: typeof AuthenticatedPricingIntelligenceRoute
   AuthenticatedProjectsRoute: typeof AuthenticatedProjectsRouteWithChildren
   AuthenticatedReportsRoute: typeof AuthenticatedReportsRoute
   AuthenticatedResourcesRoute: typeof AuthenticatedResourcesRoute
@@ -501,10 +543,12 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedBoqRoute: AuthenticatedBoqRoute,
   AuthenticatedCompaniesRoute: AuthenticatedCompaniesRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
+  AuthenticatedEnterpriseHubRoute: AuthenticatedEnterpriseHubRoute,
   AuthenticatedFinancialRoute: AuthenticatedFinancialRoute,
   AuthenticatedItemBreakdownLibraryRoute:
     AuthenticatedItemBreakdownLibraryRoute,
   AuthenticatedPriceAnalysisRoute: AuthenticatedPriceAnalysisRoute,
+  AuthenticatedPricingIntelligenceRoute: AuthenticatedPricingIntelligenceRoute,
   AuthenticatedProjectsRoute: AuthenticatedProjectsRouteWithChildren,
   AuthenticatedReportsRoute: AuthenticatedReportsRoute,
   AuthenticatedResourcesRoute: AuthenticatedResourcesRoute,

@@ -314,4 +314,68 @@ describe("Estimation Calculation Engine - PLATFORM_DEVELOPMENT_AUDIT.md & EXCEL_
     expect(result.canIssueTender).toBe(true);
     expect(result.unpricedItemsCount).toBe(0);
   });
+
+  it("AC-01 & AC-02: preserves zero profit and negative loss without falling back to totalMarkupAmount", () => {
+    const breakEven = computeProjectFinancials({
+      boqItems: [
+        {
+          id: "be-1",
+          item_no: "01",
+          description_ar: "بند تعادل",
+          quantity: 1,
+          is_group: false,
+          material_cost: 100,
+          manual_unit_price: 110,
+        },
+      ],
+      markupsByItemId: new Map([
+        ["be-1", { indirect_pct: 10, overhead_pct: 0, risk_pct: 0, profit_pct: 0, pricing_policy: "additive_v2", round_up_rate: false }],
+      ]),
+    });
+    const breakEvenProfit =
+      breakEven.netSellingPrice -
+      (breakEven.totalDirectCost + breakEven.indirectTotal + breakEven.overheadTotal + breakEven.riskTotal);
+    expect(breakEven.indirectTotal).toBe(10);
+    expect(breakEven.netSellingPrice).toBe(110);
+    expect(breakEvenProfit).toBe(0);
+
+    const lossCase = computeProjectFinancials({
+      boqItems: [
+        {
+          id: "loss-1",
+          item_no: "02",
+          description_ar: "بند خاسر",
+          quantity: 1,
+          is_group: false,
+          material_cost: 100,
+          manual_unit_price: 105,
+        },
+      ],
+      markupsByItemId: new Map([
+        ["loss-1", { indirect_pct: 10, overhead_pct: 0, risk_pct: 0, profit_pct: 0, pricing_policy: "additive_v2", round_up_rate: false }],
+      ]),
+    });
+    const lossProfit =
+      lossCase.netSellingPrice -
+      (lossCase.totalDirectCost + lossCase.indirectTotal + lossCase.overheadTotal + lossCase.riskTotal);
+    expect(lossCase.indirectTotal).toBe(10);
+    expect(lossCase.netSellingPrice).toBe(105);
+    expect(lossProfit).toBe(-5);
+  });
+
+  it("AC-03: aggregates weighted per-item indirects accurately (100k @ 5% + 900k @ 15% = 140,000)", () => {
+    const weighted = computeProjectFinancials({
+      boqItems: [
+        { id: "w-a", item_no: "A", description_ar: "A", quantity: 1, is_group: false, material_cost: 100_000 },
+        { id: "w-b", item_no: "B", description_ar: "B", quantity: 1, is_group: false, material_cost: 900_000 },
+      ],
+      markupsByItemId: new Map([
+        ["w-a", { indirect_pct: 5, overhead_pct: 0, risk_pct: 0, profit_pct: 0, pricing_policy: "additive_v2", round_up_rate: false }],
+        ["w-b", { indirect_pct: 15, overhead_pct: 0, risk_pct: 0, profit_pct: 0, pricing_policy: "additive_v2", round_up_rate: false }],
+      ]),
+    });
+    expect(weighted.totalDirectCost).toBe(1_000_000);
+    expect(weighted.indirectTotal).toBe(140_000);
+    expect(weighted.netSellingPrice).toBe(1_140_000);
+  });
 });

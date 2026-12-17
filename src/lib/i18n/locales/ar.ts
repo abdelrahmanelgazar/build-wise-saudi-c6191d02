@@ -1,7 +1,7 @@
 export const arTranslations = {
   // Navigation & Shell
   "nav.brand": "تقديري",
-  "nav.subtitle": "منصة التسعير الاحترافية",
+  "nav.subtitle": "تسعير المقاولات وإدارة المناقصات",
   "nav.dashboard": "لوحة التحكم",
   "nav.projects": "المشاريع",
   "nav.boq": "جدول الكميات",
@@ -65,7 +65,8 @@ export const arTranslations = {
 
   // Auth Page
   "auth.pageTitle": "تسجيل الدخول — تقديري",
-  "auth.brandTitle": "تقديري",
+  "auth.secondaryBrand": "TAQDIRI",
+  "auth.brandTagline": "دقة في التسعير، ثقة في القرار",
   "auth.brandSubtitle": "منصة تسعير المقاولات وإدارة المناقصات",
   "auth.signInTab": "تسجيل الدخول",
   "auth.signUpTab": "إنشاء حساب",

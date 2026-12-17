@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Building2, Loader2 } from "lucide-react";
-import taqdiriMark from "@/assets/taqdiri-mark.svg";
+import { TaqdiriBrand } from "@/components/taqdiri-brand";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
@@ -160,19 +160,21 @@ function AuthPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="flex min-h-screen items-center justify-center bg-background bg-[radial-gradient(ellipse_at_top,#103B3A,transparent_65%)] px-4 py-16">
       <div className="absolute top-4 left-4">
         <LanguageSwitcher />
       </div>
 
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
-          <img src={taqdiriMark} alt="" width={56} height={56} className="mx-auto mb-3" />
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            {t("auth.brandName", "تـقـديـري")}
+          <h1>
+            <TaqdiriBrand hero />
           </h1>
+          <p className="mt-4 text-lg font-bold text-foreground">
+            {t("auth.brandTagline", "دقة في التسعير، ثقة في القرار")}
+          </p>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t("auth.brandTagline", "منصة تسعير وإدارة المناقصات — السوق السعودي")}
+            {t("auth.brandSubtitle", "منصة تسعير المقاولات وإدارة المناقصات")}
           </p>
         </div>
 
