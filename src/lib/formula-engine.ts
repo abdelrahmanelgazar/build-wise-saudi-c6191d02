@@ -49,8 +49,12 @@ export type FormulaFunctionCategory =
   | "math"
   | "rounding"
   | "logical"
+<<<<<<< HEAD
   | "statistical"
   | "lookup";
+=======
+  | "statistical";
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
 
 export interface FormulaFunctionDef {
   name: string;
@@ -100,6 +104,7 @@ export const FORMULA_FUNCTIONS_REGISTRY: FormulaFunctionDef[] = [
   { name: "AND", category: "logical", signature: "AND(cond1, [cond2], ...)", descriptionAr: "صحيح إذا تحققت جميع الشروط", descriptionEn: "True if all conditions hold", example: "=AND(1=1,2>1)", minArgs: 1, maxArgs: null, status: "supported" },
   { name: "OR", category: "logical", signature: "OR(cond1, [cond2], ...)", descriptionAr: "صحيح إذا تحقق أي شرط", descriptionEn: "True if any condition holds", example: "=OR(1=2,2>1)", minArgs: 1, maxArgs: null, status: "supported" },
   { name: "NOT", category: "logical", signature: "NOT(condition)", descriptionAr: "عكس القيمة المنطقية", descriptionEn: "Logical negation", example: "=NOT(0)", minArgs: 1, maxArgs: 1, status: "supported" },
+<<<<<<< HEAD
   // Batch 2 — Conditional aggregation & lookup functions (Stage 8)
   { name: "SUMIF", category: "statistical", signature: "SUMIF(range, criteria, [sum_range])", descriptionAr: "جمع القيم التي تحقق شرطاً محدداً", descriptionEn: "Sum cells matching a single criteria", example: "=SUMIF(A1:A3,\">1\",D1:D3)", minArgs: 2, maxArgs: 3, status: "supported" },
   { name: "SUMIFS", category: "statistical", signature: "SUMIFS(sum_range, criteria_range1, criteria1, ...)", descriptionAr: "جمع القيم التي تحقق عدة شروط معاً", descriptionEn: "Sum cells matching multiple criteria", example: "=SUMIFS(D1:D3,A1:A3,\">0\")", minArgs: 3, maxArgs: null, status: "supported" },
@@ -112,6 +117,8 @@ export const FORMULA_FUNCTIONS_REGISTRY: FormulaFunctionDef[] = [
   { name: "VLOOKUP", category: "lookup", signature: "VLOOKUP(lookup_value, table_range, col_index)", descriptionAr: "البحث الرأسي وإرجاع قيمة من عمود مجاور", descriptionEn: "Vertical lookup in range columns", example: "=VLOOKUP(1,A1:D3,2)", minArgs: 3, maxArgs: 4, status: "supported" },
   { name: "XLOOKUP", category: "lookup", signature: "XLOOKUP(lookup_value, lookup_array, return_array, [if_not_found])", descriptionAr: "بحث مرن مع قيمة بديلة عند عدم التطابق", descriptionEn: "Flexible lookup with fallback value", example: "=XLOOKUP(2,A1:A3,D1:D3,0)", minArgs: 3, maxArgs: 4, status: "supported" },
   { name: "ITEM", category: "lookup", signature: "ITEM(item_code_or_id, field)", descriptionAr: "مرجع آمن إلى حقل داخل بند آخر (مع عزل الصلاحيات)", descriptionEn: "Permission-scoped cross-item field reference", example: "=ITEM(\"A101\",\"unit_price\")", minArgs: 2, maxArgs: 2, status: "supported" },
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
 ];
 
 export function searchFormulaFunctions(query: string, category?: FormulaFunctionCategory | "all"): FormulaFunctionDef[] {
@@ -164,7 +171,10 @@ export function normalizeFormulaLocale(raw: string): string {
 
 type Token =
   | { kind: "num"; value: number }
+<<<<<<< HEAD
   | { kind: "str"; value: string }
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
   | { kind: "id"; value: string }
   | { kind: "op"; value: string }
   | { kind: "paren"; value: "(" | ")" }
@@ -202,6 +212,7 @@ function tokenize(rawInput: string): Token[] {
       i++;
       continue;
     }
+<<<<<<< HEAD
     if (ch === '"') {
       let j = i + 1;
       let str = "";
@@ -214,6 +225,8 @@ function tokenize(rawInput: string): Token[] {
       i = j + 1;
       continue;
     }
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
     if (ch === "%") {
       tokens.push({ kind: "percent" });
       i++;
@@ -253,7 +266,10 @@ function tokenize(rawInput: string): Token[] {
 
 type AstNode =
   | { kind: "num"; value: number }
+<<<<<<< HEAD
   | { kind: "str"; value: string }
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
   | { kind: "id"; name: string }
   | { kind: "range"; start: string; end: string }
   | { kind: "group"; expr: AstNode }
@@ -334,10 +350,13 @@ function parseAst(tokens: Token[]): AstNode {
       consume();
       return { kind: "num", value: tok.value };
     }
+<<<<<<< HEAD
     if (tok.kind === "str") {
       consume();
       return { kind: "str", value: tok.value };
     }
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
     if (tok.kind === "paren" && tok.value === "(") {
       consume();
       const expr = parseComparison(depth + 1);
@@ -428,7 +447,10 @@ const FIELD_REF_RE = /^R(\d+)\.(quantity|waste_pct|reuse_cycles|unit_price|produ
 export interface FormulaEvalContext {
   params?: Record<string, number> | undefined;
   resolveCell?: ((ref: string, targetField?: FormulaFieldKey) => number) | undefined;
+<<<<<<< HEAD
   resolveCrossItem?: ((itemKey: string, field: string) => number) | undefined;
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
   targetField?: FormulaFieldKey | undefined;
   percentMode?: PercentInterpretationMode | undefined;
   visited?: Set<string> | undefined;
@@ -579,6 +601,7 @@ export function evaluateUnifiedFormula(
       return vals;
     };
 
+<<<<<<< HEAD
     const matchCriteria = (val: number, rawCriteria: string | number): boolean => {
       if (typeof rawCriteria === "number") return Math.abs(val - rawCriteria) < 1e-12;
       const c = String(rawCriteria).trim();
@@ -639,6 +662,10 @@ export function evaluateUnifiedFormula(
     const evalNode = (node: AstNode): number => {
       if (node.kind === "num") return node.value;
       if (node.kind === "str") throw new Error("NON_NUMERIC_RESULT: النتيجة النهائية يجب أن تكون رقمية.");
+=======
+    const evalNode = (node: AstNode): number => {
+      if (node.kind === "num") return node.value;
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
       if (node.kind === "group") return evalNode(node.expr);
       if (node.kind === "percent") return evalNode(node.expr) / 100;
       if (node.kind === "unary") return node.op === "-" ? -evalNode(node.expr) : evalNode(node.expr);
@@ -695,6 +722,7 @@ export function evaluateUnifiedFormula(
         }
       }
 
+<<<<<<< HEAD
       // Batch-2: conditional aggregations, lookups, and permission-scoped cross-item refs
       if (fnName === "SUMIF") {
         if (node.args.length < 2 || node.args.length > 3) {
@@ -845,6 +873,8 @@ export function evaluateUnifiedFormula(
         return ctx.resolveCrossItem(itemKey, fieldKey);
       }
 
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
       const vals = evalArgValues(node.args);
       switch (fnName) {
         case "SUM": return vals.reduce((a, b) => a + b, 0);
