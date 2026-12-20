@@ -26,6 +26,7 @@ import { Route as AuthenticatedReportsRouteImport } from './routes/_authenticate
 import { Route as AuthenticatedResourcesRouteImport } from './routes/_authenticated/resources'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedTenderAssuranceRouteImport } from './routes/_authenticated/tender-assurance'
+import { Route as RfqTokenRouteImport } from './routes/rfq.$token'
 import { Route as AuthenticatedBoqComparisonBatchIdRouteImport } from './routes/_authenticated/boq-comparison.$batchId'
 import { Route as AuthenticatedClientsIndexRouteImport } from './routes/_authenticated/clients.index'
 import { Route as AuthenticatedClientsClientIdRouteImport } from './routes/_authenticated/clients.$clientId'
@@ -124,6 +125,11 @@ const AuthenticatedTenderAssuranceRoute =
     path: '/tender-assurance',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const RfqTokenRoute = RfqTokenRouteImport.update({
+  id: '/rfq/$token',
+  path: '/rfq/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedBoqComparisonBatchIdRoute =
   AuthenticatedBoqComparisonBatchIdRouteImport.update({
     id: '/boq-comparison/$batchId',
@@ -184,6 +190,7 @@ export interface FileRoutesByFullPath {
   '/resources': typeof AuthenticatedResourcesRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/rfq/$token': typeof RfqTokenRoute
   '/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/projects/$': typeof AuthenticatedProjectsSplatRoute
@@ -208,6 +215,7 @@ export interface FileRoutesByTo {
   '/resources': typeof AuthenticatedResourcesRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/rfq/$token': typeof RfqTokenRoute
   '/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/projects/$': typeof AuthenticatedProjectsSplatRoute
@@ -235,6 +243,7 @@ export interface FileRoutesById {
   '/_authenticated/resources': typeof AuthenticatedResourcesRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/tender-assurance': typeof AuthenticatedTenderAssuranceRoute
+  '/rfq/$token': typeof RfqTokenRoute
   '/_authenticated/boq-comparison/$batchId': typeof AuthenticatedBoqComparisonBatchIdRoute
   '/_authenticated/clients/$clientId': typeof AuthenticatedClientsClientIdRoute
   '/_authenticated/projects/$': typeof AuthenticatedProjectsSplatRoute
@@ -262,6 +271,7 @@ export interface FileRouteTypes {
     | '/resources'
     | '/settings'
     | '/tender-assurance'
+    | '/rfq/$token'
     | '/boq-comparison/$batchId'
     | '/clients/$clientId'
     | '/projects/$'
@@ -286,6 +296,7 @@ export interface FileRouteTypes {
     | '/resources'
     | '/settings'
     | '/tender-assurance'
+    | '/rfq/$token'
     | '/boq-comparison/$batchId'
     | '/clients/$clientId'
     | '/projects/$'
@@ -312,6 +323,7 @@ export interface FileRouteTypes {
     | '/_authenticated/resources'
     | '/_authenticated/settings'
     | '/_authenticated/tender-assurance'
+    | '/rfq/$token'
     | '/_authenticated/boq-comparison/$batchId'
     | '/_authenticated/clients/$clientId'
     | '/_authenticated/projects/$'
@@ -325,6 +337,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
   AuthRoute: typeof AuthRoute
+  RfqTokenRoute: typeof RfqTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -448,6 +461,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenderAssuranceRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/rfq/$token': {
+      id: '/rfq/$token'
+      path: '/rfq/$token'
+      fullPath: '/rfq/$token'
+      preLoaderRoute: typeof RfqTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/boq-comparison/$batchId': {
       id: '/_authenticated/boq-comparison/$batchId'
       path: '/boq-comparison/$batchId'
@@ -569,6 +589,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
   AuthRoute: AuthRoute,
+  RfqTokenRoute: RfqTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

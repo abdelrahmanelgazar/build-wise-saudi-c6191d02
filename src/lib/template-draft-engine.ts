@@ -13,6 +13,7 @@ import {
 } from "./breakdown-library";
 import { previewUomConversion } from "./uom-registry";
 import { readWorkspaceSetting, writeWorkspaceSetting } from "./workspace-settings";
+import type { RowFormulaMap } from "./formula-engine";
 
 export interface TemplateResourcePriceSource {
   sourceKind: "quote" | "library" | "manual" | "missing";
@@ -38,6 +39,7 @@ export interface TemplateResourceDraftLine {
   reuse_cycles: number;
   productivity: number | null;
   formula?: string | null;
+  formulas?: RowFormulaMap | undefined;
   scope_tag?: string | undefined;
   notes?: string | undefined;
   priceSource: TemplateResourcePriceSource;
@@ -149,6 +151,9 @@ function toDraftLine(item: BreakdownResourceItem, index: number, cloneIds: boole
     reuse_cycles: Math.max(1, Number(anyItem["reuse_cycles"] ?? 1) || 1),
     productivity: anyItem["productivity"] != null ? Number(anyItem["productivity"]) : null,
     formula: typeof anyItem["formula"] === "string" ? anyItem["formula"] : null,
+    ...(anyItem["formulas"] && typeof anyItem["formulas"] === "object"
+      ? { formulas: anyItem["formulas"] as RowFormulaMap }
+      : {}),
     scope_tag: item.scope_tag,
     notes: item.notes,
     priceSource: {

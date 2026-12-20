@@ -48,7 +48,11 @@ import {
   listProjectScenarios,
   saveProjectScenarioDraft,
 } from "@/lib/pricing-scenarios-service";
-import { computeFinancialCalculators } from "@/lib/enterprise-decision-engine";
+import {
+  computeFinancialCalculators,
+  computeHistoricalPriceGuidance,
+  type HistoricalPricePoint,
+} from "@/lib/enterprise-decision-engine";
 import type { MarkupSettings } from "@/lib/estimation-calc";
 
 export const Route = createFileRoute("/_authenticated/pricing-intelligence")({
@@ -95,6 +99,34 @@ function PricingIntelligencePage() {
     queryKey: ["pi-scenarios", projectId, activeTenderId],
     enabled: Boolean(projectId),
     queryFn: () => listProjectScenarios(projectId!, activeTenderId ?? null),
+  });
+
+  const { data: rfqQuotes = [] } = useQuery({
+    queryKey: ["pi-rfq-quotes", projectId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("rfq_quotes")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(50);
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
+  const { data: priceEvidence = [] } = useQuery({
+    queryKey: ["pi-price-evidence", projectId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("knowledge_price_evidence")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (error) return [];
+      return data ?? [];
+    },
   });
 
   const { data: allBoqItems = [] } = useQuery({
@@ -218,20 +250,86 @@ function PricingIntelligencePage() {
   }, [snapshot, persistedScenarios]);
 
   const optimizationOpportunities = useMemo(() => {
-    if (!snapshot || !pareto) return [];
-    const topResources = computeParetoAnalysis(snapshot, "resources").rows.slice(0, 8);
-    const alts = topResources
-      .filter((r) => r.value > 0)
-      .map((r) => ({
+    if (!snapshot) return [];
+    const topResources = computeParetoAnalysis(snapshot, "resources").rows.slice(0, 12);
+    const alts: Array<{
+      resourceKey: string;
+      label: string;
+      alternativeUnitPrice: number;
+      specMatched: boolean;
+      transportIncluded: boolean;
+      sourceNote: string;
+    }> = [];
+
+    for (const q of rfqQuotes as any[]) {
+      const prices = (q.unit_prices_json ?? {}) as Record<string, number>;
+      for (const r of topResources) {
+        const quotedPrice = Number(prices[r.key]);
+        if (Number.isFinite(quotedPrice) && quotedPrice > 0) {
+          alts.push({
+            resourceKey: r.key,
+            label: r.label,
+            alternativeUnitPrice: quotedPrice,
+            specMatched: true,
+            transportIncluded: Number(q.transport_cost_sar ?? 0) >= 0,
+            sourceNote: `عرض RFQ: ${q.supplier_name}`,
+          });
+        }
+      }
+    }
+
+    for (const ev of priceEvidence as any[]) {
+      const evPrice = Number(ev.unit_price ?? 0);
+      if (evPrice <= 0) continue;
+      const evDesc = String(ev.description_ar ?? ev.title_ar ?? "").trim().toLowerCase();
+      const matched = topResources.find(
+        (r) => evDesc && (r.label.toLowerCase().includes(evDesc) || evDesc.includes(r.label.toLowerCase())),
+      );
+      if (matched) {
+        alts.push({
+          resourceKey: matched.key,
+          label: matched.label,
+          alternativeUnitPrice: evPrice,
+          specMatched: Boolean(ev.is_verified ?? true),
+          transportIncluded: true,
+          sourceNote: `دليل سعر تاريخي: ${ev.source_label || ev.supplier_name || "قاعدة المعرفة"}`,
+        });
+      }
+    }
+
+    return computeCostOptimizationOpportunities(snapshot, alts);
+  }, [snapshot, rfqQuotes, priceEvidence]);
+
+  const historicalGuidanceRows = useMemo(() => {
+    if (!snapshot) return [];
+    const topResources = computeParetoAnalysis(snapshot, "resources").rows.slice(0, 6);
+    const evRows = priceEvidence as any[];
+    return topResources.map((r) => {
+      const matches: HistoricalPricePoint[] = evRows
+        .filter((ev) => {
+          const d = String(ev.description_ar ?? ev.title_ar ?? "").toLowerCase();
+          return d && (r.label.toLowerCase().includes(d) || d.includes(r.label.toLowerCase()));
+        })
+        .map((ev) => ({
+          projectName: String(ev.project_name || ev.source_label || "مشروع سابق"),
+          city: String(ev.city || "المملكة"),
+          recordedAt: String(ev.created_at || new Date().toISOString()),
+          unitPrice: Number(ev.unit_price || 0),
+          specNote: String(ev.specification || ev.unit || "—"),
+        }))
+        .filter((h) => h.unitPrice > 0);
+      const currentUnit = snapshot.lineItems
+        .flatMap((l) => l.resourceLines)
+        .find((rl) => rl.resourceKey === r.key)?.unitPrice;
+      return {
         resourceKey: r.key,
         label: r.label,
-        alternativeUnitPrice: 0,
-        specMatched: false,
-        transportIncluded: true,
-        sourceNote: "أضف بديلاً معتمداً من بوابة الموردين RFQ",
-      }));
-    return computeCostOptimizationOpportunities(snapshot, alts);
-  }, [snapshot, pareto]);
+        currentUnitPrice: currentUnit ?? 0,
+        guidance: computeHistoricalPriceGuidance(matches, currentUnit),
+        recentHistory: matches.slice(0, 5),
+      };
+    });
+  }, [snapshot, priceEvidence]);
 
   const finCalc = useMemo(() => {
     if (!snapshot) return null;
@@ -593,16 +691,50 @@ function PricingIntelligencePage() {
             </CardHeader>
             <CardContent className="text-xs">
               {optimizationOpportunities.length === 0 ? (
-                <div className="text-muted-foreground">لا توجد بدائل معتمدة مطابقة للمواصفة مسجلة بعد — أنشئ طلب RFQ من مركز القرارات والموردين.</div>
+                <div className="text-muted-foreground">لا توجد بدائل معتمدة مطابقة للمواصفة مسجلة في عروض RFQ أو أدلة الأسعار بعد — أنشئ طلب RFQ من مركز القرارات والموردين.</div>
               ) : (
                 <div className="space-y-2">
                   {optimizationOpportunities.map((o) => (
-                    <div key={o.resourceKey} className="flex justify-between rounded border p-2">
+                    <div key={`${o.resourceKey}-${o.sourceNote}`} className="flex justify-between rounded border p-2">
                       <span>{o.label} ({o.sourceNote})</span>
                       <strong className="text-emerald-500">وفر {fmtSAR(o.potentialSavings)}</strong>
                     </div>
                   ))}
                 </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">ذاكرة الأسعار التاريخية للشركة (آخر 5 أسعار + تنبيه انحراف ±15%)</CardTitle>
+              <CardDescription className="text-xs">
+                تقارن أسعار أهم الموارد بأدلة الأسعار التاريخية المسجلة للشركة مع إظهار المدينة والمصدر ودرجة الانحراف.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="text-xs space-y-2">
+              {historicalGuidanceRows.filter((h) => h.guidance).length === 0 ? (
+                <div className="text-muted-foreground">لا توجد أدلة أسعار تاريخية مطابقة لأهم موارد المشروع حالياً.</div>
+              ) : (
+                historicalGuidanceRows
+                  .filter((h) => h.guidance)
+                  .map((h) => (
+                    <div key={h.resourceKey} className="rounded border p-2.5 space-y-1">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <strong>{h.label}</strong>
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <span>الحالي: {fmtSAR(h.currentUnitPrice)}</span>
+                          <span>الاسترشادي الموزون: {fmtSAR(h.guidance!.weightedGuidancePrice)}</span>
+                          <Badge variant={h.guidance!.isOutlier ? "destructive" : "outline"}>
+                            {h.guidance!.deviationAlertPct != null ? `${h.guidance!.deviationAlertPct}%` : "مطابق"}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        النطاق ({fmtSAR(h.guidance!.minPrice)} – {fmtSAR(h.guidance!.maxPrice)}) · عدد العينات: {h.guidance!.sampleCount}
+                      </div>
+                    </div>
+                  ))
               )}
             </CardContent>
           </Card>

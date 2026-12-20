@@ -50,6 +50,7 @@ import {
 } from "lucide-react";
 import { fmtSAR, fmtNumber } from "@/lib/format";
 import { toast } from "sonner";
+import { build60ItemSampleProject } from "@/lib/sample-project-generator";
 import { setActiveProjectId } from "@/lib/active-project";
 import type { Database } from "@/integrations/supabase/types";
 import { useLanguage } from "@/lib/i18n";
@@ -324,6 +325,51 @@ function ProjectsIndex() {
               <span>إدارة العملاء</span>
             </Button>
           </Link>
+          <Button
+            variant="outline"
+            className="gap-2"
+            onClick={async () => {
+              try {
+                const { data: userData } = await estimationClient.auth.getUser();
+                const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+                const { data: proj, error: pErr } = await estimationClient
+                  .from("projects")
+                  .insert({
+                    user_id,
+                    name: `مشروع تجريبي متكامل (60 بنداً) — ${new Date().toISOString().slice(0, 10)}`,
+                    status: "studying",
+                  } as any)
+                  .select("*")
+                  .single();
+                if (pErr || !proj) throw pErr || new Error("تعذر إنشاء المشروع التجريبي");
+                const seedRows = build60ItemSampleProject().map((s, idx) => ({
+                  user_id,
+                  project_id: proj.id,
+                  item_no: s.item_no,
+                  description_ar: s.description_ar,
+                  division: s.division,
+                  unit: s.unit,
+                  quantity: s.quantity,
+                  material_cost: s.material_cost,
+                  labor_cost: s.labor_cost,
+                  equipment_cost: s.equipment_cost,
+                  subcontractor_cost: s.subcontractor_cost,
+                  is_group: false,
+                  sort_order: idx + 1,
+                }));
+                const { error: bErr } = await estimationClient.from("boq_items").insert(seedRows as any);
+                if (bErr) throw bErr;
+                setActiveProjectId(proj.id);
+                await qc.invalidateQueries({ queryKey: ["projects"] });
+                toast.success("تم إنشاء المشروع التجريبي (60 بنداً) وتفعيله بنجاح.");
+              } catch (err: any) {
+                toast.error(err?.message || "تعذر إنشاء المشروع التجريبي");
+              }
+            }}
+          >
+            <FolderPlus className="h-4 w-4 text-primary" />
+            <span>مشروع تجريبي (60 بنداً)</span>
+          </Button>
           <NewProjectDialog
             clients={clients}
             companies={companies}
