@@ -10,6 +10,7 @@ import {
 import { estimationClient } from "@/lib/estimation-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FormulaInput } from "@/components/formula/formula-components";
 import {
   Dialog,
   DialogContent,
@@ -1356,21 +1357,41 @@ function NewBoqDialog({
                 </div>
                 <div className="space-y-1.5">
                   <Label>الكمية</Label>
-                  <Input type="number" step="0.001" value={qty} onChange={(e) => setQty(e.target.value)} />
+                  <FormulaInput
+                    value={qty === "" ? null : Number(qty)}
+                    onCommit={({ numericValue }) => setQty(String(numericValue))}
+                    onError={(msg) => toast.error(msg)}
+                    className="w-full"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-3 gap-3">
                 <div className="space-y-1.5">
                   <Label>تكلفة المواد</Label>
-                  <Input type="number" step="0.01" value={mc} onChange={(e) => setMc(e.target.value)} />
+                  <FormulaInput
+                    value={mc === "" ? null : Number(mc)}
+                    unitLabel="ر.س"
+                    onCommit={({ numericValue }) => setMc(String(numericValue))}
+                    onError={(msg) => toast.error(msg)}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label>تكلفة العمالة</Label>
-                  <Input type="number" step="0.01" value={lc} onChange={(e) => setLc(e.target.value)} />
+                  <FormulaInput
+                    value={lc === "" ? null : Number(lc)}
+                    unitLabel="ر.س"
+                    onCommit={({ numericValue }) => setLc(String(numericValue))}
+                    onError={(msg) => toast.error(msg)}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label>تكلفة المعدات</Label>
-                  <Input type="number" step="0.01" value={ec} onChange={(e) => setEc(e.target.value)} />
+                  <FormulaInput
+                    value={ec === "" ? null : Number(ec)}
+                    unitLabel="ر.س"
+                    onCommit={({ numericValue }) => setEc(String(numericValue))}
+                    onError={(msg) => toast.error(msg)}
+                  />
                 </div>
               </div>
             </>

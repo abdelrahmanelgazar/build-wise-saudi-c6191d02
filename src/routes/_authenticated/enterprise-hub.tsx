@@ -1,7 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { buildPricingSnapshot } from "@/lib/pricing-intelligence-engine";
+import type { MarkupSettings } from "@/lib/estimation-calc";
 import { estimationClient } from "@/lib/estimation-client";
 import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
 import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
@@ -111,9 +113,49 @@ function EnterpriseHubPage() {
     queryFn: async () => {
       const { data, error } = await estimationClient
         .from("boq_items")
-        .select("id, item_no, description_ar, tender_id, is_group")
+        .select("*")
         .eq("project_id", projectId!);
       if (error) throw error;
+      return data ?? [];
+    },
+  });
+
+  const { data: allPaItems = [] } = useQuery({
+    queryKey: ["eh-pa", projectId, activeTenderId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("price_analysis_items")
+        .select("*")
+        .eq("project_id", projectId!);
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
+  const { data: allMarkups = [] } = useQuery({
+    queryKey: ["eh-markups", projectId, activeTenderId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("price_analysis_markup")
+        .select("*")
+        .eq("project_id", projectId!);
+      if (error) return [];
+      return data ?? [];
+    },
+  });
+
+  const { data: dbRfqQuotes = [] } = useQuery({
+    queryKey: ["eh-rfq-quotes", projectId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("rfq_quotes")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (error) return [];
       return data ?? [];
     },
   });
@@ -136,6 +178,57 @@ function EnterpriseHubPage() {
     () => scopeRowsByTender(allBoqItems as any[], activeTenderId).filter((b: any) => !b.is_group),
     [allBoqItems, activeTenderId],
   );
+
+  const projectSnapshot = useMemo(() => {
+    if (!projectId || boqItems.length === 0) return null;
+    const paMap = new Map<string, any[]>();
+    for (const p of scopeRowsByTender(allPaItems as any[], activeTenderId)) {
+      if (!p.boq_item_id) continue;
+      const list = paMap.get(p.boq_item_id) ?? [];
+      list.push(p);
+      paMap.set(p.boq_item_id, list);
+    }
+    const mkMap = new Map<string, MarkupSettings>();
+    for (const m of scopeRowsByTender(allMarkups as any[], activeTenderId)) {
+      if (m.boq_item_id) mkMap.set(m.boq_item_id, m as MarkupSettings);
+    }
+    return buildPricingSnapshot({
+      projectId,
+      tenderId: activeTenderId ?? null,
+      boqItems: boqItems as any[],
+      paItemsByItemId: paMap,
+      markupsByItemId: mkMap,
+    });
+  }, [projectId, activeTenderId, boqItems, allPaItems, allMarkups]);
+
+  useEffect(() => {
+    if (!projectSnapshot) return;
+    const f = projectSnapshot.financialSummary;
+    const r = projectSnapshot.rawSummary;
+    if (f.sellingPrice > 0) setCfSelling(String(Math.round(f.sellingPrice)));
+    if (f.totalEstimatedCost > 0) setCfCost(String(Math.round(f.totalEstimatedCost)));
+    if (r.materialTotal > 0) setMobMat(String(Math.round(r.materialTotal)));
+    if (r.laborTotal > 0) setMobLab(String(Math.round(r.laborTotal)));
+    if (r.equipmentTotal > 0) setMobEqp(String(Math.round(r.equipmentTotal)));
+    if (f.indirectCost > 0) setMobOvh(String(Math.round(f.indirectCost)));
+  }, [projectSnapshot?.inputHash]);
+
+  useEffect(() => {
+    if (!Array.isArray(dbRfqQuotes) || dbRfqQuotes.length === 0) return;
+    setRfqOffers(
+      (dbRfqQuotes as any[]).map((q) => {
+        const prices = Object.values((q.unit_prices_json ?? {}) as Record<string, number>).map(Number).filter((n) => n > 0);
+        return {
+          supplierName: String(q.supplier_name || "مورد"),
+          unitPriceSar: prices[0] ?? 0,
+          transportPerUnitSar: Number(q.transport_cost_sar ?? 0),
+          deliveryDays: Number(q.delivery_days ?? 7),
+          paymentTermsDays: parseInt(String(q.payment_terms || "30"), 10) || 30,
+          validityDays: Number(q.validity_days ?? 30),
+        };
+      }),
+    );
+  }, [dbRfqQuotes]);
 
   const missingScopeAlerts = useMemo(
     () => detectMissingScopeRules(boqItems as any[]),

@@ -31,6 +31,17 @@ import {
 } from "@/components/ui/dialog";
 import { CSI_DIVISIONS } from "@/lib/csi-divisions";
 import { getAllBreakdownTemplates, type BreakdownResourceType } from "@/lib/breakdown-library";
+import { isReusableMaterialResource } from "@/lib/estimation-calc";
+import { FormulaBar, FormulaInput, type FormulaRefOption } from "@/components/formula/formula-components";
+import {
+  COLUMN_BY_FIELD,
+  FIELD_COLUMN_MAP,
+  FORMULA_ENGINE_VERSION,
+  evaluateUnifiedFormula,
+  type FormulaEvalResult,
+  type FormulaFieldKey,
+  type RowFormulaMap,
+} from "@/lib/formula-engine";
 import {
   computeSingleDraftLineCost,
   computeTemplateDraftCosts,
@@ -87,7 +98,93 @@ function LibraryTemplateEditorPage() {
   const [subQuery, setSubQuery] = useState("");
   const [focusLineId, setFocusLineId] = useState<string | null>(null);
   const [uomChanged, setUomChanged] = useState(false);
+  const [showFormulas, setShowFormulas] = useState(false);
+  const [activeFormulaCell, setActiveFormulaCell] = useState<{
+    lineId: string;
+    field: FormulaFieldKey;
+    cellAddress: string;
+    draft: string;
+    unitLabel?: string | undefined;
+    preview: FormulaEvalResult | null;
+  } | null>(null);
   const rowRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  // Ordered resource row index (1-based, excluding category headers per §5.1)
+  const orderedLines = useMemo(() => draft?.lines ?? [], [draft?.lines]);
+  const lineIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    orderedLines.forEach((l, idx) => map.set(l.resourceLineId, idx + 1));
+    return map;
+  }, [orderedLines]);
+
+  const resolveTemplateCell = (ref: string, targetField?: FormulaFieldKey): number => {
+    const clean = ref.replace(/\$/g, "").trim();
+    const cm = clean.match(/^([A-E])(\d+)$/i);
+    if (cm) {
+      const col = cm[1]!.toUpperCase();
+      const rowNum = parseInt(cm[2]!, 10);
+      const field = FIELD_COLUMN_MAP[col];
+      const line = orderedLines[rowNum - 1];
+      if (!line || !field) throw new Error(`MISSING_REFERENCE: المرجع (${ref}) غير موجود.`);
+      const raw = line[field as keyof TemplateResourceDraftLine];
+      const num = raw === null || raw === undefined ? 0 : Number(raw);
+      return targetField === "waste_pct" && field === "waste_pct" ? num : num;
+    }
+    const fm = clean.match(/^R(\d+)\.(quantity|waste_pct|reuse_cycles|unit_price|productivity)$/i);
+    if (fm) {
+      const rowNum = parseInt(fm[1]!, 10);
+      const field = fm[2]!.toLowerCase() as FormulaFieldKey;
+      const line = orderedLines[rowNum - 1];
+      if (!line) throw new Error(`MISSING_REFERENCE: السطر (${rowNum}) غير موجود.`);
+      const raw = line[field as keyof TemplateResourceDraftLine];
+      return raw === null || raw === undefined ? 0 : Number(raw);
+    }
+    throw new Error(`MISSING_REFERENCE: المرجع (${ref}) غير معرف.`);
+  };
+
+  const formulaRefOptions = useMemo<FormulaRefOption[]>(() => {
+    return orderedLines.slice(0, 60).map((l, idx) => ({
+      token: `${COLUMN_BY_FIELD.unit_price}${idx + 1}`,
+      label: `R${idx + 1} · ${l.description_ar || l.description_en || "مورد"} (سعر الوحدة)`,
+      value: Number(l.unit_price ?? 0),
+    }));
+  }, [orderedLines]);
+
+  const applyFormulaCommit = (
+    lineId: string,
+    field: FormulaFieldKey,
+    numericValue: number,
+    formulaSource: string | null,
+    evalResult: FormulaEvalResult,
+  ) => {
+    mutateLines((prev) =>
+      prev.map((x) => {
+        if (x.resourceLineId !== lineId) return x;
+        const nextFormulas: RowFormulaMap = { ...(x.formulas ?? {}) };
+        if (formulaSource) {
+          nextFormulas[field] = {
+            source: formulaSource,
+            refs: evalResult.refs,
+            ...(field === "waste_pct" ? { percentMode: evalResult.percentMode ?? "points" } : {}),
+            engineVersion: FORMULA_ENGINE_VERSION,
+          };
+        } else {
+          delete nextFormulas[field];
+        }
+        const patch: Partial<TemplateResourceDraftLine> = {
+          formulas: Object.keys(nextFormulas).length > 0 ? nextFormulas : undefined,
+        };
+        if (field === "quantity") patch.quantity = numericValue;
+        else if (field === "waste_pct") patch.waste_pct = Math.max(0, numericValue);
+        else if (field === "reuse_cycles") patch.reuse_cycles = Math.max(1, Math.round(numericValue));
+        else if (field === "unit_price") {
+          patch.unit_price = numericValue;
+          patch.priceSource = { sourceKind: "manual" };
+        }
+        return { ...x, ...patch };
+      }),
+    );
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -384,7 +481,70 @@ function LibraryTemplateEditorPage() {
         </div>
 
         {/* Shared Resource Table Grouped by Category */}
-        <Card className="border-border/70 overflow-hidden">
+        <Card
+          className="border-border/70 overflow-hidden"
+          onKeyDown={(e) => {
+            if (e.ctrlKey && e.key === "`") {
+              e.preventDefault();
+              setShowFormulas((v) => !v);
+            }
+          }}
+        >
+          <div className="border-b border-border/60 p-2 bg-muted/20">
+            <FormulaBar
+              cellAddress={activeFormulaCell?.cellAddress ?? ""}
+              draft={activeFormulaCell?.draft ?? ""}
+              unitLabel={activeFormulaCell?.unitLabel}
+              preview={activeFormulaCell?.preview ?? null}
+              showFormulas={showFormulas}
+              onToggleShowFormulas={() => setShowFormulas((v) => !v)}
+              isRtl={!isEn}
+              disabled={!activeFormulaCell}
+              onDraftChange={(val) => {
+                if (!activeFormulaCell) return;
+                setActiveFormulaCell({
+                  ...activeFormulaCell,
+                  draft: val,
+                  preview: evaluateUnifiedFormula(val, {
+                    resolveCell: resolveTemplateCell,
+                    targetField: activeFormulaCell.field,
+                  }),
+                });
+              }}
+              onCommit={() => {
+                if (!activeFormulaCell) return;
+                const res = evaluateUnifiedFormula(activeFormulaCell.draft, {
+                  resolveCell: resolveTemplateCell,
+                  targetField: activeFormulaCell.field,
+                });
+                if (!res.ok || res.value === null) {
+                  toast.error(res.errorMessage || "معادلة غير صالحة");
+                  return;
+                }
+                applyFormulaCommit(
+                  activeFormulaCell.lineId,
+                  activeFormulaCell.field,
+                  res.value,
+                  res.isFormula ? activeFormulaCell.draft.trim() : null,
+                  res,
+                );
+              }}
+              onCancel={() => setActiveFormulaCell(null)}
+              onOpenPicker={() => {
+                if (!activeFormulaCell && orderedLines[0]) {
+                  const first = orderedLines[0];
+                  setActiveFormulaCell({
+                    lineId: first.resourceLineId,
+                    field: "unit_price",
+                    cellAddress: "D1",
+                    draft: first.formulas?.unit_price?.source ?? String(first.unit_price ?? ""),
+                    unitLabel: "ر.س",
+                    preview: null,
+                  });
+                }
+              }}
+            />
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-muted/50 border-b border-border sticky top-0">
@@ -395,7 +555,7 @@ function LibraryTemplateEditorPage() {
                   <th className="p-2 text-center w-24">الكمية / الصافي</th>
                   <th className="p-2 text-center w-20">الهالك %</th>
                   <th className="p-2 text-center w-20">شامل الهالك</th>
-                  <th className="p-2 text-center w-20">الاستخدامات</th>
+                  <th className="p-2 text-center w-28">عدد مرات الاستخدام</th>
                   <th className="p-2 text-center w-28">سعر الوحدة</th>
                   <th className="p-2 text-center w-28">التكلفة / وحدة</th>
                   <th className="p-2 text-center w-24">إجراء</th>
@@ -502,37 +662,44 @@ function LibraryTemplateEditorPage() {
                                 />
                               </td>
                               <td className="p-1.5">
-                                <Input
-                                  type="number"
-                                  step="any"
+                                <FormulaInput
                                   value={line.quantity}
-                                  onChange={(e) =>
-                                    mutateLines((prev) =>
-                                      prev.map((x) =>
-                                        x.resourceLineId === line.resourceLineId
-                                          ? { ...x, quantity: Number(e.target.value) || 0 }
-                                          : x,
-                                      ),
-                                    )
+                                  formulaSource={line.formulas?.quantity?.source}
+                                  cellAddress={`A${lineIndexById.get(line.resourceLineId) ?? 1}`}
+                                  unitLabel={line.unit}
+                                  targetField="quantity"
+                                  resolveCell={resolveTemplateCell}
+                                  refOptions={formulaRefOptions}
+                                  showFormulas={showFormulas}
+                                  isRtl={!isEn}
+                                  onFocusCell={(info) =>
+                                    setActiveFormulaCell({ lineId: line.resourceLineId, field: "quantity", ...info })
                                   }
-                                  className="h-7 text-xs text-center"
+                                  onCommit={({ numericValue, formulaSource, evalResult }) =>
+                                    applyFormulaCommit(line.resourceLineId, "quantity", numericValue, formulaSource, evalResult)
+                                  }
+                                  onError={(msg) => toast.error(msg)}
                                 />
                               </td>
                               <td className="p-1.5">
-                                <Input
-                                  type="number"
-                                  step="any"
+                                <FormulaInput
                                   value={line.waste_pct}
-                                  onChange={(e) =>
-                                    mutateLines((prev) =>
-                                      prev.map((x) =>
-                                        x.resourceLineId === line.resourceLineId
-                                          ? { ...x, waste_pct: Number(e.target.value) || 0 }
-                                          : x,
-                                      ),
-                                    )
+                                  formulaSource={line.formulas?.waste_pct?.source}
+                                  percentMode={line.formulas?.waste_pct?.percentMode ?? "points"}
+                                  cellAddress={`B${lineIndexById.get(line.resourceLineId) ?? 1}`}
+                                  unitLabel="%"
+                                  targetField="waste_pct"
+                                  resolveCell={resolveTemplateCell}
+                                  refOptions={formulaRefOptions}
+                                  showFormulas={showFormulas}
+                                  isRtl={!isEn}
+                                  onFocusCell={(info) =>
+                                    setActiveFormulaCell({ lineId: line.resourceLineId, field: "waste_pct", ...info })
                                   }
-                                  className="h-7 text-xs text-center"
+                                  onCommit={({ numericValue, formulaSource, evalResult }) =>
+                                    applyFormulaCommit(line.resourceLineId, "waste_pct", numericValue, formulaSource, evalResult)
+                                  }
+                                  onError={(msg) => toast.error(msg)}
                                 />
                               </td>
                               <td className="p-1.5 text-center">
@@ -551,43 +718,54 @@ function LibraryTemplateEditorPage() {
                                 />
                               </td>
                               <td className="p-1.5">
-                                <Input
-                                  type="number"
-                                  min={1}
-                                  value={line.reuse_cycles}
-                                  onChange={(e) =>
-                                    mutateLines((prev) =>
-                                      prev.map((x) =>
-                                        x.resourceLineId === line.resourceLineId
-                                          ? { ...x, reuse_cycles: Math.max(1, Number(e.target.value) || 1) }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="h-7 text-xs text-center"
-                                />
+                                {isReusableMaterialResource(line) ? (
+                                  <FormulaInput
+                                    value={line.reuse_cycles}
+                                    formulaSource={line.formulas?.reuse_cycles?.source}
+                                    cellAddress={`C${lineIndexById.get(line.resourceLineId) ?? 1}`}
+                                    unitLabel={isEn ? "uses" : "استخدام"}
+                                    targetField="reuse_cycles"
+                                    resolveCell={resolveTemplateCell}
+                                    refOptions={formulaRefOptions}
+                                    showFormulas={showFormulas}
+                                    isRtl={!isEn}
+                                    onFocusCell={(info) =>
+                                      setActiveFormulaCell({ lineId: line.resourceLineId, field: "reuse_cycles", ...info })
+                                    }
+                                    onCommit={({ numericValue, formulaSource, evalResult }) =>
+                                      applyFormulaCommit(line.resourceLineId, "reuse_cycles", numericValue, formulaSource, evalResult)
+                                    }
+                                    onError={(msg) => toast.error(msg)}
+                                  />
+                                ) : (
+                                  <Input
+                                    type="number"
+                                    value={1}
+                                    disabled
+                                    title="مثبّت على 1 — هذا المورد يُستهلك أو يُحاسب مرة واحدة"
+                                    className="h-7 text-xs text-center bg-muted/40 text-muted-foreground cursor-not-allowed"
+                                  />
+                                )}
                               </td>
                               <td className="p-1.5">
-                                <Input
-                                  type="number"
-                                  step="any"
+                                <FormulaInput
+                                  value={line.unit_price}
+                                  formulaSource={line.formulas?.unit_price?.source}
+                                  cellAddress={`D${lineIndexById.get(line.resourceLineId) ?? 1}`}
+                                  unitLabel="ر.س"
+                                  targetField="unit_price"
                                   placeholder="سعر مطلوب"
-                                  value={line.unit_price ?? ""}
-                                  onChange={(e) => {
-                                    const raw = e.target.value;
-                                    mutateLines((prev) =>
-                                      prev.map((x) =>
-                                        x.resourceLineId === line.resourceLineId
-                                          ? {
-                                              ...x,
-                                              unit_price: raw === "" ? null : Number(raw),
-                                              priceSource: { sourceKind: raw === "" ? "missing" : "manual" },
-                                            }
-                                          : x,
-                                      ),
-                                    );
-                                  }}
-                                  className="h-7 text-xs text-center"
+                                  resolveCell={resolveTemplateCell}
+                                  refOptions={formulaRefOptions}
+                                  showFormulas={showFormulas}
+                                  isRtl={!isEn}
+                                  onFocusCell={(info) =>
+                                    setActiveFormulaCell({ lineId: line.resourceLineId, field: "unit_price", ...info })
+                                  }
+                                  onCommit={({ numericValue, formulaSource, evalResult }) =>
+                                    applyFormulaCommit(line.resourceLineId, "unit_price", numericValue, formulaSource, evalResult)
+                                  }
+                                  onError={(msg) => toast.error(msg)}
                                 />
                               </td>
                               <td className="p-1.5 text-center font-semibold">{fmtNumber(lineCost)}</td>

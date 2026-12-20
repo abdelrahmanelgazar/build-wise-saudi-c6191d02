@@ -2210,6 +2210,18 @@ export type Database = {
         Update: { id?: string; workspace_id?: string; operation_id?: string; payload_hash?: string; result_payload?: Json; created_by?: string; created_at?: string }
         Relationships: []
       }
+      pricing_estimate_versions: {
+        Row: { id: string; workspace_id: string; project_id: string; tender_id: string | null; version_no: number; source_scenario_id: string | null; input_hash: string; server_state_hash: string; total_direct_cost: number; total_estimated_cost: number; net_selling_price: number; estimated_profit: number; summary_json: Json; created_by: string; created_at: string }
+        Insert: { id?: string; workspace_id: string; project_id: string; tender_id?: string | null; version_no: number; source_scenario_id?: string | null; input_hash: string; server_state_hash: string; total_direct_cost?: number; total_estimated_cost?: number; net_selling_price?: number; estimated_profit?: number; summary_json?: Json; created_by: string; created_at?: string }
+        Update: { id?: string; workspace_id?: string; project_id?: string; tender_id?: string | null; version_no?: number; source_scenario_id?: string | null; input_hash?: string; server_state_hash?: string; total_direct_cost?: number; total_estimated_cost?: number; net_selling_price?: number; estimated_profit?: number; summary_json?: Json; created_by?: string; created_at?: string }
+        Relationships: []
+      }
+      rfq_supplier_tokens: {
+        Row: { id: string; rfq_id: string; workspace_id: string; supplier_name: string; token_hash: string; expires_at: string; submitted_at: string | null; created_at: string }
+        Insert: { id?: string; rfq_id: string; workspace_id: string; supplier_name: string; token_hash: string; expires_at: string; submitted_at?: string | null; created_at?: string }
+        Update: { id?: string; rfq_id?: string; workspace_id?: string; supplier_name?: string; token_hash?: string; expires_at?: string; submitted_at?: string | null; created_at?: string }
+        Relationships: []
+      }
       pricing_scenarios: {
         Row: { id: string; workspace_id: string; project_id: string; tender_id: string | null; name: string; base_input_hash: string; indirect_pct_override: number | null; overhead_pct_override: number | null; risk_pct_override: number | null; profit_pct_override: number | null; resource_multipliers: Json; status: string; revision: number; created_by: string; created_at: string; updated_at: string }
         Insert: { id?: string; workspace_id: string; project_id: string; tender_id?: string | null; name: string; base_input_hash: string; indirect_pct_override?: number | null; overhead_pct_override?: number | null; risk_pct_override?: number | null; profit_pct_override?: number | null; resource_multipliers?: Json; status?: string; revision?: number; created_by: string; created_at?: string; updated_at?: string }
@@ -2275,6 +2287,21 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      get_rfq_by_supplier_token: {
+        Args: { p_token_hash: string }
+        Returns: Json
+      }
+      submit_rfq_quote_by_token: {
+        Args: {
+          p_token_hash: string
+          p_unit_prices_json: Json
+          p_transport_cost_sar: number
+          p_delivery_days: number
+          p_payment_terms: string | null
+          p_validity_days: number
+        }
+        Returns: Json
+      }
       approve_pricing_scenario_atomic: {
         Args: {
           p_workspace_id: string

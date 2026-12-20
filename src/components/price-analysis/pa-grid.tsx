@@ -57,6 +57,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { estimationClient } from "@/lib/estimation-client";
+import { FormulaFunctionPicker } from "@/components/formula/formula-components";
+import { evaluateUnifiedFormula } from "@/lib/formula-engine";
 import { cn } from "@/lib/utils";
 import { fmtNumber, fmtSAR } from "@/lib/format";
 import { toast } from "sonner";
@@ -65,6 +67,7 @@ import {
   computeDirectUnitCost,
   computeMaterialSplitCosts,
   computePricingPhase2,
+  isReusableMaterialResource,
   roundTo,
 } from "@/lib/estimation-calc";
 import {
@@ -738,7 +741,13 @@ export function PaGrid({
 
   const saveRowDetail = async () => {
     if (!editingRowDetail) return;
-    const cycles = Math.max(1, Number(rowReuseCyclesDraft) || 1);
+    const canReuse = isReusableMaterialResource({
+      resource_type: editingRowDetail.resource_type,
+      description_ar: editingRowDetail.description_ar,
+      description_en: editingRowDetail.description_en,
+      reuse_cycles: Number((editingRowDetail.cell_styles as any)?.reuse_cycles ?? 1),
+    });
+    const cycles = canReuse ? Math.max(1, Math.round(Number(rowReuseCyclesDraft) || 1)) : 1;
     const prevStyles = ((editingRowDetail.cell_styles ?? {}) as Record<string, unknown>);
     const nextStyles = {
       ...prevStyles,
@@ -1793,14 +1802,43 @@ export function PaGrid({
 
               {editingRowDetail.resource_type === "material" ? (
                 <div className="grid gap-1.5">
-                  <Label>عدد دورات الاستخدام (للشدات وإعادة الاستعمال، الافتراضي 1)</Label>
+                  <Label>
+                    عدد مرات الاستخدام{" "}
+                    <span className="text-muted-foreground font-normal">
+                      {isReusableMaterialResource({
+                        resource_type: editingRowDetail.resource_type,
+                        description_ar: editingRowDetail.description_ar,
+                        description_en: editingRowDetail.description_en,
+                        reuse_cycles: Number((editingRowDetail.cell_styles as any)?.reuse_cycles ?? 1),
+                      })
+                        ? "(مادة قابلة لإعادة الاستخدام: مثال أبلكاش 6، خشب 10، شدات معدنية 50)"
+                        : "(مثبّت على 1 — مادة تُستهلك مرة واحدة)"}
+                    </span>
+                  </Label>
                   <Input
                     type="number"
                     min="1"
                     step="1"
-                    value={rowReuseCyclesDraft}
+                    disabled={
+                      !isReusableMaterialResource({
+                        resource_type: editingRowDetail.resource_type,
+                        description_ar: editingRowDetail.description_ar,
+                        description_en: editingRowDetail.description_en,
+                        reuse_cycles: Number((editingRowDetail.cell_styles as any)?.reuse_cycles ?? 1),
+                      })
+                    }
+                    value={
+                      isReusableMaterialResource({
+                        resource_type: editingRowDetail.resource_type,
+                        description_ar: editingRowDetail.description_ar,
+                        description_en: editingRowDetail.description_en,
+                        reuse_cycles: Number((editingRowDetail.cell_styles as any)?.reuse_cycles ?? 1),
+                      })
+                        ? rowReuseCyclesDraft
+                        : "1"
+                    }
                     onChange={(e) => setRowReuseCyclesDraft(e.target.value)}
-                    className="h-8 font-mono text-xs"
+                    className="h-8 font-mono text-xs disabled:opacity-60 disabled:cursor-not-allowed"
                   />
                 </div>
               ) : (editingRowDetail.resource_type as string) === "quality_control" ? (
@@ -2288,6 +2326,16 @@ function InlineFormulaNumericPill({
     }
   }, [value, formulaExpression, editing]);
 
+  const paramRecord = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const p of analysisParams) {
+      if (typeof p.value === "number" && Number.isFinite(p.value)) {
+        out[p.name] = p.value;
+      }
+    }
+    return out;
+  }, [analysisParams]);
+
   const commitDraft = (rawText: string) => {
     const trimmed = rawText.trim();
     if (trimmed === "") {
@@ -2296,6 +2344,13 @@ function InlineFormulaNumericPill({
       return;
     }
     if (trimmed.startsWith("=")) {
+      const res = evaluateUnifiedFormula(trimmed, { params: paramRecord });
+      if (res.ok && res.value !== null) {
+        onCommit(res.value, trimmed);
+        setEditing(false);
+        return;
+      }
+      // Fallback to legacy parameter evaluator for backward-compat syntax (e.g. {param})
       const expr = trimmed.slice(1).trim();
       try {
         const pMap: Record<string, AnalysisParameter> = {};
@@ -2304,7 +2359,7 @@ function InlineFormulaNumericPill({
         onCommit(evaluated, `=${expr}`);
         setEditing(false);
       } catch (e: any) {
-        toast.error(e?.message || "صيغة معادلة غير صالحة");
+        toast.error(res.errorMessage || e?.message || "صيغة معادلة غير صالحة");
       }
       return;
     }
@@ -2338,45 +2393,46 @@ function InlineFormulaNumericPill({
               setDraft(formulaExpression || String(value));
               setEditing(false);
             }
+            if (e.key === "F3" && e.shiftKey) {
+              e.preventDefault();
+              setFxOpen(true);
+            }
           }}
           className="h-7 flex-1 px-1 text-center font-mono text-xs font-bold bg-white text-slate-900 border-primary"
           dir="ltr"
         />
-        {analysisParams.length > 0 && (
-          <Popover open={fxOpen} onOpenChange={setFxOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                className="h-7 px-1 rounded bg-sky-600 text-white font-mono text-[10px] font-bold shrink-0"
-                title="إدراج معامل (fx)"
-              >
-                fx
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-44 p-1.5 text-xs" align="center">
-              <div className="text-[10px] font-semibold text-muted-foreground px-1.5 py-1">
-                اختر معاملاً لإدراجه:
-              </div>
-              {analysisParams.map((p) => (
-                <button
-                  key={p.name}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    const next = draft.startsWith("=") ? `${draft}${p.name}` : `=${p.name}`;
-                    setDraft(next);
-                    setFxOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between rounded px-2 py-1 hover:bg-accent text-start font-mono text-[11px]"
-                >
-                  <span className="text-primary font-bold">{`{${p.name}}`}</span>
-                  <span className="text-muted-foreground">{p.value}</span>
-                </button>
-              ))}
-            </PopoverContent>
-          </Popover>
-        )}
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setFxOpen(true)}
+          className="h-7 px-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-mono text-[10px] font-bold shrink-0"
+          title="محرر المعادلات والدوال (ƒx)"
+        >
+          ƒx
+        </button>
+        <FormulaFunctionPicker
+          open={fxOpen}
+          onOpenChange={(open) => {
+            setFxOpen(open);
+            if (!open) setEditing(false);
+          }}
+          initialExpression={draft}
+          params={paramRecord}
+          parameterOptions={analysisParams
+            .filter((p) => typeof p.value === "number" && Number.isFinite(p.value))
+            .map((p) => ({
+              name: p.name,
+              label: p.name,
+              value: p.value as number,
+              unit: p.unit,
+            }))}
+          onApply={(expr, res) => {
+            if (res.ok && res.value !== null) {
+              onCommit(res.value, res.isFormula ? expr.trim() : null);
+              setEditing(false);
+            }
+          }}
+        />
       </div>
     );
   }

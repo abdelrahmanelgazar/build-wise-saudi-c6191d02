@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { FormulaInput } from "@/components/formula/formula-components";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import {
@@ -630,14 +631,14 @@ function FinancialPage() {
               <div className="space-y-1.5">
                 <Label htmlFor="vat-input">{t("financial.vatPercentageLabel", "نسبة الضريبة المطبقة (%)")}</Label>
                 <div className="flex items-center gap-2">
-                  <Input
-                    id="vat-input"
-                    type="number"
-                    min="0"
-                    max="100"
+                  <FormulaInput
                     value={vatRate}
-                    onChange={(e) => setVatRate(Number(e.target.value) || 0)}
-                    className="h-9 w-24 text-center font-bold"
+                    unitLabel="%"
+                    onCommit={({ numericValue }) =>
+                      setVatRate(Math.max(0, Math.min(100, numericValue)))
+                    }
+                    onError={(msg) => toast.error(msg)}
+                    className="w-28"
                   />
                   <span className="text-xs text-muted-foreground">% (النسبة النظامية المعتمدة هي 15%)</span>
                 </div>

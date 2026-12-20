@@ -1162,6 +1162,26 @@ export function evaluateCanonicalReferenceCases(): CanonicalReferenceCaseResult[
   ];
 }
 
+const REUSABLE_MATERIAL_PATTERN =
+  /شدات|شدة|أبلكاش|ابلكاش|خشب|قوالب|قالب|فرم|سقالات|سقالة|تدعيم|جكات|بروبس|formwork|plywood|timber|shuttering|scaffolding|mold|mould|prop|strut/i;
+
+/**
+ * Returns true only for materials that can be reused across multiple pours/cycles
+ * (e.g., plywood formwork, timber, steel formwork, plastic molds, scaffolding).
+ * Non-reusable items (concrete, rebar, water, labor, equipment, subcontractor, QC) stay locked at 1.
+ */
+export function isReusableMaterialResource(params: {
+  resource_type?: string | null;
+  description_ar?: string | null;
+  description_en?: string | null;
+  reuse_cycles?: number | null;
+}): boolean {
+  if (params.resource_type !== "material") return false;
+  if (Number(params.reuse_cycles ?? 1) > 1) return true;
+  const text = `${params.description_ar ?? ""} ${params.description_en ?? ""}`;
+  return REUSABLE_MATERIAL_PATTERN.test(text);
+}
+
 export interface FinancialContractMetrics {
   directCost: number;
   indirectCost: number;

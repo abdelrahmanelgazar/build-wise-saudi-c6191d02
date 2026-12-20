@@ -6,6 +6,7 @@ import { estimationClient } from "@/lib/estimation-client";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FormulaInput } from "@/components/formula/formula-components";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -945,12 +946,13 @@ function ResourceFormDialog({
             </div>
             <div className="space-y-1.5">
               <Label>سعر الوحدة (ر.س)</Label>
-              <Input
-                type="number"
-                step="0.01"
-                value={price}
-                onChange={(e) => setPrice(e.target.value)}
-                required
+              <FormulaInput
+                value={price === "" ? null : Number(price)}
+                unitLabel="ر.س"
+                targetField="unit_price"
+                onCommit={({ numericValue }) => setPrice(String(numericValue))}
+                onError={(msg) => toast.error(msg)}
+                className="w-full"
               />
             </div>
           </div>
