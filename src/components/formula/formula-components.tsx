@@ -325,13 +325,20 @@ export const FormulaFunctionPicker: React.FC<FormulaFunctionPickerProps> = ({
               {/* Function list */}
               <div className="md:col-span-2 max-h-48 overflow-auto border border-border rounded-md divide-y divide-border/50">
                 {filteredFunctions.map((fn) => (
-                  <button
+                  <div
                     key={fn.name}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedFn(fn)}
                     onDoubleClick={() => insertAtCaret(`${fn.name}()`, true)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedFn(fn);
+                      }
+                    }}
                     className={cn(
-                      "w-full px-3 py-2 text-start flex items-center justify-between gap-2 hover:bg-accent transition-colors",
+                      "w-full px-3 py-2 text-start flex items-center justify-between gap-2 hover:bg-accent transition-colors cursor-pointer",
                       selectedFn?.name === fn.name && "bg-primary/10",
                     )}
                   >
@@ -356,7 +363,7 @@ export const FormulaFunctionPicker: React.FC<FormulaFunctionPickerProps> = ({
                     >
                       {isRtl ? "إدراج" : "Insert"}
                     </Button>
-                  </button>
+                  </div>
                 ))}
                 {filteredFunctions.length === 0 ? (
                   <div className="p-4 text-center text-xs text-muted-foreground">
