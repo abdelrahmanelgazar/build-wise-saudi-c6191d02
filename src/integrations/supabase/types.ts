@@ -2240,6 +2240,48 @@ export type Database = {
         Update: { id?: string; workspace_id?: string; operation_id: string; payload_hash?: string; result_payload?: Json; created_by?: string; created_at?: string }
         Relationships: []
       }
+      boq_revision_scopes: {
+        Row: Record<string, any> & { id: string; project_id: string; tender_id: string | null; owner_id: string; next_rev_no: number }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revisions: {
+        Row: Record<string, any> & { id: string; scope_id: string; project_id: string; tender_id: string | null; rev_no: number; state: string; row_version: number; content_hash: string; total_direct_cost: number; total_selling_price: number; total_vat: number; total_gross_price: number }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revision_comparisons: {
+        Row: Record<string, any> & { id: string; scope_id: string; base_revision_id: string; new_revision_id: string; status: string; summary_json: Json }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revision_match_groups: {
+        Row: Record<string, any> & { id: string; comparison_id: string; group_type: string; decision: string; diff_tags: string[] }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revision_match_members: {
+        Row: Record<string, any> & { id: string; group_id: string; comparison_id: string; side: string; boq_item_id: string }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revision_events: {
+        Row: Record<string, any> & { id: string; revision_id: string; actor_id: string; event_type: string; created_at: string }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
+      boq_revision_receipts: {
+        Row: Record<string, any> & { id: string; scope_id: string; operation_id: string; request_hash: string; result_json: Json }
+        Insert: Record<string, any>
+        Update: Record<string, any>
+        Relationships: []
+      }
       crews: {
         Row: { id: string; workspace_id: string; code: string; name_ar: string; name_en: string | null; trade: string; members_json: Json; daily_cost_sar: number; is_reference: boolean; created_at: string }
         Insert: { id?: string; workspace_id: string; code: string; name_ar: string; name_en?: string | null; trade: string; members_json?: Json; daily_cost_sar?: number; is_reference?: boolean; created_at?: string }

@@ -14,6 +14,8 @@ import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthenticatedAiAssistantRouteImport } from './routes/_authenticated/ai-assistant'
 import { Route as AuthenticatedBoqRouteImport } from './routes/_authenticated/boq'
+import { Route as AuthenticatedBoqRevisionCompareRouteImport } from './routes/_authenticated/boq-revision-compare'
+import { Route as AuthenticatedBoqRevisionsRouteImport } from './routes/_authenticated/boq-revisions'
 import { Route as AuthenticatedCompaniesRouteImport } from './routes/_authenticated/companies'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedEnterpriseHubRouteImport } from './routes/_authenticated/enterprise-hub'
@@ -60,6 +62,18 @@ const AuthenticatedBoqRoute = AuthenticatedBoqRouteImport.update({
   path: '/boq',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedBoqRevisionCompareRoute =
+  AuthenticatedBoqRevisionCompareRouteImport.update({
+    id: '/boq-revision-compare',
+    path: '/boq-revision-compare',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedBoqRevisionsRoute =
+  AuthenticatedBoqRevisionsRouteImport.update({
+    id: '/boq-revisions',
+    path: '/boq-revisions',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedCompaniesRoute = AuthenticatedCompaniesRouteImport.update({
   id: '/companies',
   path: '/companies',
@@ -178,6 +192,8 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRoute
   '/ai-assistant': typeof AuthenticatedAiAssistantRoute
   '/boq': typeof AuthenticatedBoqRoute
+  '/boq-revision-compare': typeof AuthenticatedBoqRevisionCompareRoute
+  '/boq-revisions': typeof AuthenticatedBoqRevisionsRoute
   '/companies': typeof AuthenticatedCompaniesRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
@@ -204,6 +220,8 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRoute
   '/ai-assistant': typeof AuthenticatedAiAssistantRoute
   '/boq': typeof AuthenticatedBoqRoute
+  '/boq-revision-compare': typeof AuthenticatedBoqRevisionCompareRoute
+  '/boq-revisions': typeof AuthenticatedBoqRevisionsRoute
   '/companies': typeof AuthenticatedCompaniesRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
@@ -231,6 +249,8 @@ export interface FileRoutesById {
   '/auth': typeof AuthRoute
   '/_authenticated/ai-assistant': typeof AuthenticatedAiAssistantRoute
   '/_authenticated/boq': typeof AuthenticatedBoqRoute
+  '/_authenticated/boq-revision-compare': typeof AuthenticatedBoqRevisionCompareRoute
+  '/_authenticated/boq-revisions': typeof AuthenticatedBoqRevisionsRoute
   '/_authenticated/companies': typeof AuthenticatedCompaniesRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/enterprise-hub': typeof AuthenticatedEnterpriseHubRoute
@@ -259,6 +279,8 @@ export interface FileRouteTypes {
     | '/auth'
     | '/ai-assistant'
     | '/boq'
+    | '/boq-revision-compare'
+    | '/boq-revisions'
     | '/companies'
     | '/dashboard'
     | '/enterprise-hub'
@@ -285,6 +307,8 @@ export interface FileRouteTypes {
     | '/auth'
     | '/ai-assistant'
     | '/boq'
+    | '/boq-revision-compare'
+    | '/boq-revisions'
     | '/companies'
     | '/dashboard'
     | '/enterprise-hub'
@@ -311,6 +335,8 @@ export interface FileRouteTypes {
     | '/auth'
     | '/_authenticated/ai-assistant'
     | '/_authenticated/boq'
+    | '/_authenticated/boq-revision-compare'
+    | '/_authenticated/boq-revisions'
     | '/_authenticated/companies'
     | '/_authenticated/dashboard'
     | '/_authenticated/enterprise-hub'
@@ -375,6 +401,20 @@ declare module '@tanstack/react-router' {
       path: '/boq'
       fullPath: '/boq'
       preLoaderRoute: typeof AuthenticatedBoqRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/boq-revision-compare': {
+      id: '/_authenticated/boq-revision-compare'
+      path: '/boq-revision-compare'
+      fullPath: '/boq-revision-compare'
+      preLoaderRoute: typeof AuthenticatedBoqRevisionCompareRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/boq-revisions': {
+      id: '/_authenticated/boq-revisions'
+      path: '/boq-revisions'
+      fullPath: '/boq-revisions'
+      preLoaderRoute: typeof AuthenticatedBoqRevisionsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/companies': {
@@ -540,6 +580,8 @@ const AuthenticatedProjectsRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAiAssistantRoute: typeof AuthenticatedAiAssistantRoute
   AuthenticatedBoqRoute: typeof AuthenticatedBoqRoute
+  AuthenticatedBoqRevisionCompareRoute: typeof AuthenticatedBoqRevisionCompareRoute
+  AuthenticatedBoqRevisionsRoute: typeof AuthenticatedBoqRevisionsRoute
   AuthenticatedCompaniesRoute: typeof AuthenticatedCompaniesRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedEnterpriseHubRoute: typeof AuthenticatedEnterpriseHubRoute
@@ -561,6 +603,8 @@ interface AuthenticatedRouteRouteChildren {
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAiAssistantRoute: AuthenticatedAiAssistantRoute,
   AuthenticatedBoqRoute: AuthenticatedBoqRoute,
+  AuthenticatedBoqRevisionCompareRoute: AuthenticatedBoqRevisionCompareRoute,
+  AuthenticatedBoqRevisionsRoute: AuthenticatedBoqRevisionsRoute,
   AuthenticatedCompaniesRoute: AuthenticatedCompaniesRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedEnterpriseHubRoute: AuthenticatedEnterpriseHubRoute,
