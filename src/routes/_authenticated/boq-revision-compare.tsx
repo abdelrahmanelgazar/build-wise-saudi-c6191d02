@@ -130,8 +130,50 @@ function downloadJson(filename: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
+function loadActiveComparison() {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.sessionStorage.getItem("taqdiri:pending_boq_compare");
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          fileName: string;
+          projectId: string;
+          tenderId: string | null;
+          baseItems: any[];
+          newItems: any[];
+        };
+        if (Array.isArray(parsed.newItems) && parsed.newItems.length > 0) {
+          const store = new BoqRevisionStore();
+          const rev0 = store.createBaselineRevision({
+            workspaceId: "demo-ws",
+            projectId: parsed.projectId || "active-project",
+            tenderId: parsed.tenderId || null,
+            actorId: "engineer-1",
+            reason: "المقايسة الحالية في المشروع",
+            items: parsed.baseItems,
+          });
+          const rev1 = store.createRevision({
+            sourceRevisionId: rev0.id,
+            mode: "owner_modified",
+            reason: `ملف Excel جديد: ${parsed.fileName}`,
+            ownerRef: parsed.fileName,
+            actorId: "engineer-1",
+            actorWorkspaceId: "demo-ws",
+            operationId: `excel-cmp-${Date.now()}`,
+            newOwnerItems: parsed.newItems,
+          });
+          return { store, rev0, rev1, sourceLabel: parsed.fileName };
+        }
+      }
+    } catch {
+      // Fallback to reference demo comparison if session payload is malformed
+    }
+  }
+  return { ...createDemoComparison(), sourceLabel: null as string | null };
+}
+
 function BoqRevisionComparePage() {
-  const demo = useMemo(() => createDemoComparison(), []);
+  const demo = useMemo(() => loadActiveComparison(), []);
   const [reversed, setReversed] = useState(false);
   const [activeTab, setActiveTab] = useState("summary");
 

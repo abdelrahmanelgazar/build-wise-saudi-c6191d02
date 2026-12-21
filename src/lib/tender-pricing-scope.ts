@@ -2,6 +2,7 @@ import { estimationClient } from "./estimation-client";
 
 export interface TenderScopedRow {
   tender_id?: string | null;
+  boq_revision_id?: string | null;
 }
 
 /**
@@ -17,6 +18,22 @@ export function scopeRowsByTender<T extends TenderScopedRow>(
     return rows.filter((r) => !r.tender_id);
   }
   return rows.filter((r) => r.tender_id === activeTenderId);
+}
+
+/**
+ * Strictly isolates rows by BOTH Tender ID and BOQ Revision ID:
+ * Project -> Tender -> BOQ Revision.
+ * Backward compatible: when activeRevisionId is null/undefined, falls back to tender scope
+ * so existing single-revision projects continue working with zero breaking changes.
+ */
+export function scopeRowsByTenderAndRevision<T extends TenderScopedRow>(
+  rows: T[],
+  activeTenderId: string | null | undefined,
+  activeRevisionId: string | null | undefined,
+): T[] {
+  const byTender = scopeRowsByTender(rows, activeTenderId);
+  if (!activeRevisionId) return byTender;
+  return byTender.filter((r) => r.boq_revision_id === activeRevisionId);
 }
 
 /**

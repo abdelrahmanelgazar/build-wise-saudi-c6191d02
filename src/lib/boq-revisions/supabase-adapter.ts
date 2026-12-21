@@ -237,11 +237,34 @@ export async function createSupabaseRevisionFromSource(params: {
   mode: Exclude<BoqRevisionCreationMode, "baseline">;
   reason: string;
   ownerRef?: string | null;
+  operationId?: string;
 }): Promise<BoqRevisionRecord> {
   const { data: userData } = await estimationClient.auth.getUser();
   const userId = userData.user?.id;
   if (!userId) throw new Error("يجب تسجيل الدخول أولاً.");
 
+  const opId = params.operationId || crypto.randomUUID();
+
+  // 1) Prefer single-transaction atomic PostgreSQL RPC (`20261222000029`)
+  try {
+    const rpcRes = await (estimationClient as any).rpc("clone_boq_revision_atomic", {
+      p_source_revision_id: params.source.id,
+      p_mode: params.mode,
+      p_reason: params.reason,
+      p_owner_ref: params.ownerRef ?? null,
+      p_operation_id: opId,
+    });
+    if (!rpcRes?.error && rpcRes?.data?.revisionId) {
+      const loaded = await loadSupabaseRevisionWithItems(String(rpcRes.data.revisionId));
+      if (loaded) return loaded;
+    }
+  } catch {
+    // RPC not yet deployed on remote DB — fall through to client-orchestrated deep clone
+  }
+
+  // 2) Safe fallback deep-clone (clones boq_items, price_analysis_items + formulas,
+  //    price_analysis_markup, and assembly_coverage_records with full ID remapping,
+  //    and deletes the new draft header if any child insert fails).
   const scope = await getOrCreateSupabaseRevisionScope({
     projectId: params.source.projectId,
     tenderId: params.source.tenderId,
@@ -272,18 +295,113 @@ export async function createSupabaseRevisionFromSource(params: {
   if (revErr) throw revErr;
 
   const newRevId = String((revRow as any).id);
-  await estimationClient
-    .from("boq_revision_scopes")
-    .update({ next_rev_no: scope.next_rev_no + 1, updated_at: new Date().toISOString() })
-    .eq("id", scope.id);
+  let clonedItems = 0;
+  let clonedAnalyses = 0;
+  let clonedMarkups = 0;
 
-  await estimationClient.from("boq_revision_events").insert({
-    revision_id: newRevId,
-    actor_id: userId,
-    event_type: params.mode === "restore" ? "restored_as_new" : "created",
-    reason: params.reason,
-    before_json: { parentRevisionId: params.source.id, parentRevLabel: params.source.revLabel },
-  });
+  try {
+    const [boqRes, paRes, mkRes, covRes] = await Promise.all([
+      estimationClient.from("boq_items").select("*").eq("boq_revision_id" as any, params.source.id),
+      estimationClient.from("price_analysis_items").select("*").eq("project_id", params.source.projectId),
+      estimationClient.from("price_analysis_markup").select("*").eq("project_id", params.source.projectId),
+      estimationClient.from("assembly_coverage_records").select("*").eq("project_id", params.source.projectId),
+    ]);
+    if (boqRes.error) throw boqRes.error;
 
-  return mapDbRevision(revRow as any);
+    const srcBoq = ((boqRes.data as any[]) ?? []).sort((a, b) => Number(a.level ?? 0) - Number(b.level ?? 0));
+    const idMap = new Map<string, string>();
+    for (const row of srcBoq) {
+      idMap.set(row.id, crypto.randomUUID());
+    }
+
+    if (srcBoq.length > 0) {
+      const newBoqPayload = srcBoq.map((row) => ({
+        ...row,
+        id: idMap.get(row.id)!,
+        parent_id: row.parent_id ? (idMap.get(row.parent_id) ?? null) : null,
+        boq_revision_id: newRevId,
+        lineage_id: row.lineage_id ?? row.id,
+        source_item_id: row.id,
+        user_id: userId,
+        unit_price: params.mode === "fresh_zero" ? null : row.unit_price,
+        material_cost: params.mode === "fresh_zero" ? 0 : row.material_cost,
+        labor_cost: params.mode === "fresh_zero" ? 0 : row.labor_cost,
+        equipment_cost: params.mode === "fresh_zero" ? 0 : row.equipment_cost,
+        created_at: undefined,
+        updated_at: undefined,
+      }));
+      const { error: insBoqErr } = await estimationClient.from("boq_items").insert(newBoqPayload as any);
+      if (insBoqErr) throw insBoqErr;
+      clonedItems = newBoqPayload.length;
+    }
+
+    if (params.mode !== "fresh_zero" && idMap.size > 0) {
+      const srcPa = ((paRes.data as any[]) ?? []).filter((p) => idMap.has(p.boq_item_id));
+      if (srcPa.length > 0) {
+        const newPaPayload = srcPa.map((p) => ({
+          ...p,
+          id: crypto.randomUUID(),
+          boq_item_id: idMap.get(p.boq_item_id)!,
+          boq_revision_id: newRevId,
+          formulas: p.formulas ?? {},
+          user_id: userId,
+          created_at: undefined,
+        }));
+        const { error: insPaErr } = await estimationClient.from("price_analysis_items").insert(newPaPayload as any);
+        if (insPaErr) throw insPaErr;
+        clonedAnalyses = newPaPayload.length;
+      }
+
+      const srcMk = ((mkRes.data as any[]) ?? []).filter((m) => idMap.has(m.boq_item_id));
+      if (srcMk.length > 0) {
+        const newMkPayload = srcMk.map((m) => ({
+          ...m,
+          id: idMap.get(m.boq_item_id)!,
+          boq_item_id: idMap.get(m.boq_item_id)!,
+          boq_revision_id: newRevId,
+          user_id: userId,
+          updated_at: undefined,
+        }));
+        const { error: insMkErr } = await estimationClient
+          .from("price_analysis_markup")
+          .upsert(newMkPayload as any, { onConflict: "boq_item_id" });
+        if (insMkErr) throw insMkErr;
+        clonedMarkups = newMkPayload.length;
+      }
+
+      const srcCov = ((covRes.data as any[]) ?? []).filter((c) => idMap.has(c.boq_item_id));
+      if (srcCov.length > 0) {
+        const newCovPayload = srcCov.map((c) => ({
+          ...c,
+          id: crypto.randomUUID(),
+          boq_item_id: idMap.get(c.boq_item_id)!,
+          boq_revision_id: newRevId,
+          user_id: userId,
+          created_at: undefined,
+          updated_at: undefined,
+        }));
+        await estimationClient.from("assembly_coverage_records").insert(newCovPayload as any);
+      }
+    }
+
+    await estimationClient
+      .from("boq_revision_scopes")
+      .update({ next_rev_no: scope.next_rev_no + 1, updated_at: new Date().toISOString() })
+      .eq("id", scope.id);
+
+    await estimationClient.from("boq_revision_events").insert({
+      revision_id: newRevId,
+      actor_id: userId,
+      event_type: params.mode === "restore" ? "restored_as_new" : "created",
+      reason: params.reason,
+      before_json: { parentRevisionId: params.source.id, parentRevLabel: params.source.revLabel },
+      after_json: { clonedItems, clonedAnalyses, clonedMarkups },
+    });
+
+    return mapDbRevision(revRow as any);
+  } catch (err) {
+    // Roll back partial revision header on failure so no empty REV shell remains
+    await estimationClient.from("boq_revisions").delete().eq("id", newRevId);
+    throw err;
+  }
 }

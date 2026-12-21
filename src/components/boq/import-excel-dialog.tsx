@@ -1,5 +1,6 @@
 import { commitBoqScope, readBoqScope } from "@/lib/boq-scope-read";
 import { useMemo, useRef, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import * as XLSX from "xlsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { estimationClient } from "@/lib/estimation-client";
@@ -746,6 +747,7 @@ function* importRowBatches<T>(rows: T[]) {
 }
 
 export function ImportExcelDialog() {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [fileName, setFileName] = useState<string>("");
   const [sheetNames, setSheetNames] = useState<string[]>([]);
@@ -1473,6 +1475,65 @@ export function ImportExcelDialog() {
                   سيتم تفريغ البنود السابقة واستبدالها بالملف
                 </Badge>
               )}
+            </div>
+
+            {/* Compare New Excel With Current BOQ Revision Option */}
+            <div className="rounded-md border border-primary/30 bg-primary/5 p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-primary font-medium">
+                <GitCompare className="h-4 w-4 shrink-0" />
+                <span>
+                  مقارنة هذا الملف الجديد مع المقايسة الحالية قبل الاستبدال (تحليل الفروق الفنية والمالية — {importScope === "all" ? allSheetsStats.totalItems : parsed.data.length} بنداً)
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-[11px] border-primary/40 text-primary hover:bg-primary/10"
+                disabled={(importScope === "all" ? allSheetsStats.totalItems : parsed.data.length) === 0}
+                onClick={() => {
+                  const incomingRows =
+                    importScope === "all" ? allSheetsStats.allIncoming : parsed.data;
+                  const payload = {
+                    fileName: fileName || "New_BOQ.xlsx",
+                    projectId: projectId || "active-project",
+                    tenderId: activeTenderId || null,
+                    createdAt: new Date().toISOString(),
+                    baseItems: ((existingProjectBoq as any[]) ?? []).map((r, idx) => ({
+                      itemCode: String(r.item_no ?? r.item_code ?? `B-${idx + 1}`),
+                      section: String(r.section ?? r.sheet_name ?? ""),
+                      sheetName: String(r.sheet_name ?? ""),
+                      descriptionAr: String(r.description_ar ?? r.description ?? ""),
+                      descriptionEn: String(r.description_en ?? ""),
+                      unit: String(r.unit ?? ""),
+                      quantity: Number(r.quantity ?? 0),
+                      unitPrice: r.unit_price == null ? null : Number(r.unit_price),
+                      directUnitCost: r.direct_unit_cost == null ? null : Number(r.direct_unit_cost),
+                    })),
+                    newItems: incomingRows.map((r: any, idx: number) => ({
+                      itemCode: String(r.item_no ?? r.item_code ?? `N-${idx + 1}`),
+                      section: String(r.sheet_name ?? r.section ?? ""),
+                      sheetName: String(r.sheet_name ?? ""),
+                      descriptionAr: String(r.description_ar ?? r.description ?? ""),
+                      descriptionEn: String(r.description_en ?? ""),
+                      unit: String(r.unit ?? ""),
+                      quantity: Number(r.quantity ?? 0),
+                      unitPrice: r.unit_rate == null && r.unit_price == null ? null : Number(r.unit_rate ?? r.unit_price),
+                      directUnitCost: null,
+                    })),
+                  };
+                  try {
+                    sessionStorage.setItem("taqdiri:pending_boq_compare", JSON.stringify(payload));
+                    setOpen(false);
+                    void navigate({ to: "/boq-revision-compare" });
+                  } catch (e: any) {
+                    toast.error(e?.message || "تعذر تجهيز بيانات المقارنة");
+                  }
+                }}
+              >
+                <GitCompare className="h-3.5 w-3.5 ms-1" />
+                فتح مقارنة الإصدارات
+              </Button>
             </div>
 
             {/* Sheets selector tabs */}
