@@ -22,7 +22,15 @@ describe("Unified Formula Engine (FORMULA_EDITOR_AR V1.1)", () => {
     for (const r of required) {
       expect(names).toContain(r);
     }
+<<<<<<< HEAD
     expect(FORMULA_FUNCTIONS_REGISTRY.length).toBeGreaterThanOrEqual(19);
+=======
+<<<<<<< HEAD
+    expect(FORMULA_FUNCTIONS_REGISTRY.length).toBeGreaterThanOrEqual(19);
+=======
+    expect(FORMULA_FUNCTIONS_REGISTRY.length).toBe(19);
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
+>>>>>>> 3e53a37c19e81e36aca67d3662ac664e6a37f0c2
     expect(searchFormulaFunctions("تقريب").length).toBeGreaterThanOrEqual(4);
     expect(searchFormulaFunctions("ROUND").length).toBeGreaterThanOrEqual(3);
   });

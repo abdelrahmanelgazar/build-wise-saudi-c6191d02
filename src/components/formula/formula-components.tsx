@@ -51,7 +51,14 @@ const CATEGORY_LABELS: Record<FormulaFunctionCategory | "all", { ar: string; en:
   rounding: { ar: "التقريب", en: "Rounding" },
   logical: { ar: "منطقية", en: "Logical" },
   statistical: { ar: "إحصائية", en: "Statistical" },
+<<<<<<< HEAD
   lookup: { ar: "البحث والمراجع", en: "Lookup & Refs" },
+=======
+<<<<<<< HEAD
+  lookup: { ar: "البحث والمراجع", en: "Lookup & Refs" },
+=======
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
+>>>>>>> 3e53a37c19e81e36aca67d3662ac664e6a37f0c2
 };
 
 function getTrailingFunctionPrefix(text: string, caret: number): { prefix: string; start: number } | null {
@@ -270,9 +277,19 @@ export const FormulaFunctionPicker: React.FC<FormulaFunctionPickerProps> = ({
                 : "text-muted-foreground hover:bg-muted",
             )}
           >
+<<<<<<< HEAD
             {isRtl
               ? `المتاحة (${FORMULA_FUNCTIONS_REGISTRY.length} دالة)`
               : `Functions (${FORMULA_FUNCTIONS_REGISTRY.length})`}
+=======
+<<<<<<< HEAD
+            {isRtl
+              ? `المتاحة (${FORMULA_FUNCTIONS_REGISTRY.length} دالة)`
+              : `Functions (${FORMULA_FUNCTIONS_REGISTRY.length})`}
+=======
+            {isRtl ? "الدوال (19)" : "Functions (19)"}
+>>>>>>> 6ce74dffd10b79043d5edd438f74a9ae38bb1581
+>>>>>>> 3e53a37c19e81e36aca67d3662ac664e6a37f0c2
           </button>
           <button
             type="button"
