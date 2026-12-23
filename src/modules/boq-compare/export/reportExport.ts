@@ -106,6 +106,43 @@ export function downloadHtmlDiffReport(result: CompareResult): void {
   triggerDownload(new Blob([html], { type: "text/html;charset=utf-8" }), `boq-compare-${Date.now()}.html`);
 }
 
+export function buildDiffCsv(result: CompareResult): string {
+  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const header = ["Status", "Key", "QtyImpact", "PriceImpact", "Addition", "Deletion", "NetDelta", "Tags"];
+  const lines = [header.map(esc).join(",")];
+  for (const g of result.groups) {
+    lines.push(
+      [
+        STATUS_LABELS[g.status],
+        g.keyValue,
+        g.quantityImpact,
+        g.priceImpact,
+        g.additionImpact,
+        g.deletionImpact,
+        g.netDelta,
+        g.tags.join(" | "),
+      ]
+        .map(esc)
+        .join(","),
+    );
+  }
+  return `\uFEFF${lines.join("\n")}`;
+}
+
+export function downloadCsvDiffReport(result: CompareResult): void {
+  triggerDownload(
+    new Blob([buildDiffCsv(result)], { type: "text/csv;charset=utf-8" }),
+    `boq-compare-${Date.now()}.csv`,
+  );
+}
+
+export function downloadJsonDiffReport(result: CompareResult): void {
+  triggerDownload(
+    new Blob([JSON.stringify(result, null, 2)], { type: "application/json;charset=utf-8" }),
+    `boq-compare-${Date.now()}.json`,
+  );
+}
+
 export async function exportStyledExcelReport(result: CompareResult): Promise<void> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();

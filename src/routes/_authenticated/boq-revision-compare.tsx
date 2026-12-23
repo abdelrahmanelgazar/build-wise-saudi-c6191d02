@@ -33,6 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -44,12 +45,20 @@ import {
 import {
   DEFAULT_COMPARE_CONFIG,
   autoMapColumns,
+  buildComparisonEmailLink,
   buildDiffTsv,
+  compareOneToMany,
   compareThreeWayRows,
+  compareWorkbookMetadata,
+  computeAllToAllMatrix,
   deduplicateSheet,
+  downloadCsvDiffReport,
   downloadHtmlDiffReport,
+  downloadJsonDiffReport,
   exportStyledExcelReport,
+  extractWorkbookMetadataFromBuffer,
   parsePastedTextToWorkbook,
+  parseTextOrXmlToWorkbook,
   parseWorkbookArrayBuffer,
   removeEmptyRows,
   revisionToCanonicalWorkbook,
@@ -65,6 +74,7 @@ import {
   type DiffGroup,
   type FormulaCompareMode,
   type MergeIdentityDecision,
+  type WorkbookMetadataSnapshot,
 } from "@/modules/boq-compare";
 
 export const Route = createFileRoute("/_authenticated/boq-revision-compare")({
@@ -74,8 +84,9 @@ export const Route = createFileRoute("/_authenticated/boq-revision-compare")({
   component: UnifiedCompareCenterPage,
 });
 
-const MODE_OPTIONS: Array<{ key: CompareMode; label: string }> = [
+const MODE_OPTIONS: Array<{ key: CompareMode | "multi_file"; label: string }> = [
   { key: "file_vs_file", label: "ملفان محليان" },
+  { key: "multi_file", label: "مقارنة متعددة (1:N)" },
   { key: "project_vs_file", label: "إصدار وملحق" },
   { key: "revision_vs_revision", label: "إصداران REV" },
   { key: "three_way", label: "مقارنة ثلاثية" },
@@ -109,7 +120,9 @@ const EXAMPLE_RIGHT_TSV = [
 function UnifiedCompareCenterPage() {
   const activeProjectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId() || null;
-  const [mode, setMode] = useState<CompareMode>("file_vs_file");
+  const [mode, setMode] = useState<CompareMode | "multi_file">("file_vs_file");
+  const [multiRefWb, setMultiRefWb] = useState<CanonicalWorkbook | null>(null);
+  const [multiTargetWbs, setMultiTargetWbs] = useState<CanonicalWorkbook[]>([]);
   const [dbRevisions, setDbRevisions] = useState<BoqRevisionRecord[]>([]);
   const [selectedBaseRevId, setSelectedBaseRevId] = useState<string>("");
   const [selectedNewRevId, setSelectedNewRevId] = useState<string>("");
@@ -120,6 +133,8 @@ function UnifiedCompareCenterPage() {
   const workerRef = useRef<Worker | null>(null);
   const [leftWb, setLeftWb] = useState<CanonicalWorkbook | null>(null);
   const [rightWb, setRightWb] = useState<CanonicalWorkbook | null>(null);
+  const [leftMeta, setLeftMeta] = useState<WorkbookMetadataSnapshot | null>(null);
+  const [rightMeta, setRightMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [leftSheetName, setLeftSheetName] = useState("");
   const [rightSheetName, setRightSheetName] = useState("");
   const [formulaMode, setFormulaMode] = useState<FormulaCompareMode>("r1c1");
@@ -268,13 +283,23 @@ function UnifiedCompareCenterPage() {
   const handleFileUpload = async (side: "left" | "right", file: File | undefined) => {
     if (!file) return;
     try {
-      const buffer = await file.arrayBuffer();
-      const wb = parseWorkbookArrayBuffer({ buffer, fileName: file.name });
+      const lower = file.name.toLowerCase();
+      let wb: CanonicalWorkbook;
+      let meta: WorkbookMetadataSnapshot | null = null;
+      if (lower.endsWith(".xml") || lower.endsWith(".txt")) {
+        wb = parseTextOrXmlToWorkbook({ text: await file.text(), fileName: file.name });
+      } else {
+        const buf = await file.arrayBuffer();
+        wb = parseWorkbookArrayBuffer({ buffer: buf, fileName: file.name });
+        meta = extractWorkbookMetadataFromBuffer({ buffer: buf, fileName: file.name });
+      }
       if (side === "left") {
         setLeftWb(wb);
+        setLeftMeta(meta);
         setLeftSheetName(wb.sheets[0]?.name ?? "");
       } else {
         setRightWb(wb);
+        setRightMeta(meta);
         setRightSheetName(wb.sheets[0]?.name ?? "");
       }
       setResult(null);
@@ -363,7 +388,7 @@ function UnifiedCompareCenterPage() {
       const mappings = autoMapColumns(leftSheet, rightSheet);
       const config: CompareConfig = {
         ...DEFAULT_COMPARE_CONFIG,
-        mode,
+        mode: mode === "multi_file" ? "file_vs_file" : mode,
         leftSheetName: leftSheet.name,
         rightSheetName: rightSheet.name,
         keyColIndicesLeft: [keyColLeft],
@@ -448,10 +473,25 @@ function UnifiedCompareCenterPage() {
     });
   }, [result, statusFilter, searchQuery]);
 
+  const metadataDiffs = useMemo(() => {
+    if (!leftMeta || !rightMeta) return [];
+    return compareWorkbookMetadata(leftMeta, rightMeta);
+  }, [leftMeta, rightMeta]);
+
   const activeGroup = useMemo(
     () => result?.groups.find((g) => g.id === selectedGroupId) ?? filteredGroups[0] ?? null,
     [result, selectedGroupId, filteredGroups],
   );
+
+  const multiFileRows = useMemo(() => {
+    if (mode !== "multi_file" || !multiRefWb || multiTargetWbs.length === 0) return [];
+    return compareOneToMany({ reference: multiRefWb, targets: multiTargetWbs });
+  }, [mode, multiRefWb, multiTargetWbs]);
+
+  const multiAllToAll = useMemo(() => {
+    if (mode !== "multi_file" || multiTargetWbs.length < 2) return [];
+    return computeAllToAllMatrix(multiTargetWbs);
+  }, [mode, multiTargetWbs]);
 
   const threeWayPreview = useMemo(() => {
     if (mode !== "three_way" || !threeWayBaseWb || !threeWayCompanyWb || !threeWayOwnerWb) {
@@ -519,7 +559,113 @@ function UnifiedCompareCenterPage() {
         ))}
       </div>
 
-      {mode === "three_way" ? (
+      {mode === "multi_file" ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm">مقارنة متعددة الملفات (مرجع واحد × عدة عروض موردين)</CardTitle>
+              <CardDescription className="text-xs">اسحب ملف المرجع ثم أسقط ملفين أو أكثر لعروض الموردين لإبراز أقل وأعلى سعر والمفقود.</CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setMultiRefWb(parsePastedTextToWorkbook({
+                  text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2800\nS2\tالخرسانة\tm3\t10\t250\nS3\tالعزل\tm2\t10\t45",
+                  label: "المرجع.xlsx",
+                }));
+                setMultiTargetWbs([
+                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2700\nS2\tالخرسانة\tm3\t10\t265\nS3\tالعزل\tm2\t10\t45", label: "المورد A.xlsx" }),
+                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2950\nS2\tالخرسانة\tm3\t10\t240", label: "المورد B.xlsx" }),
+                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2800\nS2\tالخرسانة\tm3\t10\t235\nS3\tالعزل\tm2\t10\t42", label: "المورد C.xlsx" }),
+                ]);
+                toast.info("تم تحميل مثال مقارنة 3 موردين مقابل المرجع.");
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5 ms-1" />
+              جرّب مثال الموردين
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <FileDropZone
+                label="ملف المرجع (BOQ)"
+                selectedFiles={multiRefWb ? [{ name: multiRefWb.fileName }] : []}
+                onRemoveFile={() => setMultiRefWb(null)}
+                onFilesSelected={async (files) => {
+                  const f = files[0];
+                  if (!f) return;
+                  setMultiRefWb(parseWorkbookArrayBuffer({ buffer: await f.arrayBuffer(), fileName: f.name }));
+                }}
+              />
+              <FileDropZone
+                multiple
+                label="اسحب ملفات الموردين (ملفان أو أكثر)"
+                selectedFiles={multiTargetWbs.map((w) => ({ name: w.fileName }))}
+                onRemoveFile={(idx) => setMultiTargetWbs((prev) => prev.filter((_, i) => i !== idx))}
+                onFilesSelected={async (files) => {
+                  const parsed = await Promise.all(
+                    files.map(async (f) => parseWorkbookArrayBuffer({ buffer: await f.arrayBuffer(), fileName: f.name })),
+                  );
+                  setMultiTargetWbs((prev) => [...prev, ...parsed]);
+                }}
+              />
+            </div>
+
+            {multiFileRows.length > 0 && (
+              <div className="overflow-x-auto border rounded">
+                <table className="w-full text-xs">
+                  <thead className="bg-muted/40 border-b">
+                    <tr>
+                      <th className="p-2 text-start">البند</th>
+                      <th className="p-2 text-start">الوصف</th>
+                      <th className="p-2 text-end">المرجع</th>
+                      {multiTargetWbs.map((w) => (
+                        <th key={w.id} className="p-2 text-end font-mono">{w.fileName}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {multiFileRows.map((row) => (
+                      <tr key={row.key}>
+                        <td className="p-2 font-mono font-bold">{row.key}</td>
+                        <td className="p-2">{row.description}</td>
+                        <td className="p-2 text-end font-mono">{row.refValue ?? "—"}</td>
+                        {row.offers.map((o) => (
+                          <td
+                            key={o.sourceName}
+                            className={cn(
+                              "p-2 text-end font-mono",
+                              o.status === "lowest" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold",
+                              o.status === "highest" && "bg-rose-500/15 text-rose-700 dark:text-rose-400",
+                              o.status === "missing" && "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+                            )}
+                          >
+                            {o.value === null ? "مفقود" : o.value.toLocaleString("en-US")}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {multiAllToAll.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {multiAllToAll.map((p) => (
+                  <div key={`${p.leftName}-${p.rightName}`} className="rounded border p-2 bg-muted/20">
+                    <div className="font-mono text-[11px] truncate">{p.leftName} ⇄ {p.rightName}</div>
+                    <div className="text-[11px] text-muted-foreground mt-0.5">
+                      مشترك: {p.sharedKeys} · مختلف: <strong>{p.differentKeys}</strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : mode === "three_way" ? (
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
             <div>
@@ -670,9 +816,12 @@ function UnifiedCompareCenterPage() {
                   </CardHeader>
                   <CardContent className="p-3 space-y-2 text-xs">
                     {!wb ? (
-                      <div className="rounded border border-dashed p-5 text-center text-muted-foreground">
-                        اختر ملف Excel/CSV أو الصق نطاقاً من الحافظة
-                      </div>
+                      <FileDropZone
+                        accept=".xlsx,.xlsm,.xls,.csv,.xml,.txt"
+                        label="اسحب ملف Excel / CSV / XML وأفلته هنا"
+                        hint="أو انقر للتصفح — معالجة محلية بالكامل"
+                        onFilesSelected={(files) => void handleFileUpload(side, files[0])}
+                      />
                     ) : (
                       <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -763,6 +912,25 @@ function UnifiedCompareCenterPage() {
                 <Button size="sm" variant="outline" onClick={() => downloadHtmlDiffReport(result)}>
                   <Download className="h-3.5 w-3.5 ms-1" />
                   HTML
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => downloadCsvDiffReport(result)}>
+                  CSV
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => downloadJsonDiffReport(result)}>
+                  JSON
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const href = buildComparisonEmailLink({
+                      subject: `تقرير مقارنة: ${result.leftFileName} vs ${result.rightFileName}`,
+                      body: `إجمالي الصفوف: ${result.counters.totalGroups}\nمضاف: ${result.counters.addedRows} | محذوف: ${result.counters.deletedRows} | معدّل: ${result.counters.modifiedRows}\nصافي الفرق: ${result.counters.netVariance}`,
+                    });
+                    window.location.href = href;
+                  }}
+                >
+                  بريد
                 </Button>
                 <Button
                   size="sm"
@@ -980,6 +1148,41 @@ function UnifiedCompareCenterPage() {
                               ) : null}
                             </td>
                             <td className="p-1.5 text-[10px] text-muted-foreground">{cd.formulaState}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              ) : null}
+
+              {/* Workbook Metadata Diffs (Comments / Defined Names / Formats / VBA) */}
+              {metadataDiffs.length > 0 ? (
+                <Card>
+                  <CardHeader className="py-2.5 px-3 border-b bg-muted/20">
+                    <CardTitle className="text-xs font-bold">
+                      فروق البيانات الوصفية (التنسيقات / التعليقات / الأسماء المعرّفة / VBA) — {metadataDiffs.length}
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-2 overflow-x-auto max-h-56 overflow-y-auto">
+                    <table className="w-full text-xs">
+                      <thead className="border-b bg-muted/30">
+                        <tr>
+                          <th className="p-1.5 text-start">النوع</th>
+                          <th className="p-1.5 text-start">المرجع</th>
+                          <th className="p-1.5 text-start">الحالة</th>
+                          <th className="p-1.5 text-start">قبل</th>
+                          <th className="p-1.5 text-start">بعد</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {metadataDiffs.slice(0, 100).map((md, idx) => (
+                          <tr key={idx}>
+                            <td className="p-1.5 font-mono">{md.kind}</td>
+                            <td className="p-1.5 font-mono">{md.key}</td>
+                            <td className="p-1.5"><Badge variant="outline" className="text-[10px]">{md.status}</Badge></td>
+                            <td className="p-1.5 font-mono text-muted-foreground max-w-[180px] truncate">{md.before || "—"}</td>
+                            <td className="p-1.5 font-mono max-w-[180px] truncate">{md.after || "—"}</td>
                           </tr>
                         ))}
                       </tbody>

@@ -24,6 +24,43 @@ function colIdxToLetter(idx: number): string {
   return s;
 }
 
+import type { WorkbookMetadataSnapshot } from "../engine/workbookMetadataDiff";
+
+export function extractWorkbookMetadataFromBuffer(params: {
+  buffer: ArrayBuffer;
+  fileName: string;
+}): WorkbookMetadataSnapshot {
+  const wb = XLSX.read(params.buffer, {
+    type: "array",
+    cellFormula: true,
+    cellNF: true,
+    cellStyles: true,
+  });
+  const comments: Record<string, string> = {};
+  const definedNames: Record<string, string> = {};
+  const formats: WorkbookMetadataSnapshot["formats"] = {};
+
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    for (const addr of Object.keys(ws)) {
+      if (addr.startsWith("!")) continue;
+      const cell = ws[addr] as XLSX.CellObject | undefined;
+      if (!cell) continue;
+      if (cell.c && cell.c.length > 0) {
+        comments[`${name}!${addr}`] = cell.c.map((x) => x.t ?? "").join(" | ").trim();
+      }
+      if (cell.z && cell.z !== "General") {
+        formats[`${name}!${addr}`] = { borderStyle: String(cell.z) };
+      }
+    }
+  }
+  for (const dn of wb.Workbook?.Names ?? []) {
+    if (dn.Name) definedNames[dn.Name] = String(dn.Ref ?? "");
+  }
+  return { fileName: params.fileName, comments, definedNames, formats };
+}
+
 export function parseWorkbookArrayBuffer(params: {
   buffer: ArrayBuffer;
   fileName: string;
