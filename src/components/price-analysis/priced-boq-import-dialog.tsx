@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   Dialog,
   DialogContent,
@@ -236,50 +237,38 @@ export function PricedBoqImportDialog({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 border rounded-lg p-3 bg-muted/20">
           <div className="space-y-1.5">
             <Label className="text-xs font-medium">1. ملف المقايسة المسعّرة (.xlsx) *</Label>
-            <div className="flex items-center gap-2">
-              <Input
-                ref={pricedInputRef}
-                type="file"
-                accept=".xlsx,.xlsm"
-                className="hidden"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  const bytes = new Uint8Array(await f.arrayBuffer());
-                  setPricedBytes(bytes);
-                  setPricedFileName(f.name);
-                  await runInspect(bytes, ownerBytes);
-                }}
-              />
-              <Button type="button" variant="outline" size="sm" onClick={() => pricedInputRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5 ml-1.5" />
-                {pricedFileName || "اختر ملف المقايسة المسعّرة"}
-              </Button>
-            </div>
+            <FileDropZone
+              accept=".xlsx,.xlsm"
+              label={pricedFileName || "اسحب ملف المقايسة المسعّرة هنا أو انقر للاختيار"}
+              hint=".xlsx, .xlsm"
+              selectedFiles={pricedFileName ? [{ name: pricedFileName }] : []}
+              onFilesSelected={async (files) => {
+                const f = files[0];
+                if (!f) return;
+                const bytes = new Uint8Array(await f.arrayBuffer());
+                setPricedBytes(bytes);
+                setPricedFileName(f.name);
+                await runInspect(bytes, ownerBytes);
+              }}
+            />
           </div>
 
           <div className="space-y-1.5">
             <Label className="text-xs font-medium">2. أصل المالك للمقارنة (اختياري — يكشف أي تعديل ببيانات المالك)</Label>
-            <div className="flex items-center gap-2">
-              <Input
-                ref={ownerInputRef}
-                type="file"
-                accept=".xlsx,.xlsm"
-                className="hidden"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  const bytes = new Uint8Array(await f.arrayBuffer());
-                  setOwnerBytes(bytes);
-                  setOwnerFileName(f.name);
-                  if (pricedBytes) await runInspect(pricedBytes, bytes);
-                }}
-              />
-              <Button type="button" variant="outline" size="sm" onClick={() => ownerInputRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5 ml-1.5" />
-                {ownerFileName || "اختر أصل المالك (اختياري)"}
-              </Button>
-            </div>
+            <FileDropZone
+              accept=".xlsx,.xlsm"
+              label={ownerFileName || "اسحب أصل المالك هنا أو انقر للاختيار (اختياري)"}
+              hint=".xlsx, .xlsm"
+              selectedFiles={ownerFileName ? [{ name: ownerFileName }] : []}
+              onFilesSelected={async (files) => {
+                const f = files[0];
+                if (!f) return;
+                const bytes = new Uint8Array(await f.arrayBuffer());
+                setOwnerBytes(bytes);
+                setOwnerFileName(f.name);
+                if (pricedBytes) await runInspect(pricedBytes, bytes);
+              }}
+            />
           </div>
         </div>
 

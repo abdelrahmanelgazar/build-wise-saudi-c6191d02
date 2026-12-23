@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Select,
@@ -752,43 +753,39 @@ function TenderAssurancePage() {
                       className="h-7 w-20 text-xs"
                     />
                   </div>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium hover:bg-accent">
-                    <FileSpreadsheet className="h-3.5 w-3.5 text-primary" />
-                    <span>رفع ملف Excel Rev.N+1</span>
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (!file) return;
-                        try {
-                          const buf = await file.arrayBuffer();
-                          const wb = XLSX.read(buf);
-                          const sheet = wb.Sheets[wb.SheetNames[0]!];
-                          if (!sheet) throw new Error("ملف فارغ");
-                          const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
-                          const parsed: BoqRevisionLine[] = rawRows
-                            .map((r, idx) => ({
-                              id: `rev2-${idx + 1}`,
-                              item_no: String(r["رقم البند"] ?? r["Item No"] ?? r["item_no"] ?? `${idx + 1}`),
-                              description_ar: String(r["التوصيف"] ?? r["Description"] ?? r["description_ar"] ?? ""),
-                              unit: String(r["الوحدة"] ?? r["Unit"] ?? r["unit"] ?? "وحدة"),
-                              quantity: Number(r["الكمية"] ?? r["Quantity"] ?? r["qty"] ?? 0) || 0,
-                              unitRate: Number(r["الفئة"] ?? r["Rate"] ?? r["unit_rate"] ?? 0) || 0,
-                              rowIndex: idx + 1,
-                            }))
-                            .filter((r) => r.description_ar.trim().length > 0);
-                          setUploadedRevLines(parsed);
-                          setUploadedRevName(file.name);
-                          toast.success(`تم استيراد (${parsed.length}) بنداً من مراجعة ${file.name} للمطابقة.`);
-                        } catch (err: any) {
-                          toast.error(err?.message || "تعذر قراءة ملف مراجعة المقايسة");
-                        }
-                      }}
-                    />
-                  </label>
+                  <FileDropZone
+                    accept=".xlsx,.xls,.csv"
+                    label="اسحب ملف Excel Rev.N+1 هنا أو انقر"
+                    hint=".xlsx, .xls, .csv"
+                    className="w-60"
+                    onFilesSelected={async (files) => {
+                      const file = files[0];
+                      if (!file) return;
+                      try {
+                        const buf = await file.arrayBuffer();
+                        const wb = XLSX.read(buf);
+                        const sheet = wb.Sheets[wb.SheetNames[0]!];
+                        if (!sheet) throw new Error("ملف فارغ");
+                        const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
+                        const parsed: BoqRevisionLine[] = rawRows
+                          .map((r, idx) => ({
+                            id: `rev2-${idx + 1}`,
+                            item_no: String(r["رقم البند"] ?? r["Item No"] ?? r["item_no"] ?? `${idx + 1}`),
+                            description_ar: String(r["التوصيف"] ?? r["Description"] ?? r["description_ar"] ?? ""),
+                            unit: String(r["الوحدة"] ?? r["Unit"] ?? r["unit"] ?? "وحدة"),
+                            quantity: Number(r["الكمية"] ?? r["Quantity"] ?? r["qty"] ?? 0) || 0,
+                            unitRate: Number(r["الفئة"] ?? r["Rate"] ?? r["unit_rate"] ?? 0) || 0,
+                            rowIndex: idx + 1,
+                          }))
+                          .filter((r) => r.description_ar.trim().length > 0);
+                        setUploadedRevLines(parsed);
+                        setUploadedRevName(file.name);
+                        toast.success(`تم استيراد (${parsed.length}) بنداً من مراجعة ${file.name} للمطابقة.`);
+                      } catch (err: any) {
+                        toast.error(err?.message || "تعذر قراءة ملف مراجعة المقايسة");
+                      }
+                    }}
+                  />
                   {uploadedRevName && <Badge variant="secondary">{uploadedRevName}</Badge>}
                 </div>
                 <div className="flex flex-wrap gap-3">

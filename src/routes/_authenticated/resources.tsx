@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { FormulaInput } from "@/components/formula/formula-components";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   Dialog,
   DialogContent,
@@ -961,11 +962,12 @@ function ResourceFormDialog({
               <Label className="text-xs font-semibold">
                 مرفق مستند عرض المورد (PDF / Excel / صورة) — اختياري
               </Label>
-              <Input
-                type="file"
+              <FileDropZone
                 accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg"
-                onChange={(e) => void handleSelectDoc(e.target.files?.[0] ?? null)}
-                className="h-8 text-xs"
+                label="اسحب مستند عرض المورد هنا أو انقر للاختيار"
+                hint="PDF, Excel, CSV, TXT, صورة"
+                selectedFiles={docFile ? [{ name: docFile.name }] : []}
+                onFilesSelected={(files) => void handleSelectDoc(files[0] ?? null)}
               />
               {docFile && (
                 <div className="flex flex-wrap items-center gap-3 text-[11px]">

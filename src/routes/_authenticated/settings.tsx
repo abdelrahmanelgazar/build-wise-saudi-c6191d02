@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter }
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
@@ -590,32 +591,24 @@ function SettingsPage() {
               </div>
 
               <div className="rounded-lg border border-border p-4 bg-muted/10 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h4 className="text-sm font-semibold">{t("settings.restoreTitle", "استعادة مشروع من نسخة احتياطية")}</h4>
-                    <p className="text-xs text-muted-foreground mt-0.5">
-                      {t("settings.restoreHelp", "اختر ملف JSON للنسخة الاحتياطية لاستعادة المشروع مع كامل تحليلاته وهياكل الأسعار.")}
-                    </p>
-                  </div>
-                  <div>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleFileSelect}
-                    />
-                    <Button
-                      variant="outline"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={isRestoring}
-                      className="gap-2"
-                    >
-                      <Upload className="h-4 w-4" />
-                      {isRestoring ? t("settings.restoring", "جاري الاستعادة...") : t("settings.restoreBtn", "استعادة من ملف")}
-                    </Button>
-                  </div>
+                <div>
+                  <h4 className="text-sm font-semibold">{t("settings.restoreTitle", "استعادة مشروع من نسخة احتياطية")}</h4>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {t("settings.restoreHelp", "اختر ملف JSON للنسخة الاحتياطية لاستعادة المشروع مع كامل تحليلاته وهياكل الأسعار.")}
+                  </p>
                 </div>
+                <FileDropZone
+                  accept=".json,application/json"
+                  disabled={isRestoring}
+                  label={isRestoring ? t("settings.restoring", "جاري الاستعادة...") : t("settings.restoreBtn", "اسحب ملف النسخة الاحتياطية JSON هنا أو انقر للاختيار")}
+                  hint=".json"
+                  onFilesSelected={(files) => {
+                    const f = files[0];
+                    if (!f) return;
+                    const fakeEvent = { target: { files: [f], value: "" } } as unknown as React.ChangeEvent<HTMLInputElement>;
+                    handleFileSelect(fakeEvent);
+                  }}
+                />
               </div>
 
               <div className="rounded-lg border border-border p-4 bg-muted/10 space-y-3">

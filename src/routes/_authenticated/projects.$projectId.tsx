@@ -5,6 +5,7 @@ import { estimationClient } from "@/lib/estimation-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -688,25 +689,18 @@ function ProjectFiles({ projectId, userId }: { projectId: string; userId?: strin
 
   return (
     <div className="rounded-lg border border-border bg-card p-5">
-      <div className="flex items-center justify-between">
+      <div className="space-y-3">
         <div>
           <h3 className="font-semibold">ملفات المشروع</h3>
           <p className="mt-1 text-xs text-muted-foreground">ارفع كراسة الشروط، المخططات، العروض، وأي ملفات مرفقة.</p>
         </div>
-        <Button
-          onClick={() => fileRef.current?.click()}
+        <FileDropZone
+          accept="*"
           disabled={uploading}
-          className="gap-2"
-        >
-          <Upload className="h-4 w-4" />
-          {uploading ? "جاري الرفع…" : "رفع ملف"}
-        </Button>
-        <input
-          ref={fileRef}
-          type="file"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
+          label={uploading ? "جاري الرفع…" : "اسحب ملف المشروع هنا أو انقر للاختيار"}
+          hint="جميع الصيغ المدعومة (PDF, Excel, DWG, صور، وغيرها)"
+          onFilesSelected={(files) => {
+            const f = files[0];
             if (f) handleUpload(f);
           }}
         />

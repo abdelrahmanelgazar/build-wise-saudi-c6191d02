@@ -2,6 +2,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { estimationClient } from "@/lib/estimation-client";
 import { isMvpOperationalGateEnabled } from "@/lib/workspace-settings";
 import { fmtSAR } from "@/lib/format";
@@ -296,11 +297,12 @@ export function ComparisonDraftEditor({
       </div>
       {importOpen && (
         <section className="space-y-3 rounded border p-3">
-          <Input
-            type="file"
+          <FileDropZone
             accept=".xlsx,.xls,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
-            onChange={(event) => {
-              setFile(event.target.files?.[0]);
+            label={t("اسحب ملف المقارنة أو العرض هنا أو انقر للاختيار", "Drag & drop comparison file here or click to browse")}
+            hint="XLSX, XLS, PDF, PNG, JPG, WEBP, TIFF"
+            onFilesSelected={(files) => {
+              setFile(files[0]);
               setSheets([]);
               setSheet("");
               setPreview([]);

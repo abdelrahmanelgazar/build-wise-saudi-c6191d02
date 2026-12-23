@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   Dialog,
   DialogContent,
@@ -222,26 +223,16 @@ export function ImportPaDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <input
-          ref={fileRef}
-          type="file"
-          accept=".xlsx,.xls"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void onFile(f);
-          }}
-        />
-
         {!parsed && !error && (
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            className="flex h-32 w-full flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border bg-muted/20 hover:bg-muted/40"
-          >
-            <FileSpreadsheet className="h-8 w-8 text-muted-foreground" />
-            <span className="text-sm text-muted-foreground">اضغط لاختيار مصنف تحليل Excel (.xlsx)</span>
-          </button>
+          <FileDropZone
+            accept=".xlsx,.xlsm,.xls"
+            label="اسحب مصنف تحليل السعر Excel هنا أو اضغط للاختيار"
+            hint=".xlsx, .xlsm, .xls"
+            onFilesSelected={(files) => {
+              const f = files[0];
+              if (f) void onFile(f);
+            }}
+          />
         )}
 
         {error && (

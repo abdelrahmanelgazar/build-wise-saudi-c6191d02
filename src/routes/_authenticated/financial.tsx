@@ -2,8 +2,8 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
 import { estimationClient } from "@/lib/estimation-client";
-import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +57,7 @@ function FinancialPage() {
   const { t, language } = useLanguage();
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
   const qc = useQueryClient();
   const [vatRate, setVatRate] = useState<number>(15);
   const [isIssuing, setIsIssuing] = useState(false);
@@ -65,7 +66,12 @@ function FinancialPage() {
   useRegisterPageActions({
     pageKey: "financial",
     hasEditableState: false,
-    queryKeys: [["project_financial", projectId], ["financial_boq", projectId, activeTenderId], ["financial_pa_items", projectId, activeTenderId], ["financial_markups", projectId, activeTenderId]],
+    queryKeys: [
+      ["project_financial", projectId],
+      ["financial_boq", projectId, activeTenderId, activeRevisionId],
+      ["financial_pa_items", projectId, activeTenderId, activeRevisionId],
+      ["financial_markups", projectId, activeTenderId, activeRevisionId],
+    ],
   });
 
   const handleIssueTender = async () => {
@@ -142,7 +148,7 @@ function FinancialPage() {
   });
 
   const { data: allBoqItems = [] } = useQuery({
-    queryKey: ["financial_boq", projectId, activeTenderId],
+    queryKey: ["financial_boq", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       const { data, error } = await estimationClient
@@ -155,7 +161,7 @@ function FinancialPage() {
   });
 
   const { data: allPaItems = [] } = useQuery({
-    queryKey: ["financial_pa_items", projectId, activeTenderId],
+    queryKey: ["financial_pa_items", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       const { data, error } = await estimationClient
@@ -168,7 +174,7 @@ function FinancialPage() {
   });
 
   const { data: allMarkups = [] } = useQuery({
-    queryKey: ["financial_markups", projectId, activeTenderId],
+    queryKey: ["financial_markups", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       const { data, error } = await estimationClient
@@ -180,9 +186,18 @@ function FinancialPage() {
     },
   });
 
-  const boqItems = useMemo(() => scopeRowsByTender(allBoqItems as any[], activeTenderId), [allBoqItems, activeTenderId]);
-  const paItems = useMemo(() => scopeRowsByTender(allPaItems as any[], activeTenderId), [allPaItems, activeTenderId]);
-  const markups = useMemo(() => scopeRowsByTender(allMarkups as any[], activeTenderId), [allMarkups, activeTenderId]);
+  const boqItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allBoqItems as any[], activeTenderId, activeRevisionId),
+    [allBoqItems, activeTenderId, activeRevisionId],
+  );
+  const paItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allPaItems as any[], activeTenderId, activeRevisionId),
+    [allPaItems, activeTenderId, activeRevisionId],
+  );
+  const markups = useMemo(
+    () => scopeRowsByTenderAndRevision(allMarkups as any[], activeTenderId, activeRevisionId),
+    [allMarkups, activeTenderId, activeRevisionId],
+  );
 
   const markupsMap = useMemo(() => {
     const map = new Map<string, MarkupSettings>();

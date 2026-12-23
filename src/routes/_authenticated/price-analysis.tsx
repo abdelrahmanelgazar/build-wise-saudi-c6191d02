@@ -14,8 +14,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { useActiveProjectId, setActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, setActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { PaGrid } from "@/components/price-analysis/pa-grid";
 import { BoqSidebar } from "@/components/price-analysis/boq-sidebar";
 import { InPlaceTemplateCaller } from "@/components/price-analysis/in-place-template-caller";
@@ -139,10 +139,11 @@ function PriceAnalysisPage() {
   }, [projectId, projects]);
 
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
 
-  // Fetch BOQ items for active project (scoped by activeTenderId if selected)
+  // Fetch BOQ items for active project (scoped by activeTenderId and activeRevisionId if selected)
   const { data: allBoqItems = [], isLoading } = useQuery({
-    queryKey: ["boq_items", projectId, activeTenderId],
+    queryKey: ["boq_items", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
@@ -158,7 +159,7 @@ function PriceAnalysisPage() {
     },
   });
 
-  const boqItems = scopeRowsByTender(allBoqItems, activeTenderId);
+  const boqItems = scopeRowsByTenderAndRevision(allBoqItems, activeTenderId, activeRevisionId);
 
   // Auto-pick saved session item (or first item) if none selected and items exist
   useEffect(() => {

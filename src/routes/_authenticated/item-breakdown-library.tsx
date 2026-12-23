@@ -23,6 +23,7 @@ import {
   BarChart3,
 } from "lucide-react";
 import { Label } from "@/components/ui/label";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   buildLegacyTemplateDispositionLedger,
   computeConcreteElementQto,
@@ -830,33 +831,27 @@ function ItemBreakdownLibraryPage() {
         </div>
 
         <div className="flex items-center gap-2">
-          <label className="cursor-pointer">
-            <input
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                try {
-                  const text = await file.text();
-                  const parsedJson = JSON.parse(text);
-                  const arr = Array.isArray(parsedJson) ? parsedJson : parsedJson?.templates;
-                  if (!Array.isArray(arr)) throw new Error("ملف JSON يجب أن يحتوي على مصفوفة قوالب");
-                  const importedCount = await importCustomTemplatesBatch(arr);
-                  setTemplates(getAllBreakdownTemplates());
-                  toast.success(`تم استيراد ${importedCount} نموذجاً معتمداً إلى مكتبة الشركة بنجاح.`);
-                } catch (err: any) {
-                  toast.error(err?.message || "تعذر قراءة ملف القوالب JSON");
-                }
-              }}
-            />
-            <span className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted">
-              <Copy className="h-3.5 w-3.5 text-primary" />
-              استيراد قوالب (JSON)
-            </span>
-          </label>
+          <FileDropZone
+            accept=".json,application/json"
+            label="استيراد قوالب (JSON)"
+            hint="اسحب أو انقر"
+            className="w-44"
+            onFilesSelected={async (files) => {
+              const file = files[0];
+              if (!file) return;
+              try {
+                const text = await file.text();
+                const parsedJson = JSON.parse(text);
+                const arr = Array.isArray(parsedJson) ? parsedJson : parsedJson?.templates;
+                if (!Array.isArray(arr)) throw new Error("ملف JSON يجب أن يحتوي على مصفوفة قوالب");
+                const importedCount = await importCustomTemplatesBatch(arr);
+                setTemplates(getAllBreakdownTemplates());
+                toast.success(`تم استيراد ${importedCount} نموذجاً معتمداً إلى مكتبة الشركة بنجاح.`);
+              } catch (err: any) {
+                toast.error(err?.message || "تعذر قراءة ملف القوالب JSON");
+              }
+            }}
+          />
           <Button
             onClick={() => {
               void navigate({

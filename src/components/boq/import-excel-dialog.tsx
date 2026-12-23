@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { estimationClient } from "@/lib/estimation-client";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   Dialog,
   DialogContent,
@@ -1330,25 +1331,17 @@ export function ImportExcelDialog() {
         </DialogHeader>
 
         {!workbook && (
-          <label
-            className={cn(
-              "flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-border bg-muted/20 p-10 text-center transition-colors hover:border-primary/40 hover:bg-primary/5 cursor-pointer my-4",
-            )}
-          >
-            <Upload className="h-8 w-8 text-muted-foreground" />
-            <div className="text-sm font-medium">اسحب الملف هنا أو اضغط للاختيار</div>
-            <div className="text-xs text-muted-foreground">.xlsx, .xls — حتى 25 ميجابايت</div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) handleFile(f);
-              }}
-            />
-          </label>
+          <FileDropZone
+            accept=".xlsx,.xlsm,.xls"
+            maxSizeMb={25}
+            label="اسحب ملف المقايسة هنا أو اضغط للاختيار"
+            hint=".xlsx, .xlsm, .xls — حتى 25 ميجابايت"
+            onFilesSelected={(files) => {
+              const f = files[0];
+              if (f) handleFile(f);
+            }}
+            className="my-4"
+          />
         )}
 
         {workbook && (

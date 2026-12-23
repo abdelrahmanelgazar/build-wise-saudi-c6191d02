@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { FileDropZone } from "@/components/ui/file-drop-zone";
 import {
   Dialog,
   DialogContent,
@@ -550,14 +551,14 @@ export function SupplierQuotesPanel({
                   استخراج بنود من الملف (ألغِ الاختيار لإرفاق المستند فقط)
                 </label>
                 <Label htmlFor="supplier-quote-file">{attachmentLabel}</Label>
-                <Input
-                  id="supplier-quote-file"
+                <FileDropZone
                   key={String(importLines)}
                   disabled={extractingDraft || translatingDraft || createQuoteMut.isPending}
-                  type="file"
                   accept=".pdf,.xlsx,.xls,.csv,.txt,.png,.jpg,.jpeg"
-                  onChange={(e) => void handleSelectQuoteFile(e.target.files?.[0] ?? null)}
-                  className="mt-1 h-8 text-xs"
+                  label="اسحب عرض المورد هنا أو انقر للاختيار"
+                  hint="PDF, XLSX, XLS, CSV, TXT, PNG, JPG"
+                  onFilesSelected={(files) => void handleSelectQuoteFile(files[0] ?? null)}
+                  className="mt-1"
                 />
                 {extractingDraft && (
                   <p className="mt-1 text-[11px] text-primary">

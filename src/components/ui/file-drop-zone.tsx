@@ -34,15 +34,18 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
   const validateAndEmit = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || disabled) return;
     const maxBytes = maxSizeMb * 1024 * 1024;
-    const acceptedExts = accept
+    const acceptedTokens = accept
       .split(",")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const allowAll =
+      acceptedTokens.length === 0 || acceptedTokens.includes("*") || acceptedTokens.includes("*/*");
+    const acceptedExts = acceptedTokens.filter((s) => s.startsWith("."));
 
     const valid: File[] = [];
     for (const f of Array.from(fileList)) {
       const ext = `.${f.name.split(".").pop()?.toLowerCase() ?? ""}`;
-      if (acceptedExts.length > 0 && !acceptedExts.includes(ext)) {
+      if (!allowAll && acceptedExts.length > 0 && !acceptedExts.includes(ext)) {
         setErrorText(`نوع الملف غير مدعوم: ${f.name}`);
         continue;
       }

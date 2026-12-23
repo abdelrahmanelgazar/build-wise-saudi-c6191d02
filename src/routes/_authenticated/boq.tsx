@@ -54,8 +54,8 @@ import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type { Database } from "@/integrations/supabase/types";
-import { setActiveTenderId, useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { cloneBaselineStudyToTender, scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { setActiveTenderId, useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { cloneBaselineStudyToTender, scopeRowsByTender, scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { ImportExcelDialog } from "@/components/boq/import-excel-dialog";
 import { BoqGrid, type TreeNode } from "@/components/boq/boq-grid";
 import { useLanguage } from "@/lib/i18n";
@@ -156,6 +156,7 @@ function BoqPage() {
   const qc = useQueryClient();
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
   const [creatingComparison, setCreatingComparison] = useState(false);
   const [completeSheetTotalsAndSummary, setCompleteSheetTotalsAndSummary] = useState(true);
   const [exportPreview, setExportPreview] = useState<{
@@ -241,7 +242,7 @@ function BoqPage() {
   });
 
   const { data: allProjectBoqRows = [] } = useQuery({
-    queryKey: ["boq_items", projectId, activeTenderId],
+    queryKey: ["boq_items", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
@@ -251,8 +252,8 @@ function BoqPage() {
   });
 
   const rows = useMemo(
-    () => scopeRowsByTender(allProjectBoqRows, activeTenderId),
-    [allProjectBoqRows, activeTenderId],
+    () => scopeRowsByTenderAndRevision(allProjectBoqRows, activeTenderId, activeRevisionId),
+    [allProjectBoqRows, activeTenderId, activeRevisionId],
   );
 
   const { isLoading: isProjLoading, data: project } = useQuery({
@@ -321,21 +322,21 @@ function BoqPage() {
   // Pull all price-analysis rows + markup for this project to compute the
   // per-item unit selling price displayed in the BOQ "rate" column.
   const { data: allPaItems = [] } = useQuery({
-    queryKey: ["pa_items_project", projectId, activeTenderId],
+    queryKey: ["pa_items_project", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const data = await readBoqScope("price_analysis_items", "boq_item_id, resource_type, description_ar, unit, material_category, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id", projectId, activeTenderId);
-      return data as Array<ResourceCostInput & { boq_item_id: string; tender_id?: string | null }>;
+      const data = await readBoqScope("price_analysis_items", "boq_item_id, resource_type, description_ar, unit, material_category, quantity, unit_price, waste_pct, productivity, cell_styles, tender_id, boq_revision_id", projectId, activeTenderId);
+      return data as Array<ResourceCostInput & { boq_item_id: string; tender_id?: string | null; boq_revision_id?: string | null }>;
     },
   });
 
   const { data: allPaMarkups = [] } = useQuery({
-    queryKey: ["pa_markup_project", projectId, activeTenderId],
+    queryKey: ["pa_markup_project", projectId, activeTenderId, activeRevisionId],
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const data = await readBoqScope("price_analysis_markup", "boq_item_id, indirect_pct, overhead_pct, risk_pct, profit_pct, manual_unit_price, round_up_rate, pricing_policy, tender_id", projectId, activeTenderId);
+      const data = await readBoqScope("price_analysis_markup", "boq_item_id, indirect_pct, overhead_pct, risk_pct, profit_pct, manual_unit_price, round_up_rate, pricing_policy, tender_id, boq_revision_id", projectId, activeTenderId);
       return data as {
         boq_item_id: string;
         indirect_pct: number;
@@ -346,12 +347,19 @@ function BoqPage() {
         round_up_rate?: boolean;
         pricing_policy?: string;
         tender_id?: string | null;
+        boq_revision_id?: string | null;
       }[];
     },
   });
 
-  const paItems = useMemo(() => scopeRowsByTender(allPaItems, activeTenderId), [allPaItems, activeTenderId]);
-  const paMarkups = useMemo(() => scopeRowsByTender(allPaMarkups, activeTenderId), [allPaMarkups, activeTenderId]);
+  const paItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allPaItems, activeTenderId, activeRevisionId),
+    [allPaItems, activeTenderId, activeRevisionId],
+  );
+  const paMarkups = useMemo(
+    () => scopeRowsByTenderAndRevision(allPaMarkups, activeTenderId, activeRevisionId),
+    [allPaMarkups, activeTenderId, activeRevisionId],
+  );
 
   const paRates = useMemo(() => {
     const grouped = new Map<string, Array<ResourceCostInput>>();
@@ -611,11 +619,11 @@ function BoqPage() {
 
       const { data: existing } = await estimationClient
         .from("boq_items")
-        .select("item_no, tender_id")
+        .select("item_no, tender_id, boq_revision_id")
         .eq("project_id", projectId)
         .eq("is_group", true);
 
-      const scopedExisting = scopeRowsByTender((existing as any[]) || [], activeTenderId);
+      const scopedExisting = scopeRowsByTenderAndRevision((existing as any[]) || [], activeTenderId, activeRevisionId);
       const existingCodes = new Set(scopedExisting.map((e) => e.item_no));
       const toInsert = standardMainDivisions
         .filter((d) => !existingCodes.has(d.code))
@@ -1183,6 +1191,7 @@ function NewBoqDialog({
 
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
 
   const handleParentSelect = (val: string) => {
     setParentId(val);

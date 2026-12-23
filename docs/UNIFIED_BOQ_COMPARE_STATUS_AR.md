@@ -12,13 +12,14 @@
 | **الرابعة B — المقارنة الثلاثية** | `COMPLETED` (بمصادر حقيقية) | تم استبدال البيانات الثابتة بمدخلات فعلية لكل فرع (**A الأصل / B الشركة / C المالك**) عبر رفع ملف أو لصق، مع زر مثال صريح منفصل. |
 | **V2.0 — المقارنة متعددة الملفات والبيانات الوصفية** | `COMPLETED` (محلياً) | مكون `FileDropZone` (سحب وإفلات)، وضع **`مقارنة متعددة (1:N)`** ومصفوفة **`All-to-All`**، محوّل `XML`/`TXT` للقراءة فقط، استخراج ومقارنة البيانات الوصفية للمصنفات (التنسيقات، التعليقات، الأسماء المعرّفة، VBA للقراءة فقط دون تنفيذ)، تصدير **CSV** / **JSON** / **Email (`mailto:`)**. |
 
+| **تعميم `FileDropZone` وعزل الإصدارات** | `COMPLETED` (محلياً) | إضافة `useActiveRevisionId` / `setActiveRevisionId` في `active-project.ts`، ربط `scopeRowsByTenderAndRevision` في `boq.tsx` و`price-analysis.tsx` و`financial.tsx`، وتعميم `FileDropZone` على جميع المواضع الـ10 المتبقية خارج `/boq-revision-compare` ودعم `accept="*"`. |
+
 ## نتائج التحقق الحالية (V2.0)
 - `npx.cmd tsc --noEmit`: نجاح (0 أخطاء).
 - `npm.cmd test`: `40 passed | 1 skipped (41)` ملفات اختبار، `231 passed | 1 skipped (232)` اختباراً.
 - `npm.cmd run build`: نجاح كامل (يتضمن `compare.worker` و`exceljs`).
 
-## ما بقي (اختياري / خارجي)
-1. تعميم مكون `FileDropZone` على باقي مواضع `input type="file"` خارج `/boq-revision-compare` (10 ملفات متبقية).
-2. ربط `scopeRowsByTenderAndRevision` مباشرة داخل `boq.tsx` و`price-analysis.tsx` و`financial.tsx`.
-3. إجراء مقارنة مرجعية يدوية على عينات مصطنعة مع **xlCompare** وتوثيق النتائج.
-4. تكامل Git/SVN/Perforce CLI (Pro) ونشر Cloudflare الإنتاجي ومواءمة `supabase/config.toml` مع `djvoyybkeolnenrpklie`.
+## ما بقي (خارجي / اختياري)
+1. إجراء مقارنة مرجعية يدوية على عينات مصطنعة مع **xlCompare** واختبار E2E على مشروع فعلي.
+2. تكامل Git/SVN/Perforce CLI (Pro) ونشر Cloudflare الإنتاجي ومواءمة `supabase/config.toml` مع `djvoyybkeolnenrpklie`.
+3. (اختياري) تعميم `scopeRowsByTenderAndRevision` على الشاشات الثانوية الـ5 (`reports.tsx`، `pricing-intelligence.tsx`، `enterprise-hub.tsx`، `tender-assurance.tsx`، `ai-assistant.tsx`).
