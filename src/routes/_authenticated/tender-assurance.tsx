@@ -29,8 +29,8 @@ import {
 import { toast } from "sonner";
 import * as XLSX from "xlsx";
 import { estimationClient } from "@/lib/estimation-client";
-import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { resolveBoqItemPricing, roundTo, type MarkupSettings, type ResourceCostInput } from "@/lib/estimation-calc";
 import { fmtSAR } from "@/lib/format";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
@@ -73,6 +73,7 @@ export const Route = createFileRoute("/_authenticated/tender-assurance")({
 function TenderAssurancePage() {
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
   const qc = useQueryClient();
 
   useRegisterPageActions({
@@ -180,9 +181,18 @@ function TenderAssurancePage() {
     },
   });
 
-  const boqItems = useMemo(() => scopeRowsByTender(allBoq as any[], activeTenderId) as BoqRow[], [allBoq, activeTenderId]);
-  const paItems = useMemo(() => scopeRowsByTender(allPa, activeTenderId), [allPa, activeTenderId]);
-  const markups = useMemo(() => scopeRowsByTender(allMarkups, activeTenderId), [allMarkups, activeTenderId]);
+  const boqItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allBoq as any[], activeTenderId, activeRevisionId) as BoqRow[],
+    [allBoq, activeTenderId, activeRevisionId],
+  );
+  const paItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allPa, activeTenderId, activeRevisionId),
+    [allPa, activeTenderId, activeRevisionId],
+  );
+  const markups = useMemo(
+    () => scopeRowsByTenderAndRevision(allMarkups, activeTenderId, activeRevisionId),
+    [allMarkups, activeTenderId, activeRevisionId],
+  );
   const holds = useMemo(() => {
     const map = new Map<string, TenderHoldRecord>();
     for (const h of dbHolds) map.set(h.id, h);

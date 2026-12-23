@@ -5,8 +5,8 @@ import { toast } from "sonner";
 import { buildPricingSnapshot } from "@/lib/pricing-intelligence-engine";
 import type { MarkupSettings } from "@/lib/estimation-calc";
 import { estimationClient } from "@/lib/estimation-client";
-import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { fmtSAR } from "@/lib/format";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -55,6 +55,7 @@ export const Route = createFileRoute("/_authenticated/enterprise-hub")({
 function EnterpriseHubPage() {
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
   const qc = useQueryClient();
 
   // Phase 3: Crews & Productivity
@@ -175,21 +176,21 @@ function EnterpriseHubPage() {
   });
 
   const boqItems = useMemo(
-    () => scopeRowsByTender(allBoqItems as any[], activeTenderId).filter((b: any) => !b.is_group),
-    [allBoqItems, activeTenderId],
+    () => scopeRowsByTenderAndRevision(allBoqItems as any[], activeTenderId, activeRevisionId).filter((b: any) => !b.is_group),
+    [allBoqItems, activeTenderId, activeRevisionId],
   );
 
   const projectSnapshot = useMemo(() => {
     if (!projectId || boqItems.length === 0) return null;
     const paMap = new Map<string, any[]>();
-    for (const p of scopeRowsByTender(allPaItems as any[], activeTenderId)) {
+    for (const p of scopeRowsByTenderAndRevision(allPaItems as any[], activeTenderId, activeRevisionId)) {
       if (!p.boq_item_id) continue;
       const list = paMap.get(p.boq_item_id) ?? [];
       list.push(p);
       paMap.set(p.boq_item_id, list);
     }
     const mkMap = new Map<string, MarkupSettings>();
-    for (const m of scopeRowsByTender(allMarkups as any[], activeTenderId)) {
+    for (const m of scopeRowsByTenderAndRevision(allMarkups as any[], activeTenderId, activeRevisionId)) {
       if (m.boq_item_id) mkMap.set(m.boq_item_id, m as MarkupSettings);
     }
     return buildPricingSnapshot({
@@ -199,7 +200,7 @@ function EnterpriseHubPage() {
       paItemsByItemId: paMap,
       markupsByItemId: mkMap,
     });
-  }, [projectId, activeTenderId, boqItems, allPaItems, allMarkups]);
+  }, [projectId, activeTenderId, activeRevisionId, boqItems, allPaItems, allMarkups]);
 
   useEffect(() => {
     if (!projectSnapshot) return;
