@@ -3,8 +3,8 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { estimationClient } from "@/lib/estimation-client";
-import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import { fmtSAR } from "@/lib/format";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -73,6 +73,7 @@ export const Route = createFileRoute("/_authenticated/pricing-intelligence")({
 function PricingIntelligencePage() {
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
 
   const [paretoPerspective, setParetoPerspective] = useState<ParetoPerspective>("items");
   const [sensitivityMode, setSensitivityMode] = useState<SensitivityMode>("fixed_selling_price");
@@ -171,16 +172,16 @@ function PricingIntelligencePage() {
   });
 
   const boqItems = useMemo(
-    () => scopeRowsByTender(allBoqItems as any[], activeTenderId),
-    [allBoqItems, activeTenderId],
+    () => scopeRowsByTenderAndRevision(allBoqItems as any[], activeTenderId, activeRevisionId),
+    [allBoqItems, activeTenderId, activeRevisionId],
   );
   const paItems = useMemo(
-    () => scopeRowsByTender(allPaItems as any[], activeTenderId),
-    [allPaItems, activeTenderId],
+    () => scopeRowsByTenderAndRevision(allPaItems as any[], activeTenderId, activeRevisionId),
+    [allPaItems, activeTenderId, activeRevisionId],
   );
   const markups = useMemo(
-    () => scopeRowsByTender(allMarkups as any[], activeTenderId),
-    [allMarkups, activeTenderId],
+    () => scopeRowsByTenderAndRevision(allMarkups as any[], activeTenderId, activeRevisionId),
+    [allMarkups, activeTenderId, activeRevisionId],
   );
 
   const snapshot = useMemo(() => {

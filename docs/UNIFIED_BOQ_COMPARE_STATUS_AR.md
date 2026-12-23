@@ -12,14 +12,14 @@
 | **الرابعة B — المقارنة الثلاثية** | `COMPLETED` (بمصادر حقيقية) | تم استبدال البيانات الثابتة بمدخلات فعلية لكل فرع (**A الأصل / B الشركة / C المالك**) عبر رفع ملف أو لصق، مع زر مثال صريح منفصل. |
 | **V2.0 — المقارنة متعددة الملفات والبيانات الوصفية** | `COMPLETED` (محلياً) | مكون `FileDropZone` (سحب وإفلات)، وضع **`مقارنة متعددة (1:N)`** ومصفوفة **`All-to-All`**، محوّل `XML`/`TXT` للقراءة فقط، استخراج ومقارنة البيانات الوصفية للمصنفات (التنسيقات، التعليقات، الأسماء المعرّفة، VBA للقراءة فقط دون تنفيذ)، تصدير **CSV** / **JSON** / **Email (`mailto:`)**. |
 
-| **تعميم `FileDropZone` وعزل الإصدارات** | `COMPLETED` (محلياً) | إضافة `useActiveRevisionId` / `setActiveRevisionId` في `active-project.ts`، ربط `scopeRowsByTenderAndRevision` في `boq.tsx` و`price-analysis.tsx` و`financial.tsx`، وتعميم `FileDropZone` على جميع المواضع الـ10 المتبقية خارج `/boq-revision-compare` ودعم `accept="*"`. |
+| **تعميم `FileDropZone` وعزل الإصدارات** | `COMPLETED` (محلياً) | إضافة `useActiveRevisionId` / `setActiveRevisionId` في `active-project.ts`، ربط `scopeRowsByTenderAndRevision` في جميع الشاشات الـ8 (`boq.tsx`، `price-analysis.tsx`، `financial.tsx`، `reports.tsx`، `pricing-intelligence.tsx`، `enterprise-hub.tsx`، `tender-assurance.tsx`، `ai-assistant.tsx`)، وتعميم `FileDropZone` على جميع المواضع الـ10 المتبقية خارج `/boq-revision-compare`. |
+| **أداة `CLI` ومواءمة `Supabase`** | `COMPLETED` (محلياً) | إضافة [taqdiri-compare-cli.mjs](file:///c:/A.Elgazar/github/build-wise-saudi-c6191d02-1/scripts/taqdiri-compare-cli.mjs) + [TAQDIRI_COMPARE_CLI_AR.md](file:///c:/A.Elgazar/github/build-wise-saudi-c6191d02-1/docs/TAQDIRI_COMPARE_CLI_AR.md) لتكامل `Git` / `SVN` / `Perforce`، ومواءمة `supabase/config.toml` مع `djvoyybkeolnenrpklie`. |
 
 ## نتائج التحقق الحالية (V2.0)
 - `npx.cmd tsc --noEmit`: نجاح (0 أخطاء).
 - `npm.cmd test`: `40 passed | 1 skipped (41)` ملفات اختبار، `231 passed | 1 skipped (232)` اختباراً.
 - `npm.cmd run build`: نجاح كامل (يتضمن `compare.worker` و`exceljs`).
 
-## ما بقي (خارجي / اختياري)
-1. إجراء مقارنة مرجعية يدوية على عينات مصطنعة مع **xlCompare** واختبار E2E على مشروع فعلي.
-2. تكامل Git/SVN/Perforce CLI (Pro) ونشر Cloudflare الإنتاجي ومواءمة `supabase/config.toml` مع `djvoyybkeolnenrpklie`.
-3. (اختياري) تعميم `scopeRowsByTenderAndRevision` على الشاشات الثانوية الـ5 (`reports.tsx`، `pricing-intelligence.tsx`، `enterprise-hub.tsx`، `tender-assurance.tsx`، `ai-assistant.tsx`).
+## ما بقي (خارجي يتطلب تدخلاً مباشراً)
+1. مقارنة مرجعية يدوية على عينات مصطنعة مع برنامج **xlCompare** المكتبي واختبار E2E على مشروع عميل فعلي.
+2. النشر الإنتاجي على **Cloudflare Workers** بعد اعتمادك المباشر.

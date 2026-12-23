@@ -4,8 +4,8 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { estimationClient } from "@/lib/estimation-client";
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalDevelopment } from "@/lib/local-development";
-import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
-import { scopeRowsByTender } from "@/lib/tender-pricing-scope";
+import { useActiveProjectId, useActiveRevisionId, useActiveTenderId } from "@/lib/active-project";
+import { scopeRowsByTenderAndRevision } from "@/lib/tender-pricing-scope";
 import {
   askAiEstimationServer,
   checkAiProviderHealthServer,
@@ -86,6 +86,7 @@ function AiAssistantPage() {
   const qc = useQueryClient();
   const projectId = useActiveProjectId();
   const activeTenderId = useActiveTenderId();
+  const activeRevisionId = useActiveRevisionId();
   const [creatingComparison, setCreatingComparison] = useState(false);
   const [input, setInput] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -164,8 +165,14 @@ function AiAssistantPage() {
     },
   });
 
-  const boqItems = useMemo(() => scopeRowsByTender(allBoqItems as any[], activeTenderId), [allBoqItems, activeTenderId]);
-  const paItems = useMemo(() => scopeRowsByTender(allPaItems as any[], activeTenderId), [allPaItems, activeTenderId]);
+  const boqItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allBoqItems as any[], activeTenderId, activeRevisionId),
+    [allBoqItems, activeTenderId, activeRevisionId],
+  );
+  const paItems = useMemo(
+    () => scopeRowsByTenderAndRevision(allPaItems as any[], activeTenderId, activeRevisionId),
+    [allPaItems, activeTenderId, activeRevisionId],
+  );
 
   const { data: projectQuotes = [] } = useQuery({
     queryKey: ["ai_quotes", projectId],
