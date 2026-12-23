@@ -70,7 +70,7 @@ type SidebarProject = {
 const SECONDARY_NAV_ITEMS = [
   { to: "/boq", translationKey: "nav.boq", defaultLabel: "جدول الكميات", icon: Calculator },
   { to: "/boq-revisions", translationKey: "nav.boqRevisions", defaultLabel: "إصدارات المقايسة", icon: FolderKanban },
-  { to: "/boq-revision-compare", translationKey: "nav.boqRevisionCompare", defaultLabel: "مقارنة الإصدارات", icon: BarChart3 },
+  { to: "/boq-revision-compare", translationKey: "nav.boqRevisionCompare", defaultLabel: "مركز مقارنة الملفات", icon: BarChart3 },
   { to: "/price-analysis", translationKey: "nav.priceAnalysis", defaultLabel: "تحليل الأسعار", icon: TrendingUp },
   { to: "/tender-assurance", translationKey: "nav.tenderAssurance", defaultLabel: "جاهزية العطاء والتعليقات", icon: ShieldCheck },
   { to: "/financial", translationKey: "nav.financial", defaultLabel: "المراجعة المالية", icon: ShieldCheck },

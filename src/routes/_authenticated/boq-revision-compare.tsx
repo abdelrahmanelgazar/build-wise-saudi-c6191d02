@@ -1,398 +1,1019 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  ClipboardPaste,
+  Columns2,
+  Copy,
   Download,
+  FileSpreadsheet,
+  Filter,
   GitBranch,
   GitCompare,
-  ShieldCheck,
+  Layers,
+  Maximize2,
+  Minimize2,
+  Play,
+  Rows3,
+  Scissors,
+  Sparkles,
+  Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { fmtSAR } from "@/lib/format";
+import { useActiveProjectId, useActiveTenderId } from "@/lib/active-project";
+import { estimationClient } from "@/lib/estimation-client";
+import {
+  listSupabaseBoqRevisions,
+  loadSupabaseRevisionWithItems,
+  type BoqRevisionRecord,
+} from "@/lib/boq-revisions";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  BoqRevisionStore,
-  buildInternalComparisonSummary,
-  buildOwnerAllowlistedExport,
-  type BoqDiffTag,
-} from "@/lib/boq-revisions";
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DEFAULT_COMPARE_CONFIG,
+  autoMapColumns,
+  buildDiffTsv,
+  compareThreeWayRows,
+  deduplicateSheet,
+  downloadHtmlDiffReport,
+  exportStyledExcelReport,
+  parsePastedTextToWorkbook,
+  parseWorkbookArrayBuffer,
+  removeEmptyRows,
+  revisionToCanonicalWorkbook,
+  runCompareEngine,
+  sheetToTsv,
+  sortSheetByColumn,
+  suggestMergeDecision,
+  trimSheetWhitespace,
+  type CanonicalWorkbook,
+  type CompareConfig,
+  type CompareMode,
+  type CompareResult,
+  type DiffGroup,
+  type FormulaCompareMode,
+  type MergeIdentityDecision,
+} from "@/modules/boq-compare";
 
 export const Route = createFileRoute("/_authenticated/boq-revision-compare")({
   head: () => ({
-    meta: [{ title: "مقارنة إصدارات المقايسة — تقديري | BOQ Compare" }],
+    meta: [{ title: "مركز مقارنة الملفات والمقايسات — تقديري | Compare Center" }],
   }),
-  component: BoqRevisionComparePage,
+  component: UnifiedCompareCenterPage,
 });
 
-const TAG_LABELS: Record<BoqDiffTag, string> = {
-  unchanged: "دون تغيير",
-  description_changed: "تغير وصف",
-  description_en_changed: "تغير وصف إنجليزي",
-  spec_changed: "تغير فني",
-  scope_boundary_changed: "تغير نطاق التوريد",
-  general_condition_changed: "تغير شرط عام",
-  unit_changed: "تغير وحدة",
-  unit_converted: "وحدة محوّلة",
-  quantity_changed: "تغير كمية",
-  price_changed: "تغير سعر",
-  pricing_method_changed: "تغير طريقة التسعير",
-  analysis_changed: "تغير تحليل",
-  supplier_changed: "تغير مورد",
-  markup_changed: "تغير تحميلات/ربح",
-  section_moved: "انتقل لقسم آخر",
-  renumbered: "إعادة ترقيم",
-  added: "بند جديد",
-  deleted: "بند محذوف",
-  zero_quantity: "كمية صفرية",
-  unpriced: "غير مسعّر",
-  included_in_other: "مشمول في بند آخر",
-  optional_item: "بند اختياري",
-  ambiguous_match: "مطابقة ملتبسة",
-  needs_review: "يحتاج مراجعة",
+const MODE_OPTIONS: Array<{ key: CompareMode; label: string }> = [
+  { key: "file_vs_file", label: "ملفان محليان" },
+  { key: "project_vs_file", label: "إصدار وملحق" },
+  { key: "revision_vs_revision", label: "إصداران REV" },
+  { key: "three_way", label: "مقارنة ثلاثية" },
+];
+
+const STATUS_META: Record<DiffGroup["status"], { label: string; badge: string; rowCls: string }> = {
+  unchanged: { label: "مطابق", badge: "bg-muted text-muted-foreground", rowCls: "" },
+  added: { label: "مضاف", badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400", rowCls: "bg-emerald-500/5" },
+  deleted: { label: "محذوف", badge: "bg-rose-500/15 text-rose-700 dark:text-rose-400", rowCls: "bg-rose-500/5" },
+  modified: { label: "معدّل", badge: "bg-amber-500/15 text-amber-700 dark:text-amber-400", rowCls: "bg-amber-500/5" },
+  formula_changed: { label: "معادلة معدّلة", badge: "bg-purple-500/15 text-purple-700 dark:text-purple-400", rowCls: "bg-purple-500/5" },
+  moved: { label: "منقول", badge: "bg-sky-500/15 text-sky-700 dark:text-sky-400", rowCls: "bg-sky-500/5" },
+  ambiguous: { label: "ملتبس", badge: "bg-amber-600/20 text-amber-800 dark:text-amber-300", rowCls: "bg-amber-500/10" },
+  conflict: { label: "تعارض", badge: "bg-destructive/20 text-destructive", rowCls: "bg-destructive/10" },
 };
 
-function createDemoComparison() {
-  const store = new BoqRevisionStore();
-  const rev0 = store.createBaselineRevision({
-    workspaceId: "demo-ws",
-    projectId: "demo-project",
-    tenderId: null,
-    actorId: "engineer-1",
-    items: [
-      {
-        itemCode: "03-01-01",
-        section: "الخرسانة",
-        descriptionAr: "توريد وصب خرسانة C35 بسماكة 20 سم",
-        unit: "m3",
-        quantity: 200,
-        unitPrice: 480,
-        directUnitCost: 390,
-      },
-      {
-        itemCode: "03-02-01",
-        section: "الحديد",
-        descriptionAr: "توريد وتركيب حديد تسليح",
-        unit: "ton",
-        quantity: 100,
-        unitPrice: 2800,
-        directUnitCost: 2450,
-      },
-      {
-        itemCode: "03-03-01",
-        section: "ملاحق",
-        descriptionAr: "بند محذوف في المراجعة الثانية",
-        unit: "no",
-        quantity: 10,
-        unitPrice: 3600,
-        directUnitCost: 3000,
-      },
-    ],
-  });
-  const rev1 = store.createRevision({
-    sourceRevisionId: rev0.id,
-    mode: "reprice_same",
-    reason: "تعديل المالك REV.01 ومراجعة الأسعار",
-    actorId: "engineer-1",
-    actorWorkspaceId: "demo-ws",
-    operationId: "demo-op-1",
-  });
-  // Apply reference §5 iron case (100 @ 2,800 -> 120 @ 2,700 = +56,000 qty, -12,000 price, +44,000 net)
-  store.updateDraftItem({
-    revisionId: rev1.id,
-    itemCode: "03-02-01",
-    patch: { quantity: 120, unitPrice: 2700 },
-    actorId: "engineer-1",
-    actorWorkspaceId: "demo-ws",
-  });
-  // Apply reference §4.2 concrete technical change (C35 20cm -> C40 25cm owner-supplied)
-  store.updateDraftItem({
-    revisionId: rev1.id,
-    itemCode: "03-01-01",
-    patch: { descriptionAr: "صب خرسانة C40 بسماكة 25 سم والخرسانة مقدمة من المالك" },
-    actorId: "engineer-1",
-    actorWorkspaceId: "demo-ws",
-  });
-  return { store, rev0, rev1: store.getRevision(rev1.id)! };
-}
+const EXAMPLE_LEFT_TSV = [
+  "رقم البند\tبيان الأعمال\tالوحدة\tالكمية\tسعر الوحدة\tالإجمالي",
+  "03.01.01\tتوريد وصب خرسانة مسلحة C35 بسماكة 20 سم\tm3\t500\t350\t175000",
+  "03.02.01\tتوريد وتركيب حديد تسليح عالي المقاومة\tton\t100\t2800\t280000",
+  "03.03.01\tتوريد وتركيب مظلة سيارات\tno\t1\t36000\t36000",
+].join("\n");
 
-function downloadJson(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
+const EXAMPLE_RIGHT_TSV = [
+  "رقم البند\tبيان الأعمال\tالوحدة\tالكمية\tسعر الوحدة\tالإجمالي",
+  "03.01.01\tتوريد وصب خرسانة مسلحة C40 بسماكة 25 سم\tm3\t650\t375\t243750",
+  "03.02.01\tتوريد وتركيب حديد تسليح عالي المقاومة\tton\t120\t2700\t324000",
+  "03.04.01\tلوحة تحكم كهربائية رئيسية\tno\t1\t10000\t10000",
+].join("\n");
 
-function loadActiveComparison() {
-  if (typeof window !== "undefined") {
+function UnifiedCompareCenterPage() {
+  const activeProjectId = useActiveProjectId();
+  const activeTenderId = useActiveTenderId() || null;
+  const [mode, setMode] = useState<CompareMode>("file_vs_file");
+  const [dbRevisions, setDbRevisions] = useState<BoqRevisionRecord[]>([]);
+  const [selectedBaseRevId, setSelectedBaseRevId] = useState<string>("");
+  const [selectedNewRevId, setSelectedNewRevId] = useState<string>("");
+  const [approvingAddendum, setApprovingAddendum] = useState(false);
+  const [threeWayBaseWb, setThreeWayBaseWb] = useState<CanonicalWorkbook | null>(null);
+  const [threeWayCompanyWb, setThreeWayCompanyWb] = useState<CanonicalWorkbook | null>(null);
+  const [threeWayOwnerWb, setThreeWayOwnerWb] = useState<CanonicalWorkbook | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const [leftWb, setLeftWb] = useState<CanonicalWorkbook | null>(null);
+  const [rightWb, setRightWb] = useState<CanonicalWorkbook | null>(null);
+  const [leftSheetName, setLeftSheetName] = useState("");
+  const [rightSheetName, setRightSheetName] = useState("");
+  const [formulaMode, setFormulaMode] = useState<FormulaCompareMode>("r1c1");
+  const [keyColLeft, setKeyColLeft] = useState(0);
+  const [keyColRight, setKeyColRight] = useState(0);
+  const [result, setResult] = useState<CompareResult | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const [viewLayout, setViewLayout] = useState<"side_by_side" | "unified">("side_by_side");
+  const [statusFilter, setStatusFilter] = useState<DiffGroup["status"] | "all" | "diffs_only">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [pasteTarget, setPasteTarget] = useState<"left" | "right" | null>(null);
+  const [pasteText, setPasteText] = useState("");
+  const [decisions, setDecisions] = useState<Record<string, MergeIdentityDecision>>({});
+  const leftFileRef = useRef<HTMLInputElement | null>(null);
+  const rightFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Consume explicit launch from BOQ Import Excel dialog ONLY (never auto-load demo data!)
+  useEffect(() => {
     try {
       const raw = window.sessionStorage.getItem("taqdiri:pending_boq_compare");
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          fileName: string;
-          projectId: string;
-          tenderId: string | null;
-          baseItems: any[];
-          newItems: any[];
-        };
-        if (Array.isArray(parsed.newItems) && parsed.newItems.length > 0) {
-          const store = new BoqRevisionStore();
-          const rev0 = store.createBaselineRevision({
-            workspaceId: "demo-ws",
-            projectId: parsed.projectId || "active-project",
-            tenderId: parsed.tenderId || null,
-            actorId: "engineer-1",
-            reason: "المقايسة الحالية في المشروع",
-            items: parsed.baseItems,
-          });
-          const rev1 = store.createRevision({
-            sourceRevisionId: rev0.id,
-            mode: "owner_modified",
-            reason: `ملف Excel جديد: ${parsed.fileName}`,
-            ownerRef: parsed.fileName,
-            actorId: "engineer-1",
-            actorWorkspaceId: "demo-ws",
-            operationId: `excel-cmp-${Date.now()}`,
-            newOwnerItems: parsed.newItems,
-          });
-          return { store, rev0, rev1, sourceLabel: parsed.fileName };
-        }
-      }
+      if (!raw) return;
+      const payload = JSON.parse(raw) as {
+        fileName: string;
+        baseItems: Array<Record<string, any>>;
+        newItems: Array<Record<string, any>>;
+      };
+      if (!Array.isArray(payload.newItems) || payload.newItems.length === 0) return;
+
+      const toTsv = (items: Array<Record<string, any>>) => {
+        const hdr = "رقم البند\tبيان الأعمال\tالوحدة\tالكمية\tسعر الوحدة";
+        const body = items.map((r) =>
+          [
+            r["itemCode"] ?? "",
+            r["descriptionAr"] ?? "",
+            r["unit"] ?? "",
+            r["quantity"] ?? 0,
+            r["unitPrice"] ?? "",
+          ].join("\t"),
+        );
+        return [hdr, ...body].join("\n");
+      };
+
+      const lw = parsePastedTextToWorkbook({ text: toTsv(payload.baseItems), label: "المقايسة الحالية" });
+      const rw = parsePastedTextToWorkbook({ text: toTsv(payload.newItems), label: payload.fileName });
+      setMode("project_vs_file");
+      setLeftWb(lw);
+      setRightWb(rw);
+      setLeftSheetName(lw.sheets[0]?.name ?? "");
+      setRightSheetName(rw.sheets[0]?.name ?? "");
+      window.sessionStorage.removeItem("taqdiri:pending_boq_compare");
+      toast.success(`تم تحميل المقايسة الحالية مقابل «${payload.fileName}» للمقارنة.`);
     } catch {
-      // Fallback to reference demo comparison if session payload is malformed
+      window.sessionStorage.removeItem("taqdiri:pending_boq_compare");
+      toast.error("جلسة المقارنة المحفوظة تالفة أو غير مكتملة — اختر الملفات يدوياً للمتابعة.");
     }
-  }
-  return { ...createDemoComparison(), sourceLabel: null as string | null };
-}
+  }, []);
 
-function BoqRevisionComparePage() {
-  const demo = useMemo(() => loadActiveComparison(), []);
-  const [reversed, setReversed] = useState(false);
-  const [activeTab, setActiveTab] = useState("summary");
+  // Load real Supabase revisions when in revision_vs_revision mode
+  useEffect(() => {
+    if (mode !== "revision_vs_revision" || !activeProjectId) return;
+    let cancelled = false;
+    void listSupabaseBoqRevisions({ projectId: activeProjectId, tenderId: activeTenderId })
+      .then((list) => {
+        if (cancelled) return;
+        setDbRevisions(list);
+        if (list.length >= 2) {
+          setSelectedBaseRevId((prev) => prev || list[0]!.id);
+          setSelectedNewRevId((prev) => prev || list[list.length - 1]!.id);
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) toast.error(err?.message || "تعذر قراءة إصدارات المشروع");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, activeProjectId, activeTenderId]);
 
-  const baseRev = reversed ? demo.rev1 : demo.rev0;
-  const newRev = reversed ? demo.rev0 : demo.rev1;
+  const loadSelectedDbRevisions = async () => {
+    if (!selectedBaseRevId || !selectedNewRevId || selectedBaseRevId === selectedNewRevId) {
+      toast.error("اختر إصدارين مختلفين للمقارنة.");
+      return;
+    }
+    try {
+      const [b, n] = await Promise.all([
+        loadSupabaseRevisionWithItems(selectedBaseRevId),
+        loadSupabaseRevisionWithItems(selectedNewRevId),
+      ]);
+      if (!b || !n) {
+        toast.error("تعذر تحميل بنود أحد الإصدارين.");
+        return;
+      }
+      const lw = revisionToCanonicalWorkbook(b);
+      const rw = revisionToCanonicalWorkbook(n);
+      setLeftWb(lw);
+      setRightWb(rw);
+      setLeftSheetName(lw.sheets[0]?.name ?? "");
+      setRightSheetName(rw.sheets[0]?.name ?? "");
+      setResult(null);
+      toast.success(`تم تحميل ${b.revLabel} مقابل ${n.revLabel} من Supabase.`);
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر تحميل الإصدارين");
+    }
+  };
 
-  const cmp = useMemo(
-    () =>
-      demo.store.compareRevisions({
-        baseRevisionId: baseRev.id,
-        newRevisionId: newRev.id,
-        actorWorkspaceId: "demo-ws",
-      }),
-    [demo.store, baseRev.id, newRev.id],
+  const approveAddendumToNewRev = async () => {
+    if (!result || !leftWb?.revisionId) {
+      toast.error("اختر إصدار أساس حقيقي (`REV`) أولاً قبل اعتماد الملحق.");
+      return;
+    }
+    setApprovingAddendum(true);
+    try {
+      const decPayload = result.groups
+        .filter((g) => decisions[g.id] === "accept_new" || decisions[g.id] === "exclude_deleted")
+        .map((g) => ({
+          itemCode: g.keyValue,
+          action: decisions[g.id],
+        }));
+      const res = await (estimationClient as any).rpc("approve_boq_addendum", {
+        p_source_revision_id: leftWb.revisionId,
+        p_owner_ref: rightWb?.fileName ?? "Addendum",
+        p_reason: `اعتماد ملحق المالك (${rightWb?.fileName ?? "Excel"})`,
+        p_decisions: decPayload,
+        p_operation_id: `addendum-${Date.now()}`,
+      });
+      if (res?.error) throw res.error;
+      toast.success(`تم إنشاء الإصدار الجديد REV.${String(res.data?.revNo ?? "").padStart(2, "0")} دون المساس بالأصل.`);
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر اعتماد الملحق — تأكد من تطبيق ترحيل 000030.");
+    } finally {
+      setApprovingAddendum(false);
+    }
+  };
+
+  const leftSheet = useMemo(
+    () => leftWb?.sheets.find((s) => s.name === leftSheetName) ?? leftWb?.sheets[0] ?? null,
+    [leftWb, leftSheetName],
+  );
+  const rightSheet = useMemo(
+    () => rightWb?.sheets.find((s) => s.name === rightSheetName) ?? rightWb?.sheets[0] ?? null,
+    [rightWb, rightSheetName],
   );
 
-  const v = cmp.variance;
+  const handleFileUpload = async (side: "left" | "right", file: File | undefined) => {
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = parseWorkbookArrayBuffer({ buffer, fileName: file.name });
+      if (side === "left") {
+        setLeftWb(wb);
+        setLeftSheetName(wb.sheets[0]?.name ?? "");
+      } else {
+        setRightWb(wb);
+        setRightSheetName(wb.sheets[0]?.name ?? "");
+      }
+      setResult(null);
+      if (wb.rowLimitWarning) {
+        toast.warning(`تنبيه: الملف يحتوي على أكثر من 5,000 صف — تتم المعالجة محلياً بالكامل داخل المتصفح.`);
+      } else {
+        toast.success(`تمت قراءة «${file.name}» محلياً دون رفعه للخادم.`);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر قراءة الملف");
+    }
+  };
+
+  const applyPaste = () => {
+    if (!pasteTarget || !pasteText.trim()) return;
+    const wb = parsePastedTextToWorkbook({
+      text: pasteText,
+      label: pasteTarget === "left" ? "نطاق ملصق — الأصل" : "نطاق ملصق — الجديد",
+    });
+    if (pasteTarget === "left") {
+      setLeftWb(wb);
+      setLeftSheetName(wb.sheets[0]?.name ?? "");
+    } else {
+      setRightWb(wb);
+      setRightSheetName(wb.sheets[0]?.name ?? "");
+    }
+    setPasteTarget(null);
+    setPasteText("");
+    setResult(null);
+    toast.success("تم تحميل النطاق الملصق محلياً.");
+  };
+
+  const applyHygiene = (side: "left" | "right", action: "trim" | "empty" | "dedup" | "sort" | "copy") => {
+    const wb = side === "left" ? leftWb : rightWb;
+    const sh = side === "left" ? leftSheet : rightSheet;
+    if (!wb || !sh) return;
+    const keyIdx = side === "left" ? [keyColLeft] : [keyColRight];
+    let nextSheet = sh;
+    if (action === "trim") {
+      const r = trimSheetWhitespace(sh);
+      nextSheet = r.sheet;
+      toast.success(`تم تنظيف ${r.trimmedCells} خلية.`);
+    } else if (action === "empty") {
+      const r = removeEmptyRows(sh);
+      nextSheet = r.sheet;
+      toast.success(`تمت إزالة ${r.removedEmptyRows} صف فارغ.`);
+    } else if (action === "dedup") {
+      const r = deduplicateSheet(sh, keyIdx);
+      nextSheet = r.sheet;
+      toast.success(`تمت إزالة ${r.removedRows} صف مكرر بناءً على المفتاح المحدد.`);
+    } else if (action === "sort") {
+      nextSheet = sortSheetByColumn(sh, keyIdx[0] ?? 0, "asc");
+      toast.success("تم ترتيب الصفوف تصاعدياً مع حفظ الإحداثيات الأصلية.");
+    } else if (action === "copy") {
+      void navigator.clipboard.writeText(sheetToTsv(sh));
+      toast.success("تم نسخ الورقة إلى الحافظة.");
+      return;
+    }
+    const nextWb: CanonicalWorkbook = {
+      ...wb,
+      sheets: wb.sheets.map((s) => (s.name === sh.name ? nextSheet : s)),
+    };
+    if (side === "left") setLeftWb(nextWb);
+    else setRightWb(nextWb);
+    setResult(null);
+  };
+
+  const loadExplicitExample = () => {
+    const lw = parsePastedTextToWorkbook({ text: EXAMPLE_LEFT_TSV, label: "مثال_REV00.xlsx" });
+    const rw = parsePastedTextToWorkbook({ text: EXAMPLE_RIGHT_TSV, label: "مثال_REV01.xlsx" });
+    setLeftWb(lw);
+    setRightWb(rw);
+    setLeftSheetName(lw.sheets[0]?.name ?? "");
+    setRightSheetName(rw.sheets[0]?.name ?? "");
+    setResult(null);
+    toast.info("تم تحميل مثال تدريبي صريح (C35→C40 + الحديد +44,000 + إضافة وحذف).");
+  };
+
+  const runComparison = () => {
+    if (!leftWb || !rightWb || !leftSheet || !rightSheet) {
+      toast.error("اختر أو الصق الملفين أولاً.");
+      return;
+    }
+    setComparing(true);
+    try {
+      const mappings = autoMapColumns(leftSheet, rightSheet);
+      const config: CompareConfig = {
+        ...DEFAULT_COMPARE_CONFIG,
+        mode,
+        leftSheetName: leftSheet.name,
+        rightSheetName: rightSheet.name,
+        keyColIndicesLeft: [keyColLeft],
+        keyColIndicesRight: [keyColRight],
+        columnMappings: mappings,
+        formulaMode,
+      };
+      const jobId = `job-${Date.now()}`;
+      const finish = (res: CompareResult) => {
+        setResult(res);
+        setStatusFilter("all");
+        setSelectedGroupId(res.groups.find((g) => g.status !== "unchanged")?.id ?? null);
+        const initDec: Record<string, MergeIdentityDecision> = {};
+        for (const g of res.groups) initDec[g.id] = suggestMergeDecision(g);
+        setDecisions(initDec);
+        setComparing(false);
+        toast.success(`اكتملت المقارنة في ${res.elapsedMs} مللي ثانية (${res.counters.totalGroups} مجموعة).`);
+      };
+
+      // Use dedicated Web Worker for large sheets (>= 500 rows) to keep UI responsive
+      const useWorker =
+        typeof Worker !== "undefined" &&
+        (leftSheet.rowCount >= 500 || rightSheet.rowCount >= 500);
+      if (useWorker) {
+        try {
+          workerRef.current?.terminate();
+          const w = new Worker(
+            new URL("../../modules/boq-compare/workers/compare.worker.ts", import.meta.url),
+            { type: "module" },
+          );
+          workerRef.current = w;
+          w.onmessage = (ev: MessageEvent<{ type: string; result?: CompareResult; error?: string }>) => {
+            if (ev.data.type === "done" && ev.data.result) finish(ev.data.result);
+            else if (ev.data.type === "error") {
+              setComparing(false);
+              toast.error(ev.data.error || "تعذر تنفيذ المقارنة في الخلفية");
+            }
+          };
+          w.onerror = () => {
+            // Safe fallback to main thread if worker bundling fails
+            finish(runCompareEngine({ leftWorkbook: leftWb, rightWorkbook: rightWb, config, jobId }));
+          };
+          w.postMessage({ type: "compare", jobId, leftWorkbook: leftWb, rightWorkbook: rightWb, config });
+          return;
+        } catch {
+          // Fall back cleanly to synchronous engine
+        }
+      }
+      finish(runCompareEngine({ leftWorkbook: leftWb, rightWorkbook: rightWb, config, jobId }));
+    } catch (err: any) {
+      setComparing(false);
+      toast.error(err?.message || "تعذر تنفيذ المقارنة");
+    }
+  };
+
+  const reverseSides = () => {
+    const tmpWb = leftWb;
+    const tmpSh = leftSheetName;
+    const tmpKey = keyColLeft;
+    setLeftWb(rightWb);
+    setRightWb(tmpWb);
+    setLeftSheetName(rightSheetName);
+    setRightSheetName(tmpSh);
+    setKeyColLeft(keyColRight);
+    setKeyColRight(tmpKey);
+    setResult(null);
+  };
+
+  const filteredGroups = useMemo(() => {
+    if (!result) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return result.groups.filter((g) => {
+      if (statusFilter === "diffs_only" && g.status === "unchanged") return false;
+      if (statusFilter !== "all" && statusFilter !== "diffs_only" && g.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        g.keyValue.toLowerCase().includes(q) ||
+        g.tags.some((t) => t.toLowerCase().includes(q)) ||
+        Object.values(g.leftRow?.cells ?? {}).some((c) => c.displayText.toLowerCase().includes(q)) ||
+        Object.values(g.rightRow?.cells ?? {}).some((c) => c.displayText.toLowerCase().includes(q))
+      );
+    });
+  }, [result, statusFilter, searchQuery]);
+
+  const activeGroup = useMemo(
+    () => result?.groups.find((g) => g.id === selectedGroupId) ?? filteredGroups[0] ?? null,
+    [result, selectedGroupId, filteredGroups],
+  );
+
+  const threeWayPreview = useMemo(() => {
+    if (mode !== "three_way" || !threeWayBaseWb || !threeWayCompanyWb || !threeWayOwnerWb) {
+      return [];
+    }
+    const toRows = (wb: CanonicalWorkbook) =>
+      (wb.sheets[0]?.rows ?? []).map((r) => ({
+        key: String(r.cells[0]?.rawValue ?? "").trim(),
+        description: String(r.cells[1]?.rawValue ?? ""),
+        value: (r.cells[4]?.rawValue ?? r.cells[3]?.rawValue ?? null) as number | string | null,
+      }));
+    return compareThreeWayRows({
+      baseRows: toRows(threeWayBaseWb),
+      companyRows: toRows(threeWayCompanyWb),
+      ownerRows: toRows(threeWayOwnerWb),
+    });
+  }, [mode, threeWayBaseWb, threeWayCompanyWb, threeWayOwnerWb]);
 
   return (
-    <div className="space-y-4 p-4 md:p-6">
+    <div className={cn("space-y-4 p-4 md:p-6", fullscreen && "fixed inset-0 z-50 bg-background overflow-auto")}>
+      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
             <GitCompare className="h-5 w-5 text-primary" />
-            مقارنة إصدارات المقايسة ({cmp.baseRevLabel} ← {cmp.newRevLabel})
+            مركز مقارنة الملفات | Compare &amp; Merge
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            تفسير الفروق المالية باتجاه (الجديد − القديم) وفصل الهوية الفنية عن صلاحية نقل السعر.
+            معالجة محلية بالكامل داخل المتصفح (Excel / XLSM / XLS / CSV / لصق) — لا تُرفع ملفاتك للخادم في وضع المقارنة المحلية.
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Button variant="outline" size="sm" onClick={() => setReversed((r) => !r)}>
-            <ArrowLeftRight className="h-4 w-4 ms-1" />
-            عكس الطرفين
+          <Button variant="outline" size="sm" onClick={loadExplicitExample}>
+            <Sparkles className="h-3.5 w-3.5 ms-1" />
+            جرّب مثالاً
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              downloadJson(
-                `owner-export-${newRev.revLabel}.json`,
-                buildOwnerAllowlistedExport(newRev),
-              );
-              toast.success("تم تصدير نسخة المالك المنقاة (خالية من التكلفة والربح والمعادلات).");
-            }}
-          >
-            <ShieldCheck className="h-4 w-4 ms-1 text-emerald-600" />
-            تصدير المالك الآمن
+          <Button variant="ghost" size="sm" onClick={() => setFullscreen((v) => !v)}>
+            {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </Button>
-          <Button
-            size="sm"
-            onClick={() => {
-              downloadJson(
-                `internal-compare-${cmp.baseRevLabel}-vs-${cmp.newRevLabel}.json`,
-                buildInternalComparisonSummary(cmp),
-              );
-              toast.success("تم تصدير تقرير المقارنة الداخلي.");
-            }}
-          >
-            <Download className="h-4 w-4 ms-1" />
-            تقرير داخلي
-          </Button>
-          <Button asChild variant="ghost" size="sm">
+          <Button asChild variant="outline" size="sm">
             <Link to="/boq-revisions">
-              <GitBranch className="h-4 w-4 ms-1" />
-              السجل
+              <GitBranch className="h-3.5 w-3.5 ms-1" />
+              سجل الإصدارات
             </Link>
           </Button>
         </div>
       </div>
 
-      {/* Reconciliation Banner */}
-      <Card className={v.reconciled ? "border-emerald-500/40 bg-emerald-500/5" : "border-amber-500/40 bg-amber-500/5"}>
-        <CardContent className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
-            {v.reconciled ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-            ) : (
-              <AlertTriangle className="h-4 w-4 text-amber-600" />
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap gap-1.5 border-b pb-2">
+        {MODE_OPTIONS.map((m) => (
+          <button
+            key={m.key}
+            type="button"
+            onClick={() => setMode(m.key)}
+            className={cn(
+              "px-3 py-1.5 rounded text-xs font-medium transition-colors",
+              mode === m.key
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted/40 text-muted-foreground hover:bg-muted",
             )}
-            <span className="font-semibold">
-              {v.reconciled
-                ? "فحص الإقفال المالي متطابق حتى الهللة"
-                : `يوجد فرق غير مفسر: ${fmtSAR(v.residual)}`}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {v.isPartial ? <Badge variant="destructive">مقارنة جزئية</Badge> : null}
-            <span className="font-mono text-muted-foreground">
-              غير مسعّر: {v.unpricedCount} · ملتبس: {v.ambiguousCount}
-            </span>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Top Waterfall Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
-        <Card><CardContent className="p-3"><div className="text-muted-foreground">الإجمالي المرجعي</div><div className="text-base font-bold font-mono">{fmtSAR(v.baseTotal)}</div></CardContent></Card>
-        <Card><CardContent className="p-3"><div className="text-muted-foreground">أثر الكمية</div><div className="text-base font-bold font-mono text-sky-600">{v.quantityImpact >= 0 ? "+" : ""}{fmtSAR(v.quantityImpact)}</div></CardContent></Card>
-        <Card><CardContent className="p-3"><div className="text-muted-foreground">أثر السعر</div><div className="text-base font-bold font-mono text-amber-600">{v.priceImpact >= 0 ? "+" : ""}{fmtSAR(v.priceImpact)}</div></CardContent></Card>
-        <Card><CardContent className="p-3"><div className="text-muted-foreground">تغير النطاق / الإضافة</div><div className="text-base font-bold font-mono">{fmtSAR(v.scopeChangeImpact + v.additionImpact + v.deletionImpact)}</div></CardContent></Card>
-        <Card><CardContent className="p-3"><div className="text-muted-foreground">صافي الفرق ({cmp.newRevLabel})</div><div className="text-base font-bold font-mono text-primary">{v.netVariance >= 0 ? "+" : ""}{fmtSAR(v.netVariance)}</div></CardContent></Card>
+          >
+            {m.label}
+          </button>
+        ))}
       </div>
 
-      {/* 7 Comparison Tabs */}
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-3">
-        <TabsList className="flex flex-wrap h-auto gap-1">
-          <TabsTrigger value="summary">الملخص</TabsTrigger>
-          <TabsTrigger value="items">البنود والتوصيف</TabsTrigger>
-          <TabsTrigger value="analysis">التحليل التفصيلي</TabsTrigger>
-          <TabsTrigger value="resources">الموارد والعروض</TabsTrigger>
-          <TabsTrigger value="drivers">أسباب التغير</TabsTrigger>
-          <TabsTrigger value="markups">التحميلات والربحية</TabsTrigger>
-          <TabsTrigger value="files">الملفات والقرارات</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="summary">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm">المقارنة الإجمالية (Waterfall)</CardTitle>
-              <CardDescription className="text-xs">كل بند يفسر مرة واحدة فقط دون ازدواج بين أثر الكمية والسعر والإضافة والحذف.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-2 text-xs font-mono">
-              <div className="flex justify-between border-b pb-1"><span>الأساس ({cmp.baseRevLabel})</span><span>{fmtSAR(v.baseTotal)}</span></div>
-              <div className="flex justify-between"><span>+ أثر الكمية (Q1 − Q0) × P0</span><span>{fmtSAR(v.quantityImpact)}</span></div>
-              <div className="flex justify-between"><span>+ أثر السعر Q1 × (P1 − P0)</span><span>{fmtSAR(v.priceImpact)}</span></div>
-              <div className="flex justify-between"><span>+ الإضافات</span><span>{fmtSAR(v.additionImpact)}</span></div>
-              <div className="flex justify-between"><span>+ المحذوفات</span><span>{fmtSAR(v.deletionImpact)}</span></div>
-              <div className="flex justify-between"><span>+ تغير النطاق الفني</span><span>{fmtSAR(v.scopeChangeImpact)}</span></div>
-              <div className="flex justify-between"><span>+ تسوية التقريب</span><span>{fmtSAR(v.roundingAdjustment)}</span></div>
-              <div className="flex justify-between border-t pt-2 font-bold text-primary"><span>= الجديد ({cmp.newRevLabel})</span><span>{fmtSAR(v.newTotal)}</span></div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="items">
-          <Card>
-            <CardContent className="p-0 overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/40 border-b">
-                  <tr>
-                    <th className="p-2 text-start">البند</th>
-                    <th className="p-2 text-start">المرجعي ({cmp.baseRevLabel})</th>
-                    <th className="p-2 text-start">الجديد ({cmp.newRevLabel})</th>
-                    <th className="p-2 text-start">الوسوم المتعددة</th>
-                    <th className="p-2 text-end">أثر الكمية</th>
-                    <th className="p-2 text-end">أثر السعر</th>
-                    <th className="p-2 text-end">الصافي</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/50">
-                  {cmp.groups.map((g) => (
-                    <tr key={g.id} className="hover:bg-muted/20 align-top">
-                      <td className="p-2 font-mono font-bold">
-                        {g.newItems[0]?.itemCode || g.baseItems[0]?.itemCode}
-                        {!g.rateTransferAllowed && g.rateTransferBlockReason ? (
-                          <div className="text-[10px] font-sans font-normal text-amber-600 mt-0.5 max-w-[200px]">
-                            {g.rateTransferBlockReason}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="p-2 max-w-[220px]">{g.baseItems[0]?.descriptionAr || "—"}</td>
-                      <td className="p-2 max-w-[220px]">{g.newItems[0]?.descriptionAr || "—"}</td>
-                      <td className="p-2">
-                        <div className="flex flex-wrap gap-1">
-                          {g.diffTags.map((t) => (
-                            <Badge key={t} variant={t === "needs_review" || t === "spec_changed" ? "destructive" : "secondary"} className="text-[10px]">
-                              {TAG_LABELS[t] || t}
-                            </Badge>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="p-2 text-end font-mono">{fmtSAR(g.quantityImpact)}</td>
-                      <td className="p-2 text-end font-mono">{fmtSAR(g.priceImpact)}</td>
-                      <td className="p-2 text-end font-mono font-bold">{fmtSAR(g.netDelta)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="analysis">
-          <Card><CardContent className="p-4 text-xs text-muted-foreground">عرض الفروق التفصيلية لمكونات تحليل الوحدة (المواد، العمالة، المعدات، الباطن، الجودة) متاح لكل بند مطابق.</CardContent></Card>
-        </TabsContent>
-        <TabsContent value="resources">
-          <Card><CardContent className="p-4 text-xs text-muted-foreground">تظهر فروق عروض الأسعار والموردين وتواريخ الصلاحية مع الاحتفاظ بدليل المورد التاريخي دون استبداله.</CardContent></Card>
-        </TabsContent>
-        <TabsContent value="drivers">
-          <Card>
-            <CardContent className="p-4 grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
-              {Object.entries(cmp.tagCounts).map(([tag, count]) => (
-                <div key={tag} className="rounded border p-2 flex items-center justify-between">
-                  <span>{TAG_LABELS[tag as BoqDiffTag] || tag}</span>
-                  <Badge variant="outline" className="font-mono">{count}</Badge>
+      {mode === "three_way" ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm">المقارنة الثلاثية (A الأصل ← B تسعير الشركة ← C ملحق المالك)</CardTitle>
+              <CardDescription className="text-xs">اختر الملفات الثلاثة الفعلية لاكتشاف التعارضات قبل أي دمج.</CardDescription>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setThreeWayBaseWb(parsePastedTextToWorkbook({ text: EXAMPLE_LEFT_TSV, label: "A_الأصل.xlsx" }));
+                setThreeWayCompanyWb(parsePastedTextToWorkbook({ text: EXAMPLE_LEFT_TSV.replace("350", "365"), label: "B_الشركة.xlsx" }));
+                setThreeWayOwnerWb(parsePastedTextToWorkbook({ text: EXAMPLE_RIGHT_TSV, label: "C_المالك.xlsx" }));
+                toast.info("تم تحميل مثال ثلاثي صريح.");
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5 ms-1" />
+              جرّب مثالاً ثلاثياً
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3 overflow-x-auto">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
+              {([
+                ["A — الأصل المشترك", threeWayBaseWb, setThreeWayBaseWb],
+                ["B — تسعير الشركة", threeWayCompanyWb, setThreeWayCompanyWb],
+                ["C — ملحق المالك", threeWayOwnerWb, setThreeWayOwnerWb],
+              ] as const).map(([label, wb, setter]) => (
+                <div key={label} className="rounded border p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold">{label}</div>
+                    <div className="text-[10px] text-muted-foreground truncate">{wb ? wb.fileName : "لم يُحدد بعد"}</div>
+                  </div>
+                  <label className="cursor-pointer rounded border px-2 py-1 text-[11px] hover:bg-muted shrink-0">
+                    اختر ملفاً
+                    <input
+                      type="file"
+                      accept=".xlsx,.xlsm,.xls,.csv"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        setter(parseWorkbookArrayBuffer({ buffer: await f.arrayBuffer(), fileName: f.name }));
+                      }}
+                    />
+                  </label>
                 </div>
               ))}
-            </CardContent>
-          </Card>
-        </TabsContent>
-        <TabsContent value="markups">
-          <Card>
-            <CardContent className="p-4 text-xs space-y-1 font-mono">
-              <div className="flex justify-between"><span>فرق الضريبة (VAT)</span><span>{fmtSAR(v.vatVariance)}</span></div>
-              <div className="flex justify-between font-bold"><span>الفرق الإجمالي شامل الضريبة</span><span>{fmtSAR(v.grossVariance)}</span></div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-        <TabsContent value="files">
-          <Card>
-            <CardContent className="p-4 text-xs space-y-1.5">
-              <div>بصمة المرجعي ({cmp.baseRevLabel}): <span className="font-mono text-muted-foreground">{cmp.baseContentHash}</span></div>
-              <div>بصمة الجديد ({cmp.newRevLabel}): <span className="font-mono text-muted-foreground">{cmp.newContentHash}</span></div>
-              <div>حالة المقارنة: <Badge variant="secondary">{cmp.status}</Badge></div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+            </div>
+            {threeWayPreview.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground border border-dashed rounded">
+                اختر الملفات الثلاثة أعلاه (أو اضغط «جرّب مثالاً ثلاثياً») لعرض التعارضات.
+              </div>
+            ) : (
+            <table className="w-full text-xs">
+              <thead className="bg-muted/40 border-b">
+                <tr>
+                  <th className="p-2 text-start">البند</th>
+                  <th className="p-2 text-start">الوصف</th>
+                  <th className="p-2 text-center">الأصل (A)</th>
+                  <th className="p-2 text-center">الشركة (B)</th>
+                  <th className="p-2 text-center">المالك (C)</th>
+                  <th className="p-2 text-start">التشخيص</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {threeWayPreview.map((e) => (
+                  <tr key={e.key} className={e.resolution.startsWith("conflict") ? "bg-destructive/5" : ""}>
+                    <td className="p-2 font-mono font-bold">{e.key}</td>
+                    <td className="p-2">{e.description}</td>
+                    <td className="p-2 text-center font-mono">{e.baseValue ?? "—"}</td>
+                    <td className="p-2 text-center font-mono">{e.companyValue ?? "—"}</td>
+                    <td className="p-2 text-center font-mono">{e.ownerValue ?? "—"}</td>
+                    <td className="p-2">
+                      <Badge variant={e.resolution.startsWith("conflict") ? "destructive" : "secondary"}>
+                        {e.note}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            )}
+          </CardContent>
+        </Card>
+      ) : (
+        <>
+          {mode === "revision_vs_revision" && (
+            <Card className="border-primary/30 bg-primary/5">
+              <CardContent className="p-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold">اختر إصدارين من قاعدة البيانات (Supabase):</span>
+                <select
+                  className="h-8 rounded border bg-background px-2 text-xs"
+                  value={selectedBaseRevId}
+                  onChange={(e) => setSelectedBaseRevId(e.target.value)}
+                >
+                  <option value="">— الإصدار المرجعي —</option>
+                  {dbRevisions.map((r) => (
+                    <option key={r.id} value={r.id}>{r.revLabel} ({r.state})</option>
+                  ))}
+                </select>
+                <select
+                  className="h-8 rounded border bg-background px-2 text-xs"
+                  value={selectedNewRevId}
+                  onChange={(e) => setSelectedNewRevId(e.target.value)}
+                >
+                  <option value="">— الإصدار الجديد —</option>
+                  {dbRevisions.map((r) => (
+                    <option key={r.id} value={r.id}>{r.revLabel} ({r.state})</option>
+                  ))}
+                </select>
+                <Button size="sm" onClick={() => void loadSelectedDbRevisions()}>
+                  تحميل الإصدارين للمقارنة
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+          {/* Setup Screen — Side-by-Side Source Panels */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(["left", "right"] as const).map((side) => {
+              const wb = side === "left" ? leftWb : rightWb;
+              const sh = side === "left" ? leftSheet : rightSheet;
+              const fileRef = side === "left" ? leftFileRef : rightFileRef;
+              const sheetName = side === "left" ? leftSheetName : rightSheetName;
+              const keyIdx = side === "left" ? keyColLeft : keyColRight;
+              return (
+                <Card key={side} className="border-border/70">
+                  <CardHeader className="py-2.5 px-3 border-b bg-muted/20 flex flex-row items-center justify-between space-y-0">
+                    <CardTitle className="text-xs font-bold">
+                      {side === "left" ? "FILE 1 — الأصل" : "FILE 2 — الجديد"}
+                    </CardTitle>
+                    <div className="flex items-center gap-1">
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        accept=".xlsx,.xlsm,.xls,.csv"
+                        className="hidden"
+                        onChange={(e) => void handleFileUpload(side, e.target.files?.[0])}
+                      />
+                      <Button size="sm" variant="outline" className="h-6 text-[11px]" onClick={() => fileRef.current?.click()}>
+                        <FileSpreadsheet className="h-3 w-3 ms-1" />
+                        فتح ملف
+                      </Button>
+                      <Button size="sm" variant="ghost" className="h-6 text-[11px]" onClick={() => setPasteTarget(side)}>
+                        <ClipboardPaste className="h-3 w-3 ms-1" />
+                        لصق
+                      </Button>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="p-3 space-y-2 text-xs">
+                    {!wb ? (
+                      <div className="rounded border border-dashed p-5 text-center text-muted-foreground">
+                        اختر ملف Excel/CSV أو الصق نطاقاً من الحافظة
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] truncate max-w-[200px]">{wb.fileName}</span>
+                          <Badge variant="outline" className="font-mono text-[10px]">{sh?.rowCount ?? 0} صف</Badge>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <select
+                            className="h-7 rounded border bg-background px-1.5 text-[11px]"
+                            value={sheetName}
+                            onChange={(e) => (side === "left" ? setLeftSheetName(e.target.value) : setRightSheetName(e.target.value))}
+                          >
+                            {wb.sheets.map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name} ({s.rowCount})
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            className="h-7 rounded border bg-background px-1.5 text-[11px]"
+                            value={keyIdx}
+                            onChange={(e) => (side === "left" ? setKeyColLeft(Number(e.target.value)) : setKeyColRight(Number(e.target.value)))}
+                          >
+                            {(sh?.headers ?? []).map((h, i) => (
+                              <option key={i} value={i}>KEY: {h}</option>
+                            ))}
+                          </select>
+                        </div>
+                        {/* Hygiene toolbar */}
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "trim")}>
+                            <Scissors className="h-3 w-3 ms-1" />Trim
+                          </Button>
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "empty")}>
+                            <Trash2 className="h-3 w-3 ms-1" />Del Empty
+                          </Button>
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "dedup")}>
+                            <Layers className="h-3 w-3 ms-1" />Dedup
+                          </Button>
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "sort")}>
+                            Sort
+                          </Button>
+                          <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "copy")}>
+                            <Copy className="h-3 w-3 ms-1" />Copy
+                          </Button>
+                        </div>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
+
+          {/* Compare Control Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-2.5 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button size="sm" disabled={!leftWb || !rightWb || comparing} onClick={runComparison}>
+                <Play className="h-3.5 w-3.5 ms-1" />
+                {comparing ? "جاري المقارنة..." : "مقارنة الملفات ⇄"}
+              </Button>
+              <Button size="sm" variant="outline" disabled={!leftWb && !rightWb} onClick={reverseSides}>
+                <ArrowLeftRight className="h-3.5 w-3.5 ms-1" />
+                عكس الطرفين
+              </Button>
+              <select
+                className="h-8 rounded border bg-background px-2 text-xs"
+                value={formulaMode}
+                onChange={(e) => setFormulaMode(e.target.value as FormulaCompareMode)}
+              >
+                <option value="r1c1">مقارنة المعادلات: نسبية R1C1</option>
+                <option value="literal">مقارنة المعادلات: حرفية</option>
+              </select>
+            </div>
+            {result ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(buildDiffTsv(result));
+                    toast.success("تم نسخ جدول الاختلافات إلى الحافظة.");
+                  }}
+                >
+                  <Copy className="h-3.5 w-3.5 ms-1" />
+                  نسخ
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => downloadHtmlDiffReport(result)}>
+                  <Download className="h-3.5 w-3.5 ms-1" />
+                  HTML
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    void exportStyledExcelReport(result)
+                      .then(() => toast.success("تم تصدير تقرير Excel الملوّن (ExcelJS)."))
+                      .catch((e: any) => toast.error(e?.message || "تعذر تصدير Excel"));
+                  }}
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 ms-1" />
+                  Excel ملوّن
+                </Button>
+                {leftWb?.revisionId && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={approvingAddendum}
+                    onClick={() => void approveAddendumToNewRev()}
+                  >
+                    {approvingAddendum ? "جاري الاعتماد..." : "اعتماد الملحق في REV جديد"}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {/* Results Workspace */}
+          {result ? (
+            <div className="space-y-3">
+              {/* Clickable Counters */}
+              <div className="flex flex-wrap gap-2 text-xs">
+                {([
+                  ["all", `الكل (${result.counters.totalGroups})`],
+                  ["diffs_only", "الفروق فقط"],
+                  ["unchanged", `مطابق (${result.counters.unchangedRows})`],
+                  ["added", `مضاف (${result.counters.addedRows})`],
+                  ["deleted", `محذوف (${result.counters.deletedRows})`],
+                  ["modified", `معدّل (${result.counters.modifiedRows})`],
+                  ["formula_changed", `معادلة (${result.counters.formulaChangedRows})`],
+                  ["moved", `منقول (${result.counters.movedRows})`],
+                  ["ambiguous", `ملتبس (${result.counters.ambiguousRows})`],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setStatusFilter(key)}
+                    className={cn(
+                      "px-2.5 py-1 rounded-full border text-xs font-medium transition-colors",
+                      statusFilter === key
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "bg-background hover:bg-muted border-border",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Financial Impact Bar */}
+              <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs">
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الأصل</div><div className="font-mono font-bold">{fmtSAR(result.counters.baseTotal)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الجديد</div><div className="font-mono font-bold">{fmtSAR(result.counters.newTotal)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر الكمية</div><div className="font-mono font-bold text-sky-600">{fmtSAR(result.counters.quantityImpact)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر السعر</div><div className="font-mono font-bold text-amber-600">{fmtSAR(result.counters.priceImpact)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">صافي الفرق</div><div className="font-mono font-bold text-primary">{fmtSAR(result.counters.netVariance)}</div></CardContent></Card>
+                <Card>
+                  <CardContent className="p-2.5 flex items-center gap-1.5">
+                    {result.counters.reconciled ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 text-amber-600" />
+                    )}
+                    <span className="font-semibold">
+                      {result.counters.reconciled ? "متوازن حتى الهللة" : "فرق للمراجعة"}
+                    </span>
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Toolbar: View Toggle & Search */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1">
+                  <Button size="sm" variant={viewLayout === "side_by_side" ? "default" : "outline"} className="h-7 text-[11px]" onClick={() => setViewLayout("side_by_side")}>
+                    <Columns2 className="h-3.5 w-3.5 ms-1" />متجاور
+                  </Button>
+                  <Button size="sm" variant={viewLayout === "unified" ? "default" : "outline"} className="h-7 text-[11px]" onClick={() => setViewLayout("unified")}>
+                    <Rows3 className="h-3.5 w-3.5 ms-1" />موحد
+                  </Button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Filter className="h-3.5 w-3.5 text-muted-foreground" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="بحث بالمفتاح أو النص أو الوسم..."
+                    className="h-7 rounded border bg-background px-2 text-xs w-56"
+                  />
+                </div>
+              </div>
+
+              {/* Diff Grid */}
+              <Card className="overflow-hidden">
+                <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 bg-muted border-b">
+                      <tr>
+                        <th className="p-2 text-start">الحالة</th>
+                        <th className="p-2 text-start">المفتاح</th>
+                        <th className="p-2 text-start">الوسوم / المواصفات</th>
+                        <th className="p-2 text-end">أثر الكمية</th>
+                        <th className="p-2 text-end">أثر السعر</th>
+                        <th className="p-2 text-end">صافي الفرق</th>
+                        <th className="p-2 text-center">قرار الدمج</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/50">
+                      {filteredGroups.map((g) => {
+                        const meta = STATUS_META[g.status];
+                        return (
+                          <tr
+                            key={g.id}
+                            onClick={() => setSelectedGroupId(g.id)}
+                            className={cn(
+                              "cursor-pointer hover:bg-accent/40",
+                              meta.rowCls,
+                              selectedGroupId === g.id && "ring-1 ring-inset ring-primary",
+                            )}
+                          >
+                            <td className="p-2">
+                              <Badge variant="secondary" className={meta.badge}>{meta.label}</Badge>
+                            </td>
+                            <td className="p-2 font-mono font-bold">{g.keyValue}</td>
+                            <td className="p-2">
+                              <div className="flex flex-wrap gap-1">
+                                {g.tags.map((t) => (
+                                  <Badge key={t} variant="outline" className="text-[10px]">{t}</Badge>
+                                ))}
+                              </div>
+                              {g.rateTransferBlockReason ? (
+                                <div className="text-[10px] text-amber-600 mt-0.5">{g.rateTransferBlockReason}</div>
+                              ) : null}
+                            </td>
+                            <td className="p-2 text-end font-mono">{fmtSAR(g.quantityImpact)}</td>
+                            <td className="p-2 text-end font-mono">{fmtSAR(g.priceImpact)}</td>
+                            <td className="p-2 text-end font-mono font-bold">{fmtSAR(g.netDelta)}</td>
+                            <td className="p-2 text-center">
+                              <select
+                                value={decisions[g.id] ?? "pending"}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) =>
+                                  setDecisions((prev) => ({
+                                    ...prev,
+                                    [g.id]: e.target.value as MergeIdentityDecision,
+                                  }))
+                                }
+                                className="h-6 rounded border bg-background px-1 text-[10px]"
+                              >
+                                <option value="accept_new">قبول التعديل</option>
+                                <option value="keep_old">الاحتفاظ بالقديم</option>
+                                <option value="review_rate">مراجعة السعر</option>
+                                <option value="mark_unpriced">جديد غير مسعّر</option>
+                                <option value="exclude_deleted">استبعاد المحذوف</option>
+                                <option value="manual_conflict">قرار يدوي</option>
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+
+              {/* Selected Row Inspector */}
+              {activeGroup ? (
+                <Card>
+                  <CardHeader className="py-2.5 px-3 border-b bg-muted/20">
+                    <CardTitle className="text-xs font-bold">
+                      تفاصيل الفرق: <span className="font-mono">{activeGroup.keyValue}</span> ({activeGroup.matchBasis})
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-3 overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="border-b bg-muted/30">
+                        <tr>
+                          <th className="p-1.5 text-start">العمود</th>
+                          <th className="p-1.5 text-start">الأصل</th>
+                          <th className="p-1.5 text-start">الجديد</th>
+                          <th className="p-1.5 text-start">حالة المعادلة</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {activeGroup.cellDiffs.map((cd, idx) => (
+                          <tr
+                            key={idx}
+                            className={cn(
+                              cd.formulaChanged
+                                ? "bg-purple-500/10"
+                                : cd.valueChanged
+                                  ? "bg-amber-500/10"
+                                  : "",
+                            )}
+                          >
+                            <td className="p-1.5 font-medium">{cd.colLabel}</td>
+                            <td className="p-1.5 font-mono">
+                              {cd.leftCell?.displayText ?? "—"}
+                              {cd.leftCell?.formula ? (
+                                <span className="block text-[10px] text-purple-600">{cd.leftCell.formula}</span>
+                              ) : null}
+                            </td>
+                            <td className="p-1.5 font-mono">
+                              {cd.rightCell?.displayText ?? "—"}
+                              {cd.rightCell?.formula ? (
+                                <span className="block text-[10px] text-purple-600">{cd.rightCell.formula}</span>
+                              ) : null}
+                            </td>
+                            <td className="p-1.5 text-[10px] text-muted-foreground">{cd.formulaState}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              ) : null}
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {/* Paste Dialog */}
+      <Dialog open={pasteTarget !== null} onOpenChange={(open) => !open && setPasteTarget(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              لصق نطاق بيانات من Excel ({pasteTarget === "left" ? "الأصل" : "الجديد"})
+            </DialogTitle>
+          </DialogHeader>
+          <textarea
+            rows={8}
+            value={pasteText}
+            onChange={(e) => setPasteText(e.target.value)}
+            placeholder="الصق الصفوف المنسوخة من Excel (مفصولة بـ Tab أو فاصلة)..."
+            className="w-full rounded border bg-background p-2 font-mono text-xs"
+            dir="auto"
+          />
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setPasteTarget(null)}>إلغاء</Button>
+            <Button size="sm" onClick={applyPaste}>تحميل النطاق</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
