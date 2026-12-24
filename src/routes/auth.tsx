@@ -212,7 +212,7 @@ function AuthPage() {
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="abdelrahmanelgazar1@gmail.com"
+                      placeholder={t("auth.emailPlaceholder", "name@company.com")}
                       dir="ltr"
                       required
                     />
