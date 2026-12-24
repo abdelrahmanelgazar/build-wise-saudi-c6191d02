@@ -122,6 +122,11 @@ CREATE INDEX IF NOT EXISTS idx_access_events_company_time ON private.access_even
 REVOKE ALL ON ALL TABLES IN SCHEMA private FROM PUBLIC, anon, authenticated;
 GRANT ALL ON ALL TABLES IN SCHEMA private TO service_role;
 
+ALTER TABLE private.approved_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.company_access ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.access_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.access_events ENABLE ROW LEVEL SECURITY;
+
 -- ── 3. Remove Automatic 'estimator' Grant on Signup ──────────────────────────
 -- New auth.users rows MUST NOT receive any role automatically.
 -- Roles are granted exclusively via atomic invite activation or admin approval.

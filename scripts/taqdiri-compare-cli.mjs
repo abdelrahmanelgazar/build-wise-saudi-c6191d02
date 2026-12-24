@@ -6,11 +6,7 @@
  * Exit codes:
  *   0 = files are identical
  *   1 = differences found
-<<<<<<< HEAD
- *   2 = invalid arguments, invalid keys or read error
-=======
- *   2 = invalid arguments or read error
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
+ *   2 = invalid arguments, invalid keys, or read error
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,38 +14,20 @@ import * as XLSX from "xlsx";
 
 function parseArgs(argv) {
   const positional = [];
-<<<<<<< HEAD
   const opts = { format: "text", keys: [], sheet: null, out: null };
-=======
-  const opts = { format: "text", key: null, sheet: null, out: null };
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--format" && argv[i + 1]) {
       opts.format = argv[++i];
-<<<<<<< HEAD
-    } else if (a === "--key") {
-      const column = argv[i + 1];
-      if (!column?.trim() || column.startsWith("--")) {
-        throw new Error("--key requires a column name.");
-      }
-      opts.keys.push(column);
-      i += 1;
-=======
     } else if (a === "--key" && argv[i + 1]) {
-      opts.key = argv[++i];
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
+      opts.keys.push(argv[++i]);
     } else if (a === "--sheet" && argv[i + 1]) {
       opts.sheet = argv[++i];
     } else if (a === "--out" && argv[i + 1]) {
       opts.out = argv[++i];
     } else if (a === "--help" || a === "-h") {
       console.log(
-<<<<<<< HEAD
-        "Usage: node scripts/taqdiri-compare-cli.mjs <fileA> <fileB> [--sheet <name>] [--key <col> ...] [--format text|json|csv] [--out <path>]\nRepeat --key to match by a composite key.",
-=======
-        "Usage: node scripts/taqdiri-compare-cli.mjs <fileA> <fileB> [--sheet <name>] [--key <col>] [--format text|json|csv] [--out <path>]",
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
+        "Usage: node scripts/taqdiri-compare-cli.mjs <fileA> <fileB> [--sheet <name>] [--key <col> ...] [--format text|json|csv] [--out <path>]",
       );
       process.exit(0);
     } else {
@@ -68,94 +46,83 @@ function readTabularFile(filePath, sheetName) {
     if (!target || !wb.Sheets[target]) {
       throw new Error(`No worksheet found in ${filePath}`);
     }
-<<<<<<< HEAD
-    const worksheet = wb.Sheets[target];
-    const rows = XLSX.utils.sheet_to_json(worksheet, { defval: "", raw: false });
-    let headers = [];
-    if (worksheet["!ref"]) {
-      const range = XLSX.utils.decode_range(worksheet["!ref"]);
-      range.e.r = range.s.r;
-      [headers = []] = XLSX.utils.sheet_to_json(worksheet, {
-        header: 1,
-        range: XLSX.utils.encode_range(range),
-        defval: "",
-        raw: false,
+    const matrix = XLSX.utils.sheet_to_json(wb.Sheets[target], { header: 1, defval: "", raw: false });
+    const headers = Array.isArray(matrix[0]) ? matrix[0].map((h) => String(h ?? "")) : [];
+    const dataRows = matrix.slice(1).map((arr) => {
+      const obj = {};
+      headers.forEach((h, idx) => {
+        obj[h] = String(arr[idx] ?? "");
       });
-    }
-    return { sheet: target, headers, rows };
-=======
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[target], { defval: "", raw: false });
-    return { mode: "table", sheet: target, rows };
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
+      return obj;
+    });
+    return { mode: "table", sheet: target, headers, rows: dataRows };
   }
   const text = fs.readFileSync(filePath, "utf8");
   const lines = text.split(/\r?\n/);
   const rows = lines.map((line, idx) => ({ line_no: String(idx + 1), content: line }));
-<<<<<<< HEAD
-  return { sheet: path.basename(filePath), headers: ["line_no", "content"], rows };
+  return { mode: "text", sheet: path.basename(filePath), headers: ["line_no", "content"], rows };
 }
 
-function indexRows({ headers, rows, sheet }, keyColumns, filePath) {
-  const source = `${filePath} (sheet ${JSON.stringify(sheet)})`;
-  for (const column of keyColumns) {
-    const count = headers.filter((header) => header === column).length;
+function validateHeaders(fileLabel, headers, keys) {
+  for (const keyCol of keys) {
+    const count = headers.filter((h) => h === keyCol).length;
     if (count !== 1) {
-      throw new Error(`${source}: key column ${JSON.stringify(column)} must appear exactly once (found ${count}).`);
+      throw new Error(`${fileLabel}: key column "${keyCol}" must appear exactly once (found ${count})`);
     }
   }
+}
 
-  const indexed = new Map();
-  for (const [index, row] of rows.entries()) {
-    const rowNumber = (row.__rowNum__ ?? index) + 1;
-    const parts = keyColumns.map((column) => {
-      const value = Object.hasOwn(row, column) ? String(row[column] ?? "").trim().toLowerCase() : "";
-      if (!value) {
-        throw new Error(`${source}: blank key in column ${JSON.stringify(column)} at row ${rowNumber}.`);
+function buildKeyMap(fileLabel, table, keys) {
+  validateHeaders(fileLabel, table.headers, keys);
+  const map = new Map();
+  const seenRow = new Map();
+
+  table.rows.forEach((row, idx) => {
+    const rowNo = idx + 2; // Excel 1-indexed row (header is row 1)
+    let keyStr;
+    if (keys.length === 0) {
+      keyStr = `__row_${idx + 1}`;
+    } else if (keys.length === 1) {
+      const col = keys[0];
+      const val = String(row[col] ?? "").trim().toLowerCase();
+      if (!val) {
+        throw new Error(`${fileLabel}: blank key in column "${col}" at row ${rowNo}`);
       }
-      return value;
-    });
-    const key = parts.length > 1 ? JSON.stringify(parts) : (parts[0] ?? `__row_${index + 1}`);
-    const previous = indexed.get(key);
-    if (previous) {
+      keyStr = val;
+    } else {
+      const parts = [];
+      for (const col of keys) {
+        const val = String(row[col] ?? "").trim().toLowerCase();
+        if (!val) {
+          throw new Error(`${fileLabel}: blank key in column "${col}" at row ${rowNo}`);
+        }
+        parts.push(val);
+      }
+      keyStr = JSON.stringify(parts);
+    }
+
+    if (seenRow.has(keyStr)) {
       throw new Error(
-        `${source}: duplicate key ${key} at rows ${previous.rowNumber} and ${rowNumber}. Use a unique key or repeat --key to form a composite key.`,
+        `${fileLabel}: duplicate key ${keyStr} at rows ${seenRow.get(keyStr)} and ${rowNo}`,
       );
     }
-    indexed.set(key, { row, rowNumber });
-  }
-  return indexed;
+    seenRow.set(keyStr, rowNo);
+    map.set(keyStr, row);
+  });
+
+  return map;
 }
 
-function diffRows(leftMap, rightMap) {
-=======
-  return { mode: "text", sheet: path.basename(filePath), rows };
-}
+function diffRows(fileA, aTable, fileB, bTable, keys) {
+  const leftMap = buildKeyMap(fileA, aTable, keys);
+  const rightMap = buildKeyMap(fileB, bTable, keys);
 
-function diffRows(leftRows, rightRows, keyCol) {
-  const makeKey = (row, idx) => {
-    if (keyCol && Object.prototype.hasOwnProperty.call(row, keyCol)) {
-      return String(row[keyCol] ?? "").trim().toLowerCase();
-    }
-    return `__row_${idx + 1}`;
-  };
-
-  const leftMap = new Map();
-  const rightMap = new Map();
-  leftRows.forEach((r, idx) => leftMap.set(makeKey(r, idx), r));
-  rightRows.forEach((r, idx) => rightMap.set(makeKey(r, idx), r));
-
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
   const allKeys = Array.from(new Set([...leftMap.keys(), ...rightMap.keys()]));
   const diffs = [];
 
   for (const k of allKeys) {
-<<<<<<< HEAD
-    const l = leftMap.get(k)?.row;
-    const r = rightMap.get(k)?.row;
-=======
     const l = leftMap.get(k);
     const r = rightMap.get(k);
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
     if (!l && r) {
       diffs.push({ key: k, status: "added", column: "*", left: "", right: JSON.stringify(r) });
       continue;
@@ -186,22 +153,6 @@ function toCsv(diffs) {
 }
 
 function main() {
-<<<<<<< HEAD
-  try {
-    const { fileA, fileB, opts } = parseArgs(process.argv.slice(2));
-    if (!fileA || !fileB) {
-      throw new Error("Two file paths are required. Use --help for usage.");
-    }
-    if (!fs.existsSync(fileA) || !fs.existsSync(fileB)) {
-      throw new Error("One or both input files do not exist.");
-    }
-    if (new Set(opts.keys).size !== opts.keys.length) {
-      throw new Error("Each --key column must be specified only once.");
-    }
-    const a = readTabularFile(fileA, opts.sheet);
-    const b = readTabularFile(fileB, opts.sheet);
-    const diffs = diffRows(indexRows(a, opts.keys, fileA), indexRows(b, opts.keys, fileB));
-=======
   const { fileA, fileB, opts } = parseArgs(process.argv.slice(2));
   if (!fileA || !fileB) {
     console.error("Error: two file paths are required. Use --help for usage.");
@@ -215,8 +166,7 @@ function main() {
   try {
     const a = readTabularFile(fileA, opts.sheet);
     const b = readTabularFile(fileB, opts.sheet);
-    const diffs = diffRows(a.rows, b.rows, opts.key);
->>>>>>> f409bc6cbb623d9eadf17c50cd6eff84535608ab
+    const diffs = diffRows(fileA, a, fileB, b, opts.keys);
 
     const payload = {
       fileA: path.resolve(fileA),
