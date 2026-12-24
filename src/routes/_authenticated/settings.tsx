@@ -29,6 +29,7 @@ import {
   Bot,
 } from "lucide-react";
 import { AiProviderSettingsPanel } from "@/components/AiProviderSettingsPanel";
+import { UserAccessManagementPanel } from "@/components/settings/user-access-management-panel";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
 import { useActiveProjectId } from "@/lib/active-project";
@@ -490,6 +491,10 @@ function SettingsPage() {
               </div>
             </CardContent>
           </Card>
+
+          <div className="mt-6">
+            <UserAccessManagementPanel companyId={(company as any)?.id ?? null} />
+          </div>
         </TabsContent>
 
         {/* 3. System Preferences */}
