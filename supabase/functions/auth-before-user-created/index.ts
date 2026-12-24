@@ -1,6 +1,6 @@
 // Supabase Auth Hook: Before User Created
-// Blocks creation of any user not pre-approved in private.approved_identities.
-// Deploy via Supabase CLI & enable under Authentication -> Hooks -> Before User Created.
+// Uses service_role-only RPC public.hook_check_approved_identity so the private
+// schema never needs to be exposed in PostgREST Data API settings.
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
 Deno.serve(async (req) => {
@@ -18,14 +18,12 @@ Deno.serve(async (req) => {
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
 
-    const { data: identity } = await admin
-      .schema("private")
-      .from("approved_identities")
-      .select("id, status, disabled_at")
-      .eq("email_key", rawEmail)
-      .maybeSingle();
+    const { data, error } = await admin.rpc("hook_check_approved_identity", {
+      p_email: rawEmail,
+      p_user_id: null,
+    });
 
-    if (!identity || identity.disabled_at || !["invited", "active"].includes(identity.status)) {
+    if (error || !data?.found || data.disabled || !["invited", "active"].includes(data.status)) {
       return new Response(
         JSON.stringify({ error: { http_code: 403, message: "Registration is restricted to approved invitations." } }),
         { status: 403, headers: { "Content-Type": "application/json" } },
@@ -37,7 +35,6 @@ Deno.serve(async (req) => {
       headers: { "Content-Type": "application/json" },
     });
   } catch {
-    // Fail closed
     return new Response(
       JSON.stringify({ error: { http_code: 503, message: "Access verification unavailable." } }),
       { status: 503, headers: { "Content-Type": "application/json" } },

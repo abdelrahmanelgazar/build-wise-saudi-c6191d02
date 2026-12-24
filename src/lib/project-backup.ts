@@ -226,6 +226,10 @@ export async function restoreProjectBackup(
     targetProjectId?: string;
     mode?: RestoreBackupMode;
     newProjectName?: string;
+    targetWorkspaceId?: string | null;
+    targetCompanyId?: string | null;
+    targetClientId?: string | null;
+    targetCompanyClientLinkId?: string | null;
     simulateFailureAtStep?: string;
     client?: typeof estimationClient;
   } = {},
@@ -289,12 +293,124 @@ export async function restoreProjectBackup(
   let projectCreated = false;
 
   try {
+    // Resolve target workspace / company / client / link scoping (supports legacy backups & cross-company restore)
+    let resolvedWorkspaceId: string | null | undefined =
+      options.targetWorkspaceId !== undefined
+        ? options.targetWorkspaceId
+        : (snapshot.project.workspace_id ?? null);
+    const resolvedCompanyId: string | null | undefined =
+      options.targetCompanyId !== undefined
+        ? options.targetCompanyId
+        : (snapshot.project.company_id ?? null);
+    const resolvedClientId: string | null | undefined =
+      options.targetClientId !== undefined
+        ? options.targetClientId
+        : (snapshot.project.client_id ?? null);
+    let resolvedLinkId: string | null | undefined =
+      options.targetCompanyClientLinkId !== undefined
+        ? options.targetCompanyClientLinkId
+        : (options.targetCompanyId !== undefined || options.targetClientId !== undefined
+            ? null
+            : (snapshot.project.company_client_link_id ?? null));
+    let resolvedCompanyName: string | null | undefined = snapshot.project.company_name ?? null;
+    let resolvedClientName: string | null | undefined = snapshot.project.client_name ?? null;
+
+    if (resolvedCompanyId && !resolvedWorkspaceId) {
+      try {
+        const { data: compRow } = await db
+          .from("companies")
+          .select("workspace_id, name")
+          .eq("id", resolvedCompanyId)
+          .maybeSingle();
+        if ((compRow as any)?.workspace_id) {
+          resolvedWorkspaceId = String((compRow as any).workspace_id);
+        }
+        if ((compRow as any)?.name) {
+          resolvedCompanyName = String((compRow as any).name);
+        }
+      } catch {
+        // ignore if minimal mock does not define companies
+      }
+    }
+
+    if (resolvedCompanyId && resolvedClientId && !resolvedLinkId) {
+      try {
+        const { data: existingLinks } = await db
+          .from("company_client_links")
+          .select("*")
+          .eq("company_id", resolvedCompanyId);
+        const matched = ((existingLinks as Array<Record<string, any>> | null) ?? []).find(
+          (l) => l["client_id"] === resolvedClientId && !l["archived_at"],
+        );
+        if (matched?.["id"]) {
+          resolvedLinkId = String(matched["id"]);
+        } else if (resolvedWorkspaceId) {
+          const { data: createdLink } = await db
+            .from("company_client_links")
+            .insert({
+              workspace_id: resolvedWorkspaceId,
+              company_id: resolvedCompanyId,
+              client_id: resolvedClientId,
+            })
+            .select("id")
+            .single();
+          if ((createdLink as any)?.id) {
+            resolvedLinkId = String((createdLink as any).id);
+          }
+        }
+      } catch {
+        // ignore if minimal mock does not define company_client_links
+      }
+    }
+
+    if (resolvedCompanyId && options.targetCompanyId !== undefined) {
+      try {
+        const { data: compRow } = await db
+          .from("companies")
+          .select("name")
+          .eq("id", resolvedCompanyId)
+          .maybeSingle();
+        if ((compRow as any)?.name) resolvedCompanyName = String((compRow as any).name);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (resolvedClientId && options.targetClientId !== undefined) {
+      try {
+        const { data: cliRow } = await db
+          .from("clients")
+          .select("name")
+          .eq("id", resolvedClientId)
+          .maybeSingle();
+        if ((cliRow as any)?.name) resolvedClientName = String((cliRow as any).name);
+      } catch {
+        // ignore
+      }
+    }
+
     // 1. Project root
     failIf("projects");
     const projectPayload = {
       ...snapshot.project,
       id: targetProjectId,
       name: isClone && options.newProjectName ? options.newProjectName : snapshot.project.name,
+      ...(resolvedWorkspaceId ? { workspace_id: resolvedWorkspaceId } : {}),
+      ...(resolvedCompanyId !== null && resolvedCompanyId !== undefined
+        ? { company_id: resolvedCompanyId }
+        : {}),
+      ...(resolvedClientId !== null && resolvedClientId !== undefined
+        ? { client_id: resolvedClientId }
+        : {}),
+      ...(resolvedLinkId !== null && resolvedLinkId !== undefined
+        ? { company_client_link_id: resolvedLinkId }
+        : {}),
+      ...(resolvedCompanyName !== null && resolvedCompanyName !== undefined
+        ? { company_name: resolvedCompanyName }
+        : {}),
+      ...(resolvedClientName !== null && resolvedClientName !== undefined
+        ? { client_name: resolvedClientName }
+        : {}),
       updated_at: new Date().toISOString(),
     };
     const projRes = await db.from("projects").upsert(projectPayload, { onConflict: "id" });
@@ -333,6 +449,8 @@ export async function restoreProjectBackup(
         ...r,
         id: mapId(resourceMap, r.id),
         project_id: targetProjectId,
+        ...(resolvedWorkspaceId ? { workspace_id: resolvedWorkspaceId } : {}),
+        ...(resolvedCompanyId !== undefined ? { company_id: resolvedCompanyId } : {}),
       }));
       const res = await db.from("resources").upsert(resPayload, { onConflict: "id" });
       assertWriteOk(res, "resources");
@@ -346,6 +464,8 @@ export async function restoreProjectBackup(
         id: mapId(quoteMap, q.id),
         project_id: targetProjectId,
         tender_id: mapId(tenderMap, q.tender_id),
+        ...(resolvedWorkspaceId ? { workspace_id: resolvedWorkspaceId } : {}),
+        ...(resolvedCompanyId !== undefined ? { company_id: resolvedCompanyId } : {}),
       }));
       const qRes = await db.from("supplier_quotes").upsert(quotesPayload, { onConflict: "id" });
       assertWriteOk(qRes, "supplier_quotes");

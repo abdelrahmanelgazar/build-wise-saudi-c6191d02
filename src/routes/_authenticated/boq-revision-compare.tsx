@@ -93,14 +93,14 @@ const MODE_OPTIONS: Array<{ key: CompareMode | "multi_file"; label: string }> = 
 ];
 
 const STATUS_META: Record<DiffGroup["status"], { label: string; badge: string; rowCls: string }> = {
-  unchanged: { label: "مطابق", badge: "bg-muted text-muted-foreground", rowCls: "" },
-  added: { label: "مضاف", badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400", rowCls: "bg-emerald-500/5" },
-  deleted: { label: "محذوف", badge: "bg-rose-500/15 text-rose-700 dark:text-rose-400", rowCls: "bg-rose-500/5" },
-  modified: { label: "معدّل", badge: "bg-amber-500/15 text-amber-700 dark:text-amber-400", rowCls: "bg-amber-500/5" },
-  formula_changed: { label: "معادلة معدّلة", badge: "bg-purple-500/15 text-purple-700 dark:text-purple-400", rowCls: "bg-purple-500/5" },
-  moved: { label: "منقول", badge: "bg-sky-500/15 text-sky-700 dark:text-sky-400", rowCls: "bg-sky-500/5" },
-  ambiguous: { label: "ملتبس", badge: "bg-amber-600/20 text-amber-800 dark:text-amber-300", rowCls: "bg-amber-500/10" },
-  conflict: { label: "تعارض", badge: "bg-destructive/20 text-destructive", rowCls: "bg-destructive/10" },
+  unchanged: { label: "مطابق", badge: "bg-muted text-foreground/80", rowCls: "odd:bg-card even:bg-muted/15" },
+  added: { label: "مضاف", badge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300", rowCls: "bg-emerald-500/5" },
+  deleted: { label: "محذوف", badge: "bg-rose-500/15 text-rose-700 dark:text-rose-300", rowCls: "bg-rose-500/5" },
+  modified: { label: "معدّل", badge: "bg-amber-500/15 text-amber-700 dark:text-amber-300", rowCls: "bg-amber-500/5" },
+  formula_changed: { label: "معادلة معدّلة", badge: "bg-purple-500/15 text-purple-700 dark:text-purple-300", rowCls: "bg-purple-500/5" },
+  moved: { label: "منقول", badge: "bg-sky-500/15 text-sky-700 dark:text-sky-300", rowCls: "bg-sky-500/5" },
+  ambiguous: { label: "ملتبس", badge: "bg-amber-500/20 text-amber-800 dark:text-amber-300", rowCls: "bg-amber-500/10" },
+  conflict: { label: "تعارض", badge: "bg-destructive/15 text-destructive dark:text-rose-300", rowCls: "bg-destructive/10" },
 };
 
 const EXAMPLE_LEFT_TSV = [
@@ -515,8 +515,8 @@ function UnifiedCompareCenterPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold flex items-center gap-2">
-            <GitCompare className="h-5 w-5 text-primary" />
+          <h1 className="text-xl font-bold flex items-center gap-2 text-foreground">
+            <GitCompare className="h-5 w-5 text-primary dark:text-blue-400" />
             مركز مقارنة الملفات | Compare &amp; Merge
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
@@ -551,7 +551,7 @@ function UnifiedCompareCenterPage() {
               "px-3 py-1.5 rounded text-xs font-medium transition-colors",
               mode === m.key
                 ? "bg-primary text-primary-foreground"
-                : "bg-muted/40 text-muted-foreground hover:bg-muted",
+                : "bg-muted/60 text-foreground/80 hover:bg-muted hover:text-foreground",
             )}
           >
             {m.label}
@@ -613,9 +613,9 @@ function UnifiedCompareCenterPage() {
             </div>
 
             {multiFileRows.length > 0 && (
-              <div className="overflow-x-auto border rounded">
+              <div className="overflow-x-auto border border-border rounded bg-card">
                 <table className="w-full text-xs">
-                  <thead className="bg-muted/40 border-b">
+                  <thead className="bg-muted text-foreground border-b border-border">
                     <tr>
                       <th className="p-2 text-start">البند</th>
                       <th className="p-2 text-start">الوصف</th>
@@ -625,20 +625,20 @@ function UnifiedCompareCenterPage() {
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y">
+                  <tbody className="divide-y divide-border/50">
                     {multiFileRows.map((row) => (
-                      <tr key={row.key}>
-                        <td className="p-2 font-mono font-bold">{row.key}</td>
-                        <td className="p-2">{row.description}</td>
-                        <td className="p-2 text-end font-mono">{row.refValue ?? "—"}</td>
+                      <tr key={row.key} className="odd:bg-card even:bg-muted/15 hover:bg-muted/35">
+                        <td className="p-2 font-mono font-bold text-foreground">{row.key}</td>
+                        <td className="p-2 text-foreground">{row.description}</td>
+                        <td className="p-2 text-end font-mono text-foreground">{row.refValue ?? "—"}</td>
                         {row.offers.map((o) => (
                           <td
                             key={o.sourceName}
                             className={cn(
                               "p-2 text-end font-mono",
-                              o.status === "lowest" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-bold",
-                              o.status === "highest" && "bg-rose-500/15 text-rose-700 dark:text-rose-400",
-                              o.status === "missing" && "bg-amber-500/10 text-amber-700 dark:text-amber-400",
+                              o.status === "lowest" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold",
+                              o.status === "highest" && "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+                              o.status === "missing" && "bg-amber-500/10 text-amber-700 dark:text-amber-300",
                             )}
                           >
                             {o.value === null ? "مفقود" : o.value.toLocaleString("en-US")}
@@ -720,7 +720,7 @@ function UnifiedCompareCenterPage() {
               </div>
             ) : (
             <table className="w-full text-xs">
-              <thead className="bg-muted/40 border-b">
+              <thead className="bg-muted text-foreground border-b border-border">
                 <tr>
                   <th className="p-2 text-start">البند</th>
                   <th className="p-2 text-start">الوصف</th>
@@ -730,14 +730,14 @@ function UnifiedCompareCenterPage() {
                   <th className="p-2 text-start">التشخيص</th>
                 </tr>
               </thead>
-              <tbody className="divide-y">
+              <tbody className="divide-y divide-border/50">
                 {threeWayPreview.map((e) => (
-                  <tr key={e.key} className={e.resolution.startsWith("conflict") ? "bg-destructive/5" : ""}>
-                    <td className="p-2 font-mono font-bold">{e.key}</td>
-                    <td className="p-2">{e.description}</td>
-                    <td className="p-2 text-center font-mono">{e.baseValue ?? "—"}</td>
-                    <td className="p-2 text-center font-mono">{e.companyValue ?? "—"}</td>
-                    <td className="p-2 text-center font-mono">{e.ownerValue ?? "—"}</td>
+                  <tr key={e.key} className={e.resolution.startsWith("conflict") ? "bg-destructive/10" : "odd:bg-card even:bg-muted/15"}>
+                    <td className="p-2 font-mono font-bold text-foreground">{e.key}</td>
+                    <td className="p-2 text-foreground">{e.description}</td>
+                    <td className="p-2 text-center font-mono text-foreground">{e.baseValue ?? "—"}</td>
+                    <td className="p-2 text-center font-mono text-foreground">{e.companyValue ?? "—"}</td>
+                    <td className="p-2 text-center font-mono text-foreground">{e.ownerValue ?? "—"}</td>
                     <td className="p-2">
                       <Badge variant={e.resolution.startsWith("conflict") ? "destructive" : "secondary"}>
                         {e.note}
@@ -991,19 +991,19 @@ function UnifiedCompareCenterPage() {
 
               {/* Financial Impact Bar */}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs">
-                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الأصل</div><div className="font-mono font-bold">{fmtSAR(result.counters.baseTotal)}</div></CardContent></Card>
-                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الجديد</div><div className="font-mono font-bold">{fmtSAR(result.counters.newTotal)}</div></CardContent></Card>
-                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر الكمية</div><div className="font-mono font-bold text-sky-600">{fmtSAR(result.counters.quantityImpact)}</div></CardContent></Card>
-                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر السعر</div><div className="font-mono font-bold text-amber-600">{fmtSAR(result.counters.priceImpact)}</div></CardContent></Card>
-                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">صافي الفرق</div><div className="font-mono font-bold text-primary">{fmtSAR(result.counters.netVariance)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الأصل</div><div className="font-mono font-bold text-foreground">{fmtSAR(result.counters.baseTotal)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">الجديد</div><div className="font-mono font-bold text-foreground">{fmtSAR(result.counters.newTotal)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر الكمية</div><div className="font-mono font-bold text-sky-700 dark:text-sky-300">{fmtSAR(result.counters.quantityImpact)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">أثر السعر</div><div className="font-mono font-bold text-amber-700 dark:text-amber-300">{fmtSAR(result.counters.priceImpact)}</div></CardContent></Card>
+                <Card><CardContent className="p-2.5"><div className="text-muted-foreground">صافي الفرق</div><div className="font-mono font-bold text-primary dark:text-blue-400">{fmtSAR(result.counters.netVariance)}</div></CardContent></Card>
                 <Card>
                   <CardContent className="p-2.5 flex items-center gap-1.5">
                     {result.counters.reconciled ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 dark:text-emerald-300" />
                     ) : (
-                      <AlertTriangle className="h-4 w-4 text-amber-600" />
+                      <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-300" />
                     )}
-                    <span className="font-semibold">
+                    <span className="font-semibold text-foreground">
                       {result.counters.reconciled ? "متوازن حتى الهللة" : "فرق للمراجعة"}
                     </span>
                   </CardContent>
@@ -1035,7 +1035,7 @@ function UnifiedCompareCenterPage() {
               <Card className="overflow-hidden">
                 <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
                   <table className="w-full text-xs">
-                    <thead className="sticky top-0 bg-muted border-b">
+                    <thead className="sticky top-0 z-10 bg-muted text-foreground border-b border-border">
                       <tr>
                         <th className="p-2 text-start">الحالة</th>
                         <th className="p-2 text-start">المفتاح</th>
@@ -1054,7 +1054,7 @@ function UnifiedCompareCenterPage() {
                             key={g.id}
                             onClick={() => setSelectedGroupId(g.id)}
                             className={cn(
-                              "cursor-pointer hover:bg-accent/40",
+                              "cursor-pointer hover:bg-accent/50 transition-colors",
                               meta.rowCls,
                               selectedGroupId === g.id && "ring-1 ring-inset ring-primary",
                             )}
@@ -1062,7 +1062,7 @@ function UnifiedCompareCenterPage() {
                             <td className="p-2">
                               <Badge variant="secondary" className={meta.badge}>{meta.label}</Badge>
                             </td>
-                            <td className="p-2 font-mono font-bold">{g.keyValue}</td>
+                            <td className="p-2 font-mono font-bold text-foreground">{g.keyValue}</td>
                             <td className="p-2">
                               <div className="flex flex-wrap gap-1">
                                 {g.tags.map((t) => (
@@ -1070,12 +1070,12 @@ function UnifiedCompareCenterPage() {
                                 ))}
                               </div>
                               {g.rateTransferBlockReason ? (
-                                <div className="text-[10px] text-amber-600 mt-0.5">{g.rateTransferBlockReason}</div>
+                                <div className="text-[10px] text-amber-700 dark:text-amber-300 mt-0.5">{g.rateTransferBlockReason}</div>
                               ) : null}
                             </td>
-                            <td className="p-2 text-end font-mono">{fmtSAR(g.quantityImpact)}</td>
-                            <td className="p-2 text-end font-mono">{fmtSAR(g.priceImpact)}</td>
-                            <td className="p-2 text-end font-mono font-bold">{fmtSAR(g.netDelta)}</td>
+                            <td className="p-2 text-end font-mono text-foreground">{fmtSAR(g.quantityImpact)}</td>
+                            <td className="p-2 text-end font-mono text-foreground">{fmtSAR(g.priceImpact)}</td>
+                            <td className="p-2 text-end font-mono font-bold text-foreground">{fmtSAR(g.netDelta)}</td>
                             <td className="p-2 text-center">
                               <select
                                 value={decisions[g.id] ?? "pending"}
@@ -1086,7 +1086,7 @@ function UnifiedCompareCenterPage() {
                                     [g.id]: e.target.value as MergeIdentityDecision,
                                   }))
                                 }
-                                className="h-6 rounded border bg-background px-1 text-[10px]"
+                                className="h-6 rounded border border-border bg-background text-foreground px-1 text-[10px]"
                               >
                                 <option value="accept_new">قبول التعديل</option>
                                 <option value="keep_old">الاحتفاظ بالقديم</option>
@@ -1114,7 +1114,7 @@ function UnifiedCompareCenterPage() {
                   </CardHeader>
                   <CardContent className="p-3 overflow-x-auto">
                     <table className="w-full text-xs">
-                      <thead className="border-b bg-muted/30">
+                      <thead className="border-b border-border bg-muted/60 text-foreground">
                         <tr>
                           <th className="p-1.5 text-start">العمود</th>
                           <th className="p-1.5 text-start">الأصل</th>
@@ -1122,7 +1122,7 @@ function UnifiedCompareCenterPage() {
                           <th className="p-1.5 text-start">حالة المعادلة</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y">
+                      <tbody className="divide-y divide-border/50">
                         {activeGroup.cellDiffs.map((cd, idx) => (
                           <tr
                             key={idx}
@@ -1131,20 +1131,20 @@ function UnifiedCompareCenterPage() {
                                 ? "bg-purple-500/10"
                                 : cd.valueChanged
                                   ? "bg-amber-500/10"
-                                  : "",
+                                  : "odd:bg-card even:bg-muted/15",
                             )}
                           >
-                            <td className="p-1.5 font-medium">{cd.colLabel}</td>
-                            <td className="p-1.5 font-mono">
+                            <td className="p-1.5 font-medium text-foreground">{cd.colLabel}</td>
+                            <td className="p-1.5 font-mono text-foreground">
                               {cd.leftCell?.displayText ?? "—"}
                               {cd.leftCell?.formula ? (
-                                <span className="block text-[10px] text-purple-600">{cd.leftCell.formula}</span>
+                                <span className="block text-[10px] text-purple-700 dark:text-purple-300">{cd.leftCell.formula}</span>
                               ) : null}
                             </td>
-                            <td className="p-1.5 font-mono">
+                            <td className="p-1.5 font-mono text-foreground">
                               {cd.rightCell?.displayText ?? "—"}
                               {cd.rightCell?.formula ? (
-                                <span className="block text-[10px] text-purple-600">{cd.rightCell.formula}</span>
+                                <span className="block text-[10px] text-purple-700 dark:text-purple-300">{cd.rightCell.formula}</span>
                               ) : null}
                             </td>
                             <td className="p-1.5 text-[10px] text-muted-foreground">{cd.formulaState}</td>
@@ -1166,7 +1166,7 @@ function UnifiedCompareCenterPage() {
                   </CardHeader>
                   <CardContent className="p-2 overflow-x-auto max-h-56 overflow-y-auto">
                     <table className="w-full text-xs">
-                      <thead className="border-b bg-muted/30">
+                      <thead className="border-b border-border bg-muted/60 text-foreground">
                         <tr>
                           <th className="p-1.5 text-start">النوع</th>
                           <th className="p-1.5 text-start">المرجع</th>

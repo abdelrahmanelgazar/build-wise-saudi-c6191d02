@@ -28,7 +28,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { FolderPlus, Plus, Download, Layers, RefreshCw, Trash2, AlertTriangle, FileSpreadsheet, Copy, FileSearch } from "lucide-react";
+import { FolderPlus, Plus, Download, Layers, RefreshCw, Trash2, AlertTriangle, FileSpreadsheet, Copy, FileSearch, Lock } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { isRevisionFrozen, resolveResourcePriceTier } from "@/lib/workspace-company-service";
 import { createBoqComparisonBatch } from "@/lib/boq-comparison-service";
 import { getTaskRoutingPoliciesServerFn } from "@/lib/ai-estimation-fn";
 import { CSI_DIVISIONS } from "@/lib/csi-divisions";
@@ -263,11 +265,59 @@ function BoqPage() {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
       const { data, error } = await estimationClient
         .from("projects")
-        .select("id, name, excel_headers, excel_pre_headers, excel_sheets_order")
+        .select("id, name, company_id, workspace_id, excel_headers, excel_pre_headers, excel_sheets_order")
         .eq("id", projectId)
         .maybeSingle();
       if (error) throw error;
-      return data;
+      return data as (Record<string, any> & { id: string; name: string }) | null;
+    },
+  });
+
+  const { data: activeRevision } = useQuery({
+    queryKey: ["active_boq_revision_state", activeRevisionId],
+    enabled: Boolean(activeRevisionId),
+    queryFn: async () => {
+      if (!activeRevisionId) return null;
+      const { data, error } = await estimationClient
+        .from("boq_revisions")
+        .select("id, rev_no, state")
+        .eq("id", activeRevisionId)
+        .maybeSingle();
+      if (error) return null;
+      return (data as { id: string; rev_no: number; state: string } | null) ?? null;
+    },
+  });
+
+  const revisionFrozen = Boolean(activeRevision && isRevisionFrozen(activeRevision.state));
+
+  const { data: tierPricingCatalog } = useQuery({
+    queryKey: ["boq_tier_catalog", project?.workspace_id ?? "none", project?.company_id ?? "none"],
+    enabled: Boolean(projectId && project),
+    queryFn: async () => {
+      const wsId = project?.workspace_id ? String(project.workspace_id) : null;
+      const compId = project?.company_id ? String(project.company_id) : null;
+      const [resRes, quotesRes] = await Promise.all([
+        wsId
+          ? estimationClient.from("resources").select("*").eq("workspace_id", wsId)
+          : estimationClient.from("resources").select("*").eq("project_id", projectId!),
+        compId
+          ? estimationClient.from("supplier_quotes").select("*").eq("company_id", compId)
+          : estimationClient.from("supplier_quotes").select("*").eq("project_id", projectId!),
+      ]);
+      const quotesList = ((quotesRes.data as unknown) as Array<Record<string, any>> | null) ?? [];
+      let quoteItemsList: Array<Record<string, any>> = [];
+      if (quotesList.length > 0) {
+        const qIds = new Set(quotesList.map((q) => String(q["id"])));
+        const { data: qiData } = await estimationClient.from("supplier_quote_items").select("*");
+        quoteItemsList = (((qiData as unknown) as Array<Record<string, any>> | null) ?? []).filter((qi) =>
+          qIds.has(String(qi["quote_id"])),
+        );
+      }
+      return {
+        resources: ((resRes.data as unknown) as Array<Record<string, any>> | null) ?? [],
+        supplierQuotes: quotesList,
+        supplierQuoteItems: quoteItemsList,
+      };
     },
   });
 
@@ -509,8 +559,43 @@ function BoqPage() {
     [activeRows, paRates],
   );
 
+  const boqNeedsPricingCount = useMemo(() => {
+    if (!tierPricingCatalog) return 0;
+    let count = 0;
+    for (const r of activeRows) {
+      if (r.is_group || r.is_included_elsewhere) continue;
+      const resolvedBoq = resolveBoqItemPricing({
+        item: r,
+        ...(paRates.grouped.get(r.id) ? { paLines: paRates.grouped.get(r.id)! } : {}),
+        hasAnalysisFlag: paRates.paIds.has(r.id),
+        ...(paRates.markupBy.get(r.id) ? { markup: paRates.markupBy.get(r.id)! } : {}),
+      });
+      if (resolvedBoq.approvedUnitRate > 0) continue;
+      const tierRes = resolveResourcePriceTier({
+        resource: {
+          name_ar: r.description_ar,
+          unit: r.unit,
+          unit_price: r.manual_unit_price ?? null,
+        },
+        projectId,
+        companyId: project?.company_id ?? null,
+        workspaceId: project?.workspace_id ?? null,
+        projectBoqRevisionState: activeRevision?.state ?? null,
+        paItems: paItems as any[],
+        resources: tierPricingCatalog.resources,
+        supplierQuotes: tierPricingCatalog.supplierQuotes,
+        supplierQuoteItems: tierPricingCatalog.supplierQuoteItems,
+      });
+      if (tierRes.tier === "needs_pricing") count += 1;
+    }
+    return count;
+  }, [activeRows, paRates, paItems, tierPricingCatalog, projectId, project, activeRevision?.state]);
+
   const delMut = useMutation({
     mutationFn: async (id: string) => {
+      if (revisionFrozen) {
+        throw new Error("لا يمكن حذف بنود في مراجعة معتمدة أو مجمّدة.");
+      }
       const { error } = await estimationClient.from("boq_items").delete().eq("id", id);
       if (error) throw error;
     },
@@ -560,6 +645,10 @@ function BoqPage() {
 
   const handleClearCurrentBoq = async () => {
     if (!projectId) return;
+    if (revisionFrozen) {
+      toast.error("لا يمكن إفراغ جدول مراجعة معتمدة أو مجمّدة.");
+      return;
+    }
     setIsClearing(true);
     try {
 
@@ -592,6 +681,10 @@ function BoqPage() {
       toast.error(t("boq.selectProjectFirst", "اختر مشروعاً أولاً"));
       return;
     }
+    if (revisionFrozen) {
+      toast.error("لا يمكن تعديل أقسام CSI في مراجعة معتمدة أو مجمّدة.");
+      return;
+    }
     const standardMainDivisions = [
       { code: "01", name_ar: "القسم الأول — المتطلبات العامة للمشروع", name_en: "General Requirements" },
       { code: "02", name_ar: "القسم الثاني — أعمال الموقع والظروف القائمة", name_en: "Existing Conditions" },
@@ -615,7 +708,8 @@ function BoqPage() {
     try {
       setIsInitializingCsi(true);
       const { data: userData } = await estimationClient.auth.getUser();
-      const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const user_id = userData.user?.id;
+      if (!user_id) throw new Error("يجب تسجيل الدخول أولاً.");
 
       const { data: existing } = await estimationClient
         .from("boq_items")
@@ -783,7 +877,7 @@ function BoqPage() {
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <PricedBoqImportDialog key={boqScopeKey} boqItems={rows as any[]} />
+            {!revisionFrozen && <PricedBoqImportDialog key={boqScopeKey} boqItems={rows as any[]} />}
 
             <Button
               variant="outline"
@@ -801,7 +895,7 @@ function BoqPage() {
               variant="outline"
               size="sm"
               onClick={() => setClearDialogOpen(true)}
-              disabled={rows.length === 0 || !projectId}
+              disabled={revisionFrozen || rows.length === 0 || !projectId}
               className="gap-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 hover:border-destructive/30"
               title="تفريغ أو إزالة جدول الكميات الحالي لهذا المشروع"
             >
@@ -813,21 +907,38 @@ function BoqPage() {
               variant="outline"
               size="sm"
               onClick={handleInitCsiDivisions}
-              disabled={isInitializingCsi || !projectId}
+              disabled={revisionFrozen || isInitializingCsi || !projectId}
               className="gap-1.5"
               title="إنشاء كافة مجموعات أقسام CSI القياسية دفعة واحدة في جدول الكميات"
             >
               <Layers className="h-4 w-4 text-primary" />
               {isInitializingCsi ? "جاري التهيئة..." : "تهيئة أقسام CSI"}
             </Button>
-            <ImportExcelDialog />
-            <NewBoqDialog isGroup parentOptions={tree} />
-            <NewBoqDialog parentOptions={tree} />
+            {!revisionFrozen && (
+              <>
+                <ImportExcelDialog />
+                <NewBoqDialog isGroup parentOptions={tree} />
+                <NewBoqDialog parentOptions={tree} />
+              </>
+            )}
           </div>
         }
       />
 
       <div className="mt-2 flex flex-col gap-3">
+        {revisionFrozen && activeRevision && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>
+                المراجعة <strong>REV.{String(activeRevision.rev_no).padStart(2, "0")}</strong> ({activeRevision.state}) معتمدة/مجمّدة — التعديل والحذف مقفل لحماية الأسعار التاريخية.
+              </span>
+            </div>
+            <Badge variant="outline" className="border-amber-500/40 bg-background text-amber-800 dark:text-amber-200">
+              قراءة فقط (Frozen)
+            </Badge>
+          </div>
+        )}
         {projectTenders.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
             <div className="flex items-center gap-2 flex-wrap">
@@ -923,12 +1034,20 @@ function BoqPage() {
               <span className="font-bold tabular-nums text-sm text-primary">{boqCoverage.countCoveragePct}%</span>
               {boqCoverage.gapItems > 0 && (
                 <Link to="/item-breakdown-library">
-                  <span className="text-[11px] font-semibold text-amber-600 hover:underline">
+                  <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 hover:underline">
                     ({boqCoverage.gapItems} فجوة ← المكتبة)
                   </span>
                 </Link>
               )}
             </div>
+            {boqNeedsPricingCount > 0 && (
+              <>
+                <div className="w-px h-6 bg-border/60 hidden sm:block"></div>
+                <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px]">
+                  بحاجة إلى تسعير: {boqNeedsPricingCount}
+                </Badge>
+              </>
+            )}
             <Button
               type="button"
               size="sm"
@@ -997,6 +1116,10 @@ function BoqPage() {
           expanded={expanded}
           onToggle={toggle}
           onDelete={(n) => {
+            if (revisionFrozen) {
+              toast.error("لا يمكن حذف بنود في مراجعة معتمدة أو مجمّدة.");
+              return;
+            }
             if (
               confirm(`حذف ${n.is_group ? "المجموعة" : "البند"} «${n.description_ar}»؟`)
             ) {
@@ -1094,7 +1217,7 @@ function BoqPage() {
                 </div>
               )}
               {exportPreview.report && exportPreview.report.warnings.length > 0 && (
-                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-200 space-y-1">
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-800 dark:text-amber-200 space-y-1">
                   {exportPreview.report.warnings.map((w, idx) => (
                     <div key={idx}>• {w}</div>
                   ))}
@@ -1212,7 +1335,8 @@ function NewBoqDialog({
     mutationFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
       const { data: userData } = await estimationClient.auth.getUser();
-      const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const user_id = userData.user?.id;
+      if (!user_id) throw new Error("يجب تسجيل الدخول أولاً.");
 
       let finalParentId: string | null = null;
       let level = 0;

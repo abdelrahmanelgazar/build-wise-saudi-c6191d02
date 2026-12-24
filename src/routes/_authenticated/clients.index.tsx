@@ -7,8 +7,6 @@ import { CompaniesManager } from "@/components/clients/companies-manager";
 import {
   Building2,
   Search,
-  FolderKanban,
-  FileText,
   TrendingUp,
   MoreVertical,
   Archive,
@@ -44,10 +42,18 @@ import { NewClientDialog } from "@/components/clients/new-client-dialog";
 import { MergeClientsDialog } from "@/components/clients/merge-clients-dialog";
 import { fmtSAR } from "@/lib/format";
 import { useLanguage } from "@/lib/i18n";
+import { useActiveCompanyId } from "@/lib/active-project";
+import { resolveActiveWorkspaceContext } from "@/lib/workspace-company-service";
+import {
+  clearNewSearchParam,
+  subscribeWorkspaceCommand,
+} from "@/lib/workspace-nav-commands";
 
 const clientsSearchSchema = z.object({
   company: z.string().optional(),
+  companyId: z.string().optional(),
   owner: z.string().optional(),
+  new: z.union([z.string(), z.number()]).optional(),
   newCompany: z.union([z.string(), z.number()]).optional(),
   editCompany: z.union([z.string(), z.number()]).optional(),
 });
@@ -67,14 +73,40 @@ export const Route = createFileRoute("/_authenticated/clients/")({
 });
 
 function ClientsIndexPage() {
-  const { t, language } = useLanguage();
+  const { language } = useLanguage();
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const { company: urlCompany, owner: urlOwner, newCompany: urlNewCompany, editCompany: urlEditCompany } = Route.useSearch();
+  const activeCompanyId = useActiveCompanyId();
+  const {
+    company: urlCompany,
+    companyId: urlCompanyId,
+    owner: urlOwner,
+    new: urlNew,
+    newCompany: urlNewCompany,
+    editCompany: urlEditCompany,
+  } = Route.useSearch();
+
   const initialSearch = urlOwner || (urlCompany && urlCompany !== "شركة غير محددة" ? urlCompany : "");
   const [search, setSearch] = useState(initialSearch);
   const [typeFilter, setTypeFilter] = useState<ClientType | "all">("all");
   const [statusFilter, setStatusFilter] = useState<ClientStatus | "all">("active");
+  const [newClientOpen, setNewClientOpen] = useState(Boolean(urlNew));
+  const [commandCompanyId, setCommandCompanyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (urlNew) {
+      setNewClientOpen(true);
+    }
+  }, [urlNew]);
+
+  useEffect(() => {
+    return subscribeWorkspaceCommand((cmd) => {
+      if (cmd.type === "new-client") {
+        setCommandCompanyId(cmd.companyId ?? null);
+        setNewClientOpen(true);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const next = urlOwner || (urlCompany && urlCompany !== "شركة غير محددة" ? urlCompany : "");
@@ -91,9 +123,21 @@ function ClientsIndexPage() {
     },
   });
 
+  const { data: workspaceCtx } = useQuery({
+    queryKey: ["active-workspace-context"],
+    queryFn: () => resolveActiveWorkspaceContext(),
+  });
+
+  const effectiveCompanyId = urlCompanyId ?? activeCompanyId ?? null;
+
   const { data: clients = [], isLoading } = useQuery({
-    queryKey: ["clients"],
-    queryFn: fetchClientsWithStats,
+    queryKey: ["clients", workspaceCtx?.workspaceId ?? "auto", effectiveCompanyId ?? "all"],
+    enabled: Boolean(workspaceCtx),
+    queryFn: () =>
+      fetchClientsWithStats({
+        ...(workspaceCtx?.workspaceId ? { workspaceId: workspaceCtx.workspaceId } : {}),
+        ...(effectiveCompanyId ? { companyId: effectiveCompanyId } : {}),
+      }),
   });
 
   const archiveMut = useMutation({
@@ -122,14 +166,25 @@ function ClientsIndexPage() {
       });
   }, [clients, search, typeFilter, statusFilter]);
 
-  // Overall KPI metrics
   const totalCount = clients.length;
   const govCount = clients.filter((c) => c.type === "government").length;
   const privateCount = clients.filter((c) => c.type === "private" || c.type === "semi_gov").length;
   const totalPipelineVal = clients.reduce((s, c) => s + c.total_value, 0);
 
+  const handleCloseNewClientDialog = (nextOpen: boolean) => {
+    setNewClientOpen(nextOpen);
+    if (!nextOpen) {
+      setCommandCompanyId(null);
+      clearNewSearchParam({
+        navigate: navigate as any,
+        pathname: "/clients",
+        keys: ["new", "companyId"],
+      });
+    }
+  };
+
   return (
-    <div className="p-6 space-y-6">
+    <div className="p-6 space-y-6 bg-background text-foreground">
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -138,19 +193,22 @@ function ClientsIndexPage() {
             <span>العملاء والجهات المالكة</span>
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            إدارة سجل العملاء، تجميع المشاريع والمنافسات تحت كل جهة، ومتابعة الفرص والمواعيد.
+            إدارة سجل العملاء، تجميع المشاريع والمنافسات تحت كل شركة وجهة مالكة، ومتابعة الفرص.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <MergeClientsDialog clients={clients} />
-          <NewClientDialog />
+          <Button className="gap-2" onClick={() => setNewClientOpen(true)}>
+            <Plus className="h-4 w-4" />
+            <span>عميل جديد</span>
+          </Button>
         </div>
       </div>
 
       {/* KPI Stats Summary Cards */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <Card className="bg-card/60">
+        <Card className="bg-card border-border">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               إجمالي العملاء
@@ -158,38 +216,44 @@ function ClientsIndexPage() {
             <Building2 className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono">{totalCount}</div>
-            <p className="text-[11px] text-muted-foreground mt-0.5">جهات مسجلة بالنظام</p>
+            <div className="text-2xl font-bold font-mono text-foreground">{totalCount}</div>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              {effectiveCompanyId ? "عملاء مرتبطون بالشركة النشطة" : "جهات مسجلة بالمساحة"}
+            </p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/60">
+        <Card className="bg-card border-border">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               جهات حكومية
             </CardTitle>
-            <ShieldCheck className="h-4 w-4 text-emerald-500" />
+            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono text-emerald-500">{govCount}</div>
+            <div className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+              {govCount}
+            </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">وزارات وهيئات عامة</p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/60">
+        <Card className="bg-card border-border">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               قطاع خاص وشبه حكومي
             </CardTitle>
-            <Briefcase className="h-4 w-4 text-blue-500" />
+            <Briefcase className="h-4 w-4 text-blue-600 dark:text-blue-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono text-blue-500">{privateCount}</div>
+            <div className="text-2xl font-bold font-mono text-blue-600 dark:text-blue-400">
+              {privateCount}
+            </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">شركات ومطورين</p>
           </CardContent>
         </Card>
 
-        <Card className="bg-card/60">
+        <Card className="bg-card border-border">
           <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               قيمة مشاريع العملاء
@@ -197,7 +261,10 @@ function ClientsIndexPage() {
             <TrendingUp className="h-4 w-4 text-primary" />
           </CardHeader>
           <CardContent>
-            <div className="text-xl font-bold font-mono text-primary truncate" title={fmtSAR(totalPipelineVal, language)}>
+            <div
+              className="text-xl font-bold font-mono text-primary truncate"
+              title={fmtSAR(totalPipelineVal, language)}
+            >
               {fmtSAR(totalPipelineVal, language)}
             </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">إجمالي الميزانيات التقديرية</p>
@@ -208,10 +275,22 @@ function ClientsIndexPage() {
       {/* Companies CRUD & Client/Project Linking Panel */}
       <CompaniesManager
         clients={clients}
+        {...(effectiveCompanyId ? { selectedCompanyId: effectiveCompanyId } : {})}
         {...(urlCompany ? { selectedCompanyName: urlCompany } : {})}
         openNewCompany={Boolean(urlNewCompany)}
         openEditForSelected={Boolean(urlEditCompany)}
-        onClearCompanyFilter={() => void navigate({ to: "/clients" })}
+        onDialogOpenChange={(_, isOpen) => {
+          if (!isOpen) {
+            clearNewSearchParam({
+              navigate: navigate as any,
+              pathname: "/clients",
+              keys: ["newCompany", "editCompany"],
+            });
+          }
+        }}
+        onClearCompanyFilter={() =>
+          void navigate({ to: "/clients", search: {}, replace: true })
+        }
       />
 
       {/* Filter and Search Bar */}
@@ -257,13 +336,16 @@ function ClientsIndexPage() {
           جاري تحميل بيانات العملاء…
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border p-12 text-center space-y-3">
+        <div className="rounded-lg border border-dashed border-border bg-card p-12 text-center space-y-3">
           <Building2 className="mx-auto h-10 w-10 text-muted-foreground opacity-40" />
-          <h3 className="text-base font-semibold">لا يوجد عملاء مطابقين للبحث</h3>
+          <h3 className="text-base font-semibold text-foreground">لا يوجد عملاء مطابقين للبحث</h3>
           <p className="text-xs text-muted-foreground">
-            يمكنك إضافة عميل جديد للبدء في تجميع المشاريع والمنافسات تحت ملفه.
+            يمكنك إضافة عميل جديد وربطه بشركة للبدء في تجميع المشاريع والمنافسات تحت ملفه.
           </p>
-          <NewClientDialog />
+          <Button className="gap-2" onClick={() => setNewClientOpen(true)}>
+            <Plus className="h-4 w-4" />
+            <span>عميل جديد</span>
+          </Button>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -275,7 +357,7 @@ function ClientsIndexPage() {
             return (
               <Card
                 key={client.id}
-                className="group relative flex flex-col justify-between transition-all hover:border-primary/50 hover:shadow-md bg-card/70"
+                className="group relative flex flex-col justify-between transition-all hover:border-primary/50 hover:shadow-md bg-card border-border"
               >
                 <CardHeader className="pb-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -298,7 +380,11 @@ function ClientsIndexPage() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          <Link to="/clients/$clientId" params={{ clientId: client.id }}>
+                          <Link
+                            to="/clients/$clientId"
+                            params={{ clientId: client.id }}
+                            search={effectiveCompanyId ? ({ companyId: effectiveCompanyId } as any) : {}}
+                          >
                             <DropdownMenuItem className="gap-2 cursor-pointer">
                               <ExternalLink className="h-3.5 w-3.5" />
                               <span>فتح ملف العميل</span>
@@ -321,9 +407,10 @@ function ClientsIndexPage() {
                   <Link
                     to="/clients/$clientId"
                     params={{ clientId: client.id }}
+                    search={effectiveCompanyId ? ({ companyId: effectiveCompanyId } as any) : {}}
                     className="block group-hover:text-primary transition-colors"
                   >
-                    <CardTitle className="text-base font-bold leading-snug line-clamp-2">
+                    <CardTitle className="text-base font-bold leading-snug line-clamp-2 text-foreground">
                       {client.name}
                     </CardTitle>
                   </Link>
@@ -337,7 +424,6 @@ function ClientsIndexPage() {
                 </CardHeader>
 
                 <CardContent className="space-y-3 pt-0">
-                  {/* Primary contact if available */}
                   {primaryContact && (
                     <div className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground space-y-1">
                       <div className="font-medium text-foreground flex items-center justify-between">
@@ -361,28 +447,30 @@ function ClientsIndexPage() {
                     </div>
                   )}
 
-                  {/* Metrics summary */}
                   <div className="grid grid-cols-2 gap-2 border-t border-border/50 pt-2.5 text-xs">
                     <div>
                       <span className="text-muted-foreground text-[11px] block">المشاريع:</span>
-                      <span className="font-bold font-mono text-sm">
+                      <span className="font-bold font-mono text-sm text-foreground">
                         {client.projects_count} مشاريع
                       </span>
                     </div>
                     <div>
                       <span className="text-muted-foreground text-[11px] block">المنافسات النشطة:</span>
-                      <span className="font-bold font-mono text-sm text-emerald-500">
+                      <span className="font-bold font-mono text-sm text-emerald-600 dark:text-emerald-400">
                         {client.active_tenders_count} منافسة
                       </span>
                     </div>
                   </div>
 
-                  {/* Footer actions */}
                   <div className="flex items-center justify-between pt-1 border-t border-border/40">
                     <span className="text-xs font-semibold font-mono text-primary">
                       {fmtSAR(client.total_value, language)}
                     </span>
-                    <Link to="/clients/$clientId" params={{ clientId: client.id }}>
+                    <Link
+                      to="/clients/$clientId"
+                      params={{ clientId: client.id }}
+                      search={effectiveCompanyId ? ({ companyId: effectiveCompanyId } as any) : {}}
+                    >
                       <Button size="sm" variant="ghost" className="gap-1 text-xs h-7 px-2">
                         <span>تفاصيل العميل</span>
                         <ExternalLink className="h-3 w-3" />
@@ -395,6 +483,13 @@ function ClientsIndexPage() {
           })}
         </div>
       )}
+
+      <NewClientDialog
+        open={newClientOpen}
+        onOpenChange={handleCloseNewClientDialog}
+        defaultCompanyId={commandCompanyId ?? effectiveCompanyId}
+        {...(workspaceCtx?.workspaceId ? { workspaceId: workspaceCtx.workspaceId } : {})}
+      />
     </div>
   );
 }

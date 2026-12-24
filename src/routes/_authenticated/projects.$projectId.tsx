@@ -49,6 +49,11 @@ import type { Tender, TenderStatus } from "@/types/client-tender";
 import { TENDER_STATUS_META } from "@/types/client-tender";
 import { transitionTenderStatus } from "@/lib/client-tender-service";
 import { setActiveProjectId, setActiveTenderId } from "@/lib/active-project";
+import {
+  listAuthorizedCompanies,
+  listCompanyClientLinks,
+  linkExistingClientToCompany,
+} from "@/lib/workspace-company-service";
 import type { Database } from "@/integrations/supabase/types";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
 import { ProjectRfiAddendaTab, TenderGoNoGoTab } from "@/components/projects/tender-rfi-gonogo-tabs";
@@ -58,18 +63,18 @@ type Status = Database["public"]["Enums"]["project_status"];
 type ProjectFile = Database["public"]["Tables"]["project_files"]["Row"];
 
 const STATUS_META: Record<Status, { label: string; cls: string }> = {
-  studying: { label: "قيد الدراسة", cls: "bg-muted/60 text-muted-foreground border-border/60" },
-  submitted_to_medial_man: { label: "مُرسل للوسيط (GM)", cls: "bg-amber-500/15 text-amber-500 border-amber-500/30" },
+  studying: { label: "قيد الدراسة", cls: "bg-muted/60 text-muted-foreground border-border" },
+  submitted_to_medial_man: { label: "مُرسل للوسيط (GM)", cls: "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30" },
   submitted_to_client: { label: "مُرسل للعميل", cls: "bg-primary/15 text-primary border-primary/30" },
-  waiting_for_reply: { label: "بانتظار الرد", cls: "bg-yellow-500/15 text-yellow-600 border-yellow-500/30" },
-  inquiries_sent: { label: "استفسارات للعميل", cls: "bg-cyan-500/15 text-cyan-500 border-cyan-500/30" },
-  answers_received: { label: "ردود مستلمة - دراسة", cls: "bg-indigo-500/15 text-indigo-500 border-indigo-500/30" },
-  on_hold: { label: "مُعلّق", cls: "bg-orange-500/15 text-orange-500 border-orange-500/30" },
-  client_rejected: { label: "رفض العميل", cls: "bg-red-500/15 text-red-500 border-red-500/30" },
-  construction_ongoing: { label: "تنفيذ جاري", cls: "bg-emerald-500/15 text-emerald-500 border-emerald-500/30" },
-  construction_complete: { label: "تنفيذ مكتمل", cls: "bg-teal-500/15 text-teal-500 border-teal-500/30" },
-  finished: { label: "منتهي", cls: "bg-blue-500/15 text-blue-500 border-blue-500/30" },
-  closed: { label: "مغلق", cls: "bg-muted/60 text-muted-foreground border-border/60" },
+  waiting_for_reply: { label: "بانتظار الرد", cls: "bg-yellow-500/15 text-yellow-700 dark:text-yellow-300 border-yellow-500/30" },
+  inquiries_sent: { label: "استفسارات للعميل", cls: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30" },
+  answers_received: { label: "ردود مستلمة - دراسة", cls: "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30" },
+  on_hold: { label: "مُعلّق", cls: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30" },
+  client_rejected: { label: "رفض العميل", cls: "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30" },
+  construction_ongoing: { label: "تنفيذ جاري", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30" },
+  construction_complete: { label: "تنفيذ مكتمل", cls: "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30" },
+  finished: { label: "منتهي", cls: "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30" },
+  closed: { label: "مغلق", cls: "bg-muted/60 text-muted-foreground border-border" },
 };
 
 export const Route = createFileRoute("/_authenticated/projects/$projectId")({
@@ -324,33 +329,43 @@ function QuickLink({
 function ProjectInfoForm({ project }: { project: Project }) {
   const qc = useQueryClient();
   const { data: companies = [] } = useQuery({
-    queryKey: ["companies"],
-    queryFn: async () => {
-      const { data } = await (estimationClient as any)
-        .from("companies")
-        .select("id, name, code")
-        .order("name", { ascending: true });
-      return (data ?? []) as Array<{ id: string; name: string; code: string | null }>;
-    },
+    queryKey: ["authorized-companies", (project as any).workspace_id ?? "auto"],
+    queryFn: () =>
+      listAuthorizedCompanies(
+        (project as any).workspace_id ? { workspaceId: (project as any).workspace_id } : undefined,
+      ),
   });
   const { data: projectOwners = [] } = useQuery({
-    queryKey: ["clients"],
+    queryKey: ["clients", (project as any).workspace_id ?? "auto"],
     queryFn: async () => {
-      const { data } = await estimationClient
+      let q = estimationClient
         .from("clients")
-        .select("id, name, code")
+        .select("id, name, code, status, archived_at")
         .order("name", { ascending: true });
-      return ((data as unknown) as Array<{ id: string; name: string; code?: string | null }> | null) ?? [];
+      if ((project as any).workspace_id) {
+        q = q.eq("workspace_id", (project as any).workspace_id);
+      }
+      const { data } = await q;
+      return (
+        ((data as unknown) as Array<{
+          id: string;
+          name: string;
+          code?: string | null;
+          status?: string;
+          archived_at?: string | null;
+        }> | null) ?? []
+      ).filter((c) => c.status !== "archived" && !c.archived_at);
     },
   });
-  const [customCompany, setCustomCompany] = useState(false);
-  const [customOwner, setCustomOwner] = useState(false);
   const [form, setForm] = useState({
     project_no: project.project_no != null ? String(project.project_no) : "",
     code: project.code ?? "",
     name: project.name,
+    company_id: (project as any).company_id ?? "",
     company_name: (project as any).company_name ?? "",
+    client_id: (project as any).client_id ?? "",
     client_name: project.client_name ?? "",
+    company_client_link_id: (project as any).company_client_link_id ?? "",
     location: project.location ?? "",
     area: project.area ?? "",
     scope_of_work: project.scope_of_work ?? "",
@@ -367,16 +382,40 @@ function ProjectInfoForm({ project }: { project: Project }) {
     notes: project.notes ?? "",
   });
 
+  const { data: companyLinks = [] } = useQuery({
+    queryKey: ["company-client-links", form.company_id || "none"],
+    enabled: Boolean(form.company_id),
+    queryFn: () => listCompanyClientLinks(form.company_id),
+  });
+
   const mut = useMutation({
     mutationFn: async () => {
+      let nextLinkId = form.company_client_link_id || null;
+      if (form.company_id && form.client_id) {
+        const existingLink = companyLinks.find((l) => l.client_id === form.client_id);
+        if (existingLink) {
+          nextLinkId = existingLink.id;
+        } else {
+          const link = await linkExistingClientToCompany({
+            ...((project as any).workspace_id ? { workspaceId: (project as any).workspace_id } : {}),
+            companyId: form.company_id,
+            clientId: form.client_id,
+          });
+          nextLinkId = link.id;
+        }
+      }
+
       const { error } = await estimationClient
         .from("projects")
         .update({
           project_no: form.project_no === "" ? null : Number(form.project_no),
           code: form.code || null,
           name: form.name,
+          company_id: form.company_id || null,
           company_name: form.company_name.trim() || null,
+          client_id: form.client_id || null,
           client_name: form.client_name.trim() || null,
+          company_client_link_id: nextLinkId,
           location: form.location || null,
           area: form.area || null,
           scope_of_work: form.scope_of_work || null,
@@ -399,6 +438,7 @@ function ProjectInfoForm({ project }: { project: Project }) {
       toast.success("تم الحفظ");
       qc.invalidateQueries({ queryKey: ["project", project.id] });
       qc.invalidateQueries({ queryKey: ["projects"] });
+      qc.invalidateQueries({ queryKey: ["unlinked-legacy-projects"] });
     },
     onError: (e: Error) => toast.error(e.message),
   });
@@ -412,101 +452,58 @@ function ProjectInfoForm({ project }: { project: Project }) {
         <Field label="الكود">
           <Input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
         </Field>
-        <Field label="العميل (الشركة)">
-          {!customCompany ? (
-            <Select
-              value={form.company_name || "__none__"}
-              onValueChange={(v) => {
-                if (v === "__custom__") {
-                  setCustomCompany(true);
-                  return;
-                }
-                setForm({ ...form, company_name: v === "__none__" ? "" : v });
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="اختر العميل (الشركة)…" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">— غير محدد —</SelectItem>
-                {form.company_name &&
-                  !companies.some((c) => c.name.trim() === form.company_name.trim()) && (
-                    <SelectItem value={form.company_name}>{form.company_name}</SelectItem>
-                  )}
-                {companies.map((c) => (
-                  <SelectItem key={c.id} value={c.name}>
-                    {c.name}{c.code ? ` (${c.code})` : ""}
-                  </SelectItem>
-                ))}
-                <SelectItem value="__custom__">+ إدخال اسم شركة يدوياً…</SelectItem>
-              </SelectContent>
-            </Select>
-          ) : (
-            <div className="flex gap-1.5">
-              <Input
-                value={form.company_name}
-                onChange={(e) => setForm({ ...form, company_name: e.target.value })}
-                placeholder="اسم الشركة (العميل)"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shrink-0 text-xs px-2"
-                onClick={() => setCustomCompany(false)}
-              >
-                قائمة
-              </Button>
-            </div>
-          )}
+        <Field label="الشركة (الجهة الدارسة)">
+          <Select
+            value={form.company_id || "__none__"}
+            onValueChange={(v) => {
+              if (v === "__none__") return;
+              const comp = companies.find((c) => c.id === v);
+              setForm((prev) => ({
+                ...prev,
+                company_id: v,
+                company_name: comp?.name ?? prev.company_name,
+                company_client_link_id: "",
+              }));
+            }}
+          >
+            <SelectTrigger>
+              <SelectValue placeholder="اختر الشركة…" />
+            </SelectTrigger>
+            <SelectContent>
+              {companies.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  {c.name}{c.code ? ` (${c.code})` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
-        <Field label="اسم مالك المشروع">
-          {!customOwner ? (
-            <Select
-              value={form.client_name || "__none__"}
-              onValueChange={(v) => {
-                if (v === "__custom__") {
-                  setCustomOwner(true);
-                  return;
-                }
-                setForm({ ...form, client_name: v === "__none__" ? "" : v });
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="اختر مالك المشروع…" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">— غير محدد —</SelectItem>
-                {form.client_name &&
-                  !projectOwners.some((o) => o.name.trim() === form.client_name.trim()) && (
-                    <SelectItem value={form.client_name}>{form.client_name}</SelectItem>
-                  )}
-                {projectOwners.map((o) => (
-                  <SelectItem key={o.id} value={o.name}>
-                    {o.name}{o.code ? ` (${o.code})` : ""}
-                  </SelectItem>
-                ))}
-                <SelectItem value="__custom__">+ إدخال اسم مالك المشروع يدوياً…</SelectItem>
-              </SelectContent>
-            </Select>
-          ) : (
-            <div className="flex gap-1.5">
-              <Input
-                value={form.client_name}
-                onChange={(e) => setForm({ ...form, client_name: e.target.value })}
-                placeholder="اسم مالك المشروع"
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shrink-0 text-xs px-2"
-                onClick={() => setCustomOwner(false)}
-              >
-                قائمة
-              </Button>
-            </div>
-          )}
+        <Field label="العميل / مالك المشروع">
+          <Select
+            value={form.client_id || "__none__"}
+            onValueChange={(v) => {
+              if (v === "__none__") return;
+              const owner = projectOwners.find((o) => o.id === v);
+              const matchedLink = companyLinks.find((l) => l.client_id === v);
+              setForm((prev) => ({
+                ...prev,
+                client_id: v,
+                client_name: owner?.name ?? prev.client_name,
+                company_client_link_id: matchedLink?.id ?? "",
+              }));
+            }}
+          >
+            <SelectTrigger>
+              <SelectValue placeholder="اختر مالك المشروع…" />
+            </SelectTrigger>
+            <SelectContent>
+              {projectOwners.map((o) => (
+                <SelectItem key={o.id} value={o.id}>
+                  {o.name}{o.code ? ` (${o.code})` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </Field>
         <Field label="اسم المشروع">
           <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -647,7 +644,9 @@ function ProjectFiles({ projectId, userId }: { projectId: string; userId?: strin
   async function handleUpload(file: File) {
     setUploading(true);
     try {
-      const effectiveUserId = userId || "default-user";
+      const { data: userData } = await estimationClient.auth.getUser();
+      const effectiveUserId = userId || userData.user?.id;
+      if (!effectiveUserId) throw new Error("يجب تسجيل الدخول أولاً.");
       const path = `${effectiveUserId}/${projectId}/${Date.now()}_${file.name}`;
       const { error: upErr } = await estimationClient.storage.from("project-files").upload(path, file);
       if (upErr) throw upErr;
@@ -776,7 +775,8 @@ function ProjectTendersTab({
   const addMut = useMutation({
     mutationFn: async () => {
       const { data: userData } = await estimationClient.auth.getUser();
-      const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const user_id = userData.user?.id;
+      if (!user_id) throw new Error("يجب تسجيل الدخول أولاً.");
 
       const { data, error } = await (estimationClient as any)
         .from("tenders")
@@ -818,7 +818,8 @@ function ProjectTendersTab({
     setIsTransitioning(true);
     try {
       const { data: userData } = await estimationClient.auth.getUser();
-      const user_id = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const user_id = userData.user?.id;
+      if (!user_id) throw new Error("يجب تسجيل الدخول أولاً.");
       await transitionTenderStatus(
         transitionTender.id,
         transitionTender.status as TenderStatus,

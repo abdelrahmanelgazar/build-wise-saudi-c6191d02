@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { estimationClient } from "@/lib/estimation-client";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -28,12 +28,11 @@ import {
   Folder,
   FolderOpen,
   Plus,
-  FileSpreadsheet,
-  FileText,
   BarChart3,
   ExternalLink,
-  Layers,
   Sparkles,
+  AlertTriangle,
+  X,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -51,9 +50,14 @@ import {
 import { fmtSAR, fmtNumber } from "@/lib/format";
 import type { Database as DB } from "@/integrations/supabase/types";
 import { useLanguage } from "@/lib/i18n";
-import { setActiveProjectId } from "@/lib/active-project";
-import { NewProjectDialog } from "./projects.index";
+import {
+  setActiveProjectId,
+  switchActiveCompany,
+  useActiveCompanyId,
+} from "@/lib/active-project";
 import { useRegisterPageActions } from "@/lib/workspace-page-actions";
+import { listAuthorizedCompanies } from "@/lib/workspace-company-service";
+import { openNewProjectCommand } from "@/lib/workspace-nav-commands";
 
 type Project = DB["public"]["Tables"]["projects"]["Row"];
 type Status = DB["public"]["Enums"]["project_status"];
@@ -73,17 +77,17 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 });
 
 const STATUS_META: Record<Status, { label: string; color: string }> = {
-  studying: { label: "قيد الدراسة", color: "#94a3b8" },
-  submitted_to_medial_man: { label: "مُرسل للوسيط", color: "#f59e0b" },
-  submitted_to_client: { label: "مُرسل للعميل", color: "#3b82f6" },
-  waiting_for_reply: { label: "بانتظار الرد", color: "#eab308" },
-  inquiries_sent: { label: "استفسارات", color: "#06b6d4" },
-  answers_received: { label: "ردود مستلمة", color: "#6366f1" },
-  on_hold: { label: "مُعلّق", color: "#f97316" },
-  client_rejected: { label: "رفض العميل", color: "#ef4444" },
-  construction_ongoing: { label: "تنفيذ جاري", color: "#10b981" },
-  construction_complete: { label: "تنفيذ مكتمل", color: "#14b8a6" },
-  finished: { label: "منتهي", color: "#0ea5e9" },
+  studying: { label: "قيد الدراسة", color: "#64748b" },
+  submitted_to_medial_man: { label: "مُرسل للوسيط", color: "#d97706" },
+  submitted_to_client: { label: "مُرسل للعميل", color: "#2563eb" },
+  waiting_for_reply: { label: "بانتظار الرد", color: "#ca8a04" },
+  inquiries_sent: { label: "استفسارات", color: "#0891b2" },
+  answers_received: { label: "ردود مستلمة", color: "#4f46e5" },
+  on_hold: { label: "مُعلّق", color: "#ea580c" },
+  client_rejected: { label: "رفض العميل", color: "#dc2626" },
+  construction_ongoing: { label: "تنفيذ جاري", color: "#059669" },
+  construction_complete: { label: "تنفيذ مكتمل", color: "#0d9488" },
+  finished: { label: "منتهي", color: "#0284c7" },
   closed: { label: "مغلق", color: "#64748b" },
 };
 
@@ -93,18 +97,24 @@ const LOST_STATUSES: Status[] = ["client_rejected"];
 function DashboardPage() {
   const { t, language, direction: dir } = useLanguage();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const activeCompanyId = useActiveCompanyId();
 
   useRegisterPageActions({
     pageKey: "dashboard",
     hasEditableState: false,
-    queryKeys: [["dashboard-projects"], ["clients"], ["project-switcher-projects"]],
+    queryKeys: [["dashboard-projects"], ["companies"], ["clients"], ["project-switcher-projects"]],
   });
 
-  // Expanded states for company and owner tree
-  const [expandedCompanies, setExpandedCompanies] = useState<Set<string>>(new Set(["شركة غير محددة", "شركة أوتاد الفهد"]));
+  const [expandedCompanies, setExpandedCompanies] = useState<Set<string>>(new Set());
   const [expandedOwners, setExpandedOwners] = useState<Set<string>>(new Set());
 
-  const { data: projects = [], isLoading } = useQuery({
+  const { data: companiesList = [] } = useQuery({
+    queryKey: ["companies"],
+    queryFn: () => listAuthorizedCompanies(),
+  });
+
+  const { data: allProjects = [], isLoading } = useQuery({
     queryKey: ["dashboard-projects"],
     queryFn: async () => {
       const { data, error } = await estimationClient
@@ -112,38 +122,58 @@ function DashboardPage() {
         .select("*")
         .order("created_at", { ascending: false });
       if (error) throw error;
-      return data as Project[];
+      return (data as Project[]) ?? [];
     },
   });
 
-  const { data: clients = [] } = useQuery({
-    queryKey: ["clients"],
-    queryFn: async () => {
-      const { data, error } = await estimationClient.from("clients").select("*");
-      if (error) throw error;
-      return (data as any[] | null) ?? [];
-    },
-  });
+  const activeCompany = useMemo(
+    () => (activeCompanyId ? companiesList.find((c) => c.id === activeCompanyId) ?? null : null),
+    [companiesList, activeCompanyId],
+  );
+
+  const projects = useMemo(
+    () => (activeCompanyId ? allProjects.filter((p) => p.company_id === activeCompanyId) : allProjects),
+    [allProjects, activeCompanyId],
+  );
+
+  const scopedProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
 
   const { data: resourcesCount = 0 } = useQuery({
-    queryKey: ["dashboard-resources-count"],
+    queryKey: ["dashboard-resources-count", activeCompanyId],
     queryFn: async () => {
-      const { count, error } = await estimationClient
+      if (!activeCompanyId) {
+        const { count, error } = await estimationClient
+          .from("resources")
+          .select("*", { count: "exact", head: true });
+        if (error) throw error;
+        return count ?? 0;
+      }
+      const { data, error } = await estimationClient
         .from("resources")
-        .select("*", { count: "exact", head: true });
+        .select("id, company_id, archived_at");
       if (error) throw error;
-      return count ?? 0;
+      const rows = ((data as unknown) as Array<Record<string, any>> | null) ?? [];
+      return rows.filter(
+        (r) => !r["archived_at"] && (r["company_id"] === activeCompanyId || r["company_id"] == null),
+      ).length;
     },
   });
 
   const { data: boqCount = 0 } = useQuery({
-    queryKey: ["dashboard-boq-count"],
+    queryKey: ["dashboard-boq-count", activeCompanyId, projects.length],
     queryFn: async () => {
-      const { count, error } = await estimationClient
-        .from("boq_items")
-        .select("*", { count: "exact", head: true });
+      if (!activeCompanyId) {
+        const { count, error } = await estimationClient
+          .from("boq_items")
+          .select("*", { count: "exact", head: true });
+        if (error) throw error;
+        return count ?? 0;
+      }
+      if (projects.length === 0) return 0;
+      const { data, error } = await estimationClient.from("boq_items").select("id, project_id");
       if (error) throw error;
-      return count ?? 0;
+      const rows = ((data as unknown) as Array<Record<string, any>> | null) ?? [];
+      return rows.filter((r) => scopedProjectIds.has(String(r["project_id"]))).length;
     },
   });
 
@@ -164,48 +194,92 @@ function DashboardPage() {
         "inquiries_sent",
         "answers_received",
         "construction_ongoing",
-      ].includes(p.status as string)
+      ].includes(p.status as string),
     ).length;
     return { total, totalValue, totalBudget, won, lost, winRate, active };
   }, [projects]);
 
-  // Company -> Owner -> Projects hierarchy tree
-  const companyOwnerTree = useMemo(() => {
-    const compMap = new Map<string, Map<string, Project[]>>();
+  const companyNameById = useMemo(
+    () => new Map(companiesList.map((c) => [c.id, c.name])),
+    [companiesList],
+  );
 
-    projects.forEach((p) => {
-      const company = (p as any).company_name || (p as any).studying_company || "شركة غير محددة";
+  // Company (UUID) -> Client -> Projects hierarchy tree
+  const companyOwnerTree = useMemo(() => {
+    const compMap = new Map<
+      string,
+      {
+        companyKey: string;
+        companyName: string;
+        isUnlinked: boolean;
+        owners: Map<string, Project[]>;
+      }
+    >();
+
+    // Seed authorized companies when showing all or the selected company so empty companies also appear cleanly
+    const seedCompanies = activeCompanyId
+      ? companiesList.filter((c) => c.id === activeCompanyId)
+      : companiesList;
+    for (const comp of seedCompanies) {
+      compMap.set(comp.id, {
+        companyKey: comp.id,
+        companyName: comp.name,
+        isUnlinked: false,
+        owners: new Map(),
+      });
+    }
+
+    for (const p of projects) {
+      const isUnlinked = !p.company_id;
+      const companyKey = p.company_id ?? "__unlinked__";
+      const companyName = p.company_id
+        ? companyNameById.get(p.company_id) ?? p.company_name ?? "شركة"
+        : "مشاريع بحاجة إلى ربط";
       const owner = p.client_name?.trim() || "مالك / عميل غير محدد";
 
-      if (!compMap.has(company)) {
-        compMap.set(company, new Map());
+      if (!compMap.has(companyKey)) {
+        compMap.set(companyKey, {
+          companyKey,
+          companyName,
+          isUnlinked,
+          owners: new Map(),
+        });
       }
-      const ownerMap = compMap.get(company)!;
-      if (!ownerMap.has(owner)) {
-        ownerMap.set(owner, []);
+      const entry = compMap.get(companyKey)!;
+      if (!entry.owners.has(owner)) {
+        entry.owners.set(owner, []);
       }
-      ownerMap.get(owner)!.push(p);
+      entry.owners.get(owner)!.push(p);
+    }
+
+    return Array.from(compMap.values()).map((entry) => {
+      const allCompProjects = Array.from(entry.owners.values()).flat();
+      return {
+        companyKey: entry.companyKey,
+        companyName: entry.companyName,
+        isUnlinked: entry.isUnlinked,
+        owners: Array.from(entry.owners.entries()).map(([clientName, projs]) => ({
+          clientName,
+          projects: projs,
+          totalValue: projs.reduce((s, pr) => s + Number(pr.estimated_value ?? 0), 0),
+        })),
+        totalValue: allCompProjects.reduce((s, pr) => s + Number(pr.estimated_value ?? 0), 0),
+        totalCount: allCompProjects.length,
+      };
     });
+  }, [projects, companiesList, companyNameById, activeCompanyId]);
 
-    return Array.from(compMap.entries()).map(([companyName, ownerMap]) => ({
-      companyName,
-      owners: Array.from(ownerMap.entries()).map(([clientName, projs]) => ({
-        clientName,
-        projects: projs,
-        totalValue: projs.reduce((s, pr) => s + Number(pr.estimated_value ?? 0), 0),
-      })),
-      totalValue: Array.from(ownerMap.values())
-        .flat()
-        .reduce((s, pr) => s + Number(pr.estimated_value ?? 0), 0),
-      totalCount: Array.from(ownerMap.values()).flat().length,
-    }));
-  }, [projects]);
+  const isCompanyExpanded = (companyKey: string) => {
+    if (expandedCompanies.has(companyKey)) return true;
+    if (activeCompanyId && companyKey === activeCompanyId) return true;
+    return companyOwnerTree.length === 1 && companyOwnerTree[0]?.companyKey === companyKey;
+  };
 
-  const toggleCompany = (company: string) => {
+  const toggleCompany = (companyKey: string) => {
     setExpandedCompanies((prev) => {
       const next = new Set(prev);
-      if (next.has(company)) next.delete(company);
-      else next.add(company);
+      if (next.has(companyKey)) next.delete(companyKey);
+      else next.add(companyKey);
       return next;
     });
   };
@@ -228,7 +302,7 @@ function DashboardPage() {
     return Object.entries(counts).map(([status, value]) => ({
       name: t(`status.${status}`, STATUS_META[status as Status]?.label ?? status),
       value,
-      color: STATUS_META[status as Status]?.color ?? "#94a3b8",
+      color: STATUS_META[status as Status]?.color ?? "#64748b",
     }));
   }, [projects, t]);
 
@@ -256,23 +330,55 @@ function DashboardPage() {
   const ArrowIcon = dir === "rtl" ? ArrowLeft : ArrowRight;
   const ChevronIcon = dir === "rtl" ? ChevronLeft : ChevronRight;
 
+  const handleOpenNewProject = () => {
+    openNewProjectCommand({
+      navigate: (opts) => void navigate(opts as any),
+      ...(activeCompanyId ? { companyId: activeCompanyId } : {}),
+      actionLabel: "إضافة مشروع جديد",
+    });
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 p-6">
       {/* Top Header & Quick Actions Bar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">{t("dashboard.title", "لوحة التحكم")}</h1>
-          <p className="text-sm text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold text-foreground">
+              {t("dashboard.title", "لوحة التحكم")}
+            </h1>
+            {activeCompany ? (
+              <Badge
+                variant="outline"
+                className="gap-1.5 border-primary/30 bg-primary/10 text-xs text-primary dark:text-blue-300"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                <span>{activeCompany.name}</span>
+                <button
+                  type="button"
+                  onClick={() => switchActiveCompany(null, { queryClient })}
+                  aria-label="عرض جميع الشركات"
+                  className="ms-1 rounded-full p-0.5 hover:bg-primary/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </Badge>
+            ) : (
+              <Badge variant="secondary" className="text-xs">
+                جميع الشركات ({companiesList.length})
+              </Badge>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
             {t("dashboard.subtitle", "نظرة شاملة على الجهات الدارسة والملاك والمشاريع والأداء")}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Quick Actions Dropdown (Plan §4 item 2) */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="default" className="gap-2">
-                <Sparkles className="h-4 w-4" />
+              <Button variant="outline" className="gap-2">
+                <Sparkles className="h-4 w-4 text-primary dark:text-blue-400" />
                 <span>إجراءات سريعة</span>
                 <ChevronDown className="h-4 w-4" />
               </Button>
@@ -282,83 +388,83 @@ function DashboardPage() {
                 الوصول المباشر للوظائف الرئيسية
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                className="gap-2 cursor-pointer"
-                onClick={() => navigate({ to: "/projects" })}
-              >
-                <Plus className="h-4 w-4 text-primary" />
+              <DropdownMenuItem className="gap-2 cursor-pointer" onClick={handleOpenNewProject}>
+                <Plus className="h-4 w-4 text-primary dark:text-blue-400" />
                 <span>إضافة مشروع جديد</span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="gap-2 cursor-pointer"
                 onClick={() => navigate({ to: "/boq" })}
               >
-                <Calculator className="h-4 w-4 text-emerald-500" />
+                <Calculator className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>جدول الكميات (BOQ)</span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="gap-2 cursor-pointer"
                 onClick={() => navigate({ to: "/resources" })}
               >
-                <Database className="h-4 w-4 text-blue-500" />
+                <Database className="h-4 w-4 text-blue-700 dark:text-blue-400" />
                 <span>عروض الأسعار والموارد</span>
               </DropdownMenuItem>
               <DropdownMenuItem
                 className="gap-2 cursor-pointer"
                 onClick={() => navigate({ to: "/reports" })}
               >
-                <BarChart3 className="h-4 w-4 text-purple-500" />
+                <BarChart3 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <span>التقارير والمراجعة المالية</span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <NewProjectDialog clients={clients as any} />
+          <Button onClick={handleOpenNewProject} className="gap-2">
+            <Plus className="h-4 w-4" />
+            <span>{t("projects.newProject", "مشروع جديد")}</span>
+          </Button>
         </div>
       </div>
 
-      {/* KPI Cards (Plan §4: تبقى المؤشرات الحالية متاحة) */}
+      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <KpiCard
           icon={Building2}
           label={t("dashboard.totalProjects", "إجمالي المشاريع")}
           value={fmtNumber(stats.total, 0)}
           hint={`${stats.active} ${t("dashboard.active", "نشطة")}`}
-          color="text-primary"
+          color="text-primary dark:text-blue-400"
         />
         <KpiCard
           icon={Wallet}
           label={t("dashboard.totalValue", "إجمالي القيمة التقديرية")}
           value={fmtSAR(stats.totalValue, language)}
           hint={`${t("dashboard.budget", "الميزانية")}: ${fmtSAR(stats.totalBudget, language)}`}
-          color="text-emerald-500"
+          color="text-emerald-600 dark:text-emerald-400"
         />
         <KpiCard
           icon={TrendingUp}
           label={t("dashboard.winRate", "نسبة الفوز")}
           value={`${stats.winRate.toFixed(1)}%`}
           hint={`${stats.won} ${t("dashboard.won", "فائز")} / ${stats.lost} ${t("dashboard.lost", "خاسر")}`}
-          color="text-blue-500"
+          color="text-blue-700 dark:text-blue-400"
         />
         <KpiCard
           icon={CheckCircle2}
           label={t("dashboard.libraryData", "بيانات المكتبة")}
           value={fmtNumber(resourcesCount, 0)}
           hint={`${boqCount} ${t("dashboard.boqItemsCount", "بند كميات")}`}
-          color="text-violet-500"
+          color="text-indigo-600 dark:text-indigo-400"
         />
       </div>
 
-      {/* 1. Expandable Company/Owner Tree List (Plan §4 item 1) */}
+      {/* Expandable Company -> Client -> Project Tree */}
       <Card className="border border-border">
         <CardHeader className="flex flex-row items-center justify-between pb-3">
           <div>
             <CardTitle className="text-base flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-primary" />
+              <Building2 className="h-4 w-4 text-primary dark:text-blue-400" />
               <span>شجرة الشركات والعملاء والمشاريع</span>
             </CardTitle>
             <CardDescription className="text-xs mt-1">
-              الجهة الدارسة (مثل أوتاد الفهد أو العالمية) ← مالك المشروع (العميل) ← المشاريع التابعة
+              الشركة الدارسة ← مالك المشروع (العميل) ← المشاريع التابعة
             </CardDescription>
           </div>
           <Button asChild variant="outline" size="sm" className="text-xs gap-1.5">
@@ -371,28 +477,31 @@ function DashboardPage() {
         <CardContent className="space-y-3">
           {companyOwnerTree.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-foreground">
-              لا توجد مشاريع مسجلة بعد. استخدم «إجراءات سريعة» لإضافة أول مشروع.
+              لا توجد شركات أو مشاريع مسجلة بعد. استخدم «إجراءات سريعة» لإضافة أول مشروع.
             </div>
           ) : (
             companyOwnerTree.map((comp) => {
-              const isCompExpanded = expandedCompanies.has(comp.companyName);
+              const isCompExpanded = isCompanyExpanded(comp.companyKey);
               return (
                 <div
-                  key={comp.companyName}
-                  className="rounded-lg border border-border/70 bg-card/60 overflow-hidden"
+                  key={comp.companyKey}
+                  className="rounded-lg border border-border bg-card overflow-hidden"
                 >
-                  {/* Company Level Header */}
                   <div
-                    onClick={() => toggleCompany(comp.companyName)}
-                    className="flex items-center justify-between p-3 bg-muted/40 hover:bg-muted/60 cursor-pointer transition-colors select-none"
+                    onClick={() => toggleCompany(comp.companyKey)}
+                    className="flex items-center justify-between p-3 bg-muted/40 hover:bg-muted/70 cursor-pointer transition-colors select-none"
                   >
                     <div className="flex items-center gap-2.5">
                       {isCompExpanded ? (
-                        <ChevronDown className="h-4 w-4 text-primary" />
+                        <ChevronDown className="h-4 w-4 text-primary dark:text-blue-400" />
                       ) : (
                         <ChevronIcon className="h-4 w-4 text-muted-foreground" />
                       )}
-                      <Building2 className="h-4 w-4 text-primary" />
+                      {comp.isUnlinked ? (
+                        <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                      ) : (
+                        <Building2 className="h-4 w-4 text-primary dark:text-blue-400" />
+                      )}
                       <span className="font-bold text-sm text-foreground">
                         {comp.companyName}
                       </span>
@@ -400,90 +509,93 @@ function DashboardPage() {
                         {comp.totalCount} مشاريع
                       </Badge>
                     </div>
-                    <div className="text-xs font-mono font-semibold text-primary">
+                    <div className="text-xs font-mono font-semibold text-primary dark:text-blue-400">
                       {fmtSAR(comp.totalValue, language)}
                     </div>
                   </div>
 
-                  {/* Company Body: Owners */}
                   {isCompExpanded && (
-                    <div className="divide-y divide-border/40 bg-background/50">
-                      {comp.owners.map((owner) => {
-                        const ownerKey = `${comp.companyName}::${owner.clientName}`;
-                        const isOwnerExpanded = expandedOwners.has(ownerKey);
+                    <div className="divide-y divide-border/50 bg-background/40">
+                      {comp.owners.length === 0 ? (
+                        <div className="p-3 text-xs text-muted-foreground">
+                          لا توجد مشاريع مسجلة لهذه الشركة بعد.
+                        </div>
+                      ) : (
+                        comp.owners.map((owner) => {
+                          const ownerKey = `${comp.companyKey}::${owner.clientName}`;
+                          const isOwnerExpanded = expandedOwners.has(ownerKey);
 
-                        return (
-                          <div key={ownerKey} className="p-2 sm:ps-6">
-                            {/* Owner Level Header */}
-                            <div
-                              onClick={() => toggleOwner(ownerKey)}
-                              className="flex items-center justify-between p-2 rounded-md hover:bg-muted/40 cursor-pointer select-none"
-                            >
-                              <div className="flex items-center gap-2">
-                                {isOwnerExpanded ? (
-                                  <FolderOpen className="h-4 w-4 text-amber-500" />
-                                ) : (
-                                  <Folder className="h-4 w-4 text-amber-500" />
-                                )}
-                                <span className="text-xs font-semibold text-foreground">
-                                  {owner.clientName}
-                                </span>
-                                <span className="text-[11px] text-muted-foreground">
-                                  ({owner.projects.length} مشروع)
+                          return (
+                            <div key={ownerKey} className="p-2 sm:ps-6">
+                              <div
+                                onClick={() => toggleOwner(ownerKey)}
+                                className="flex items-center justify-between p-2 rounded-md hover:bg-muted/40 cursor-pointer select-none"
+                              >
+                                <div className="flex items-center gap-2">
+                                  {isOwnerExpanded ? (
+                                    <FolderOpen className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                                  ) : (
+                                    <Folder className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                                  )}
+                                  <span className="text-xs font-semibold text-foreground">
+                                    {owner.clientName}
+                                  </span>
+                                  <span className="text-[11px] text-muted-foreground">
+                                    ({owner.projects.length} مشروع)
+                                  </span>
+                                </div>
+                                <span className="text-xs font-mono text-muted-foreground">
+                                  {fmtSAR(owner.totalValue, language)}
                                 </span>
                               </div>
-                              <span className="text-xs font-mono text-muted-foreground">
-                                {fmtSAR(owner.totalValue, language)}
-                              </span>
+
+                              {isOwnerExpanded && (
+                                <div className="mt-1 ps-6 space-y-1.5">
+                                  {owner.projects.map((p) => {
+                                    const meta = STATUS_META[p.status as Status];
+                                    return (
+                                      <Link
+                                        key={p.id}
+                                        to="/projects/$projectId"
+                                        params={{ projectId: p.id }}
+                                        onClick={() => setActiveProjectId(p.id)}
+                                        className="flex items-center justify-between p-2 rounded border border-border/60 hover:border-primary/40 hover:bg-muted/30 transition-all text-xs"
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span className="font-mono text-[10px] bg-primary/10 text-primary dark:text-blue-300 px-1.5 py-0.5 rounded border border-primary/20 shrink-0">
+                                            {(p as any).code || `#${p.project_no || "1"}`}
+                                          </span>
+                                          <span className="font-medium text-foreground truncate">
+                                            {p.name}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-3 shrink-0">
+                                          <span className="font-mono text-xs font-semibold text-foreground">
+                                            {p.estimated_value
+                                              ? fmtSAR(Number(p.estimated_value), language)
+                                              : "—"}
+                                          </span>
+                                          <Badge
+                                            variant="outline"
+                                            className="text-[10px]"
+                                            style={{
+                                              borderColor: meta?.color,
+                                              color: meta?.color,
+                                            }}
+                                          >
+                                            {t(`status.${p.status}`, meta?.label ?? p.status)}
+                                          </Badge>
+                                          <ExternalLink className="h-3 w-3 text-muted-foreground" />
+                                        </div>
+                                      </Link>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
-
-                            {/* Owner Body: Projects */}
-                            {isOwnerExpanded && (
-                              <div className="mt-1 ps-6 space-y-1.5">
-                                {owner.projects.map((p) => {
-                                  const meta = STATUS_META[p.status as Status];
-                                  return (
-                                    <Link
-                                      key={p.id}
-                                      to="/projects/$projectId"
-                                      params={{ projectId: p.id }}
-                                      onClick={() => setActiveProjectId(p.id)}
-                                      className="flex items-center justify-between p-2 rounded border border-border/50 hover:border-primary/40 hover:bg-muted/20 transition-all text-xs"
-                                    >
-                                      <div className="flex items-center gap-2 min-w-0">
-                                        <span className="font-mono text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded border border-primary/20 shrink-0">
-                                          {(p as any).code || `#${p.project_no || "1"}`}
-                                        </span>
-                                        <span className="font-medium text-foreground truncate">
-                                          {p.name}
-                                        </span>
-                                      </div>
-                                      <div className="flex items-center gap-3 shrink-0">
-                                        <span className="font-mono text-xs font-semibold text-foreground">
-                                          {p.estimated_value
-                                            ? fmtSAR(Number(p.estimated_value), language)
-                                            : "—"}
-                                        </span>
-                                        <Badge
-                                          variant="outline"
-                                          className="text-[10px]"
-                                          style={{
-                                            borderColor: meta?.color,
-                                            color: meta?.color,
-                                          }}
-                                        >
-                                          {t(`status.${p.status}`, meta?.label ?? p.status)}
-                                        </Badge>
-                                        <ExternalLink className="h-3 w-3 text-muted-foreground" />
-                                      </div>
-                                    </Link>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                          );
+                        })
+                      )}
                     </div>
                   )}
                 </div>
@@ -493,15 +605,16 @@ function DashboardPage() {
         </CardContent>
       </Card>
 
-      {/* 2 & 3: Recent Projects and Quick Actions Side-by-side */}
+      {/* Recent Projects and Quick Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Recent Authorized Projects (Plan §4 item 3) */}
         <Card className="lg:col-span-2">
           <CardHeader className="flex flex-row items-center justify-between">
             <div>
-              <CardTitle className="text-base">{t("dashboard.recentProjects", "أحدث المشاريع المصرح بها")}</CardTitle>
+              <CardTitle className="text-base">
+                {t("dashboard.recentProjects", "أحدث المشاريع المصرح بها")}
+              </CardTitle>
               <CardDescription className="text-xs mt-0.5">
-                آخر 5 مشاريع تم إنشاؤها أو تحديثها في مساحة العمل
+                آخر 5 مشاريع تم إنشاؤها أو تحديثها في نطاق العرض النشط
               </CardDescription>
             </div>
             <Button asChild variant="ghost" size="sm">
@@ -522,26 +635,29 @@ function DashboardPage() {
                 {recentProjects.map((p) => {
                   const meta = STATUS_META[p.status as Status];
                   const label = t(`status.${p.status}`, meta?.label ?? p.status);
-                  const company = (p as any).company_name || (p as any).studying_company || "شركة غير محددة";
+                  const company =
+                    (p.company_id ? companyNameById.get(p.company_id) : null) ??
+                    p.company_name ??
+                    "غير مربوط";
                   return (
                     <Link
                       key={p.id}
                       to="/projects/$projectId"
                       params={{ projectId: p.id }}
                       onClick={() => setActiveProjectId(p.id)}
-                      className="flex items-center justify-between gap-3 p-3 rounded-lg border border-border/60 hover:bg-muted/40 hover:border-primary/40 transition-all"
+                      className="flex items-center justify-between gap-3 p-3 rounded-lg border border-border/70 hover:bg-muted/40 hover:border-primary/40 transition-all"
                     >
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-medium truncate text-foreground">{p.name}</div>
                         <div className="text-xs text-muted-foreground truncate flex items-center gap-2 mt-0.5">
                           <span>{p.client_name ?? "مالك غير محدد"}</span>
                           <span>•</span>
-                          <span className="text-[11px] bg-muted/60 px-1.5 py-0.5 rounded">{company}</span>
+                          <span className="text-[11px] bg-muted px-1.5 py-0.5 rounded">{company}</span>
                           {p.project_no && <span>• #{p.project_no}</span>}
                         </div>
                       </div>
                       <div className="text-start shrink-0">
-                        <div className="text-sm font-semibold font-mono">
+                        <div className="text-sm font-semibold font-mono tabular-nums">
                           {fmtSAR(Number(p.estimated_value ?? 0), language)}
                         </div>
                         <Badge
@@ -560,7 +676,6 @@ function DashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Quick Actions Shortcuts */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base">{t("dashboard.quickActions", "إجراءات سريعة")}</CardTitle>
@@ -569,25 +684,35 @@ function DashboardPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
-            <QuickAction
-              to="/projects"
-              icon={Plus}
-              label={t("dashboard.newProjectAction", "إضافة مشروع جديد")}
-            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleOpenNewProject}
+              className="w-full justify-start gap-2 h-10 text-xs"
+            >
+              <Plus className="h-4 w-4 text-primary dark:text-blue-400" />
+              <span className="flex-1 text-start">
+                {t("dashboard.newProjectAction", "إضافة مشروع جديد")}
+              </span>
+              <ArrowIcon className="h-3.5 w-3.5 text-muted-foreground" />
+            </Button>
             <QuickAction
               to="/boq"
               icon={Calculator}
               label={t("sidebar.boq", "جدول الكميات (BOQ)")}
+              arrowIcon={ArrowIcon}
             />
             <QuickAction
               to="/resources"
               icon={Database}
               label={t("nav.resources", "عروض الأسعار والموارد")}
+              arrowIcon={ArrowIcon}
             />
             <QuickAction
               to="/reports"
               icon={BarChart3}
               label={t("dashboard.viewReports", "التقارير والمراجعة المالية")}
+              arrowIcon={ArrowIcon}
             />
           </CardContent>
         </Card>
@@ -607,21 +732,22 @@ function DashboardPage() {
             ) : (
               <ResponsiveContainer width="100%" height={280}>
                 <BarChart data={monthlyData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                  <XAxis dataKey="month" tick={{ fontSize: 11 }} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="month" tick={{ fontSize: 11, fill: "var(--muted-foreground)" }} />
                   <YAxis
-                    tick={{ fontSize: 11 }}
+                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
                     tickFormatter={(v) => `${(v / 1000).toFixed(0)}k`}
                   />
                   <Tooltip
                     formatter={(v: number) => fmtSAR(v, language)}
                     contentStyle={{
-                      background: "hsl(var(--card))",
-                      border: "1px solid hsl(var(--border))",
+                      background: "var(--card)",
+                      border: "1px solid var(--border)",
                       borderRadius: 8,
+                      color: "var(--card-foreground)",
                     }}
                   />
-                  <Bar dataKey="value" fill="hsl(var(--primary))" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="value" fill="var(--primary)" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
@@ -655,9 +781,10 @@ function DashboardPage() {
                   </Pie>
                   <Tooltip
                     contentStyle={{
-                      background: "hsl(var(--card))",
-                      border: "1px solid hsl(var(--border))",
+                      background: "var(--card)",
+                      border: "1px solid var(--border)",
                       borderRadius: 8,
+                      color: "var(--card-foreground)",
                     }}
                   />
                   <Legend wrapperStyle={{ fontSize: 11 }} />
@@ -690,11 +817,11 @@ function KpiCard({
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs text-muted-foreground">{label}</div>
-            <div className="text-xl font-bold mt-1 truncate">{value}</div>
+            <div className="text-xl font-bold mt-1 truncate tabular-nums">{value}</div>
             {hint && <div className="text-[11px] text-muted-foreground mt-1">{hint}</div>}
           </div>
           <div
-            className={`h-9 w-9 rounded-lg bg-muted/40 flex items-center justify-center shrink-0 ${
+            className={`h-9 w-9 rounded-lg bg-muted/60 flex items-center justify-center shrink-0 ${
               color ?? ""
             }`}
           >
@@ -706,13 +833,23 @@ function KpiCard({
   );
 }
 
-function QuickAction({ to, icon: Icon, label }: { to: string; icon: any; label: string }) {
+function QuickAction({
+  to,
+  icon: Icon,
+  label,
+  arrowIcon: ArrowIcon,
+}: {
+  to: string;
+  icon: any;
+  label: string;
+  arrowIcon: any;
+}) {
   return (
     <Button asChild variant="outline" className="w-full justify-start gap-2 h-10 text-xs">
       <Link to={to}>
-        <Icon className="h-4 w-4 text-primary" />
+        <Icon className="h-4 w-4 text-primary dark:text-blue-400" />
         <span className="flex-1 text-start">{label}</span>
-        <ArrowLeft className="h-3.5 w-3.5 text-muted-foreground" />
+        <ArrowIcon className="h-3.5 w-3.5 text-muted-foreground" />
       </Link>
     </Button>
   );

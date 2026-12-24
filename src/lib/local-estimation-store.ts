@@ -1,4 +1,4 @@
-import type { LocalQueryRequest, Row, Table } from "../../scripts/local-estimation-query";
+import type { LocalFilter, LocalQueryRequest, Row, Table } from "../../scripts/local-estimation-query";
 
 type LocalResult = { data: unknown; count: number | null; error: { message: string } | null };
 const headers = { "X-Taqdiri-Local": "1" };
@@ -48,7 +48,7 @@ export async function writeLocalSetting(key: string, value: string) {
 }
 
 class LocalQuery {
-  private filters: [string, unknown][] = [];
+  private filters: LocalFilter[] = [];
   private orders: { column: string; ascending?: boolean; nullsFirst?: boolean }[] = [];
   private operation: "read" | "insert" | "upsert" | "update" | "delete" = "read";
   private values: Row[] = [];
@@ -69,6 +69,21 @@ class LocalQuery {
 
   eq(column: string, value: unknown) {
     this.filters.push([column, value]);
+    return this;
+  }
+
+  neq(column: string, value: unknown) {
+    this.filters.push([column, "neq", value]);
+    return this;
+  }
+
+  is(column: string, value: unknown) {
+    this.filters.push([column, "is", value]);
+    return this;
+  }
+
+  in(column: string, values: unknown[]) {
+    this.filters.push([column, "in", values]);
     return this;
   }
 

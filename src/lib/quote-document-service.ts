@@ -9,6 +9,7 @@
 
 import { estimationClient } from "@/lib/estimation-client";
 import { isLocalDevelopment } from "@/lib/local-development";
+import { resolveActiveWorkspaceContext } from "@/lib/workspace-company-service";
 import { uploadQuoteDocumentAttachment, readLocalArtifactBytes, computeSha256Hex } from "@/lib/submission-storage";
 import { readWorkspaceSetting, writeWorkspaceSetting } from "@/lib/workspace-settings";
 import {
@@ -232,7 +233,8 @@ export interface UnifiedQuoteLinePayload {
 
 export interface UnifiedSaveRequest {
   projectId: string;
-  workspaceId: string;
+  workspaceId?: string;
+  companyId?: string | null;
   userId: string;
   idempotencyKey: string;
   resource?: {
@@ -345,8 +347,33 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
     return { ...existingLocal.result, idempotentReplay: true };
   }
 
+  let resolvedCompanyId: string | null = req.companyId ?? null;
+  let resolvedWorkspaceId: string | null = req.workspaceId ?? null;
+  if ((req.companyId === undefined || !resolvedWorkspaceId) && req.projectId) {
+    try {
+      const { data: projRow } = await estimationClient
+        .from("projects")
+        .select("company_id, workspace_id")
+        .eq("id", req.projectId)
+        .maybeSingle();
+      if (req.companyId === undefined && (projRow as any)?.company_id !== undefined) {
+        resolvedCompanyId = (projRow as any).company_id ?? null;
+      }
+      if (!resolvedWorkspaceId && (projRow as any)?.workspace_id) {
+        resolvedWorkspaceId = String((projRow as any).workspace_id);
+      }
+    } catch {
+      // ignore if project lookup is unavailable in minimal mock
+    }
+  }
+  if (!resolvedWorkspaceId) {
+    resolvedWorkspaceId = (await resolveActiveWorkspaceContext()).workspaceId;
+  }
+
   const rpcQuotePayload = {
     id: req.quote.id ?? crypto.randomUUID(),
+    company_id: resolvedCompanyId,
+    workspace_id: resolvedWorkspaceId,
     supplier_name: req.quote.supplierName.trim(),
     quote_no: req.quote.quoteNo?.trim() || null,
     city: req.quote.city?.trim() || "الرياض",
@@ -442,6 +469,8 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
       p_resource: req.resource
         ? {
             id: req.resource.id ?? null,
+            workspace_id: resolvedWorkspaceId,
+            company_id: resolvedCompanyId,
             type: req.resource.type,
             division: req.resource.division ?? null,
             code: req.resource.code ?? null,
@@ -470,6 +499,8 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
     resourceId = resourceId ?? crypto.randomUUID();
     const { error: resErr } = await estimationClient.from("resources").insert({
       id: resourceId,
+      workspace_id: resolvedWorkspaceId,
+      company_id: resolvedCompanyId,
       user_id: req.userId,
       project_id: req.projectId,
       type: req.resource.type,
@@ -489,7 +520,8 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
 
   const { error: qErr } = await estimationClient.from("supplier_quotes").insert({
     id: quoteId,
-    workspace_id: req.workspaceId,
+    workspace_id: resolvedWorkspaceId,
+    company_id: resolvedCompanyId,
     project_id: req.projectId,
     supplier_name: rpcQuotePayload.supplier_name,
     quote_no: rpcQuotePayload.quote_no ?? `SQ-${Date.now().toString().slice(-5)}`,
@@ -514,7 +546,7 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
       const { data: docData } = await estimationClient
         .from("supplier_quote_documents")
         .insert({
-          workspace_id: req.workspaceId,
+          workspace_id: resolvedWorkspaceId,
           project_id: req.projectId,
           quote_id: quoteId,
           object_key: req.stagedDocument.storagePath,

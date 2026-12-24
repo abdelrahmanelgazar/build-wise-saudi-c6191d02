@@ -418,6 +418,7 @@ export type Database = {
           tender_entry_date: string | null
           updated_at: string
           user_id: string
+          workspace_id: string
         }
         Insert: {
           area?: string | null
@@ -453,6 +454,7 @@ export type Database = {
           tender_entry_date?: string | null
           updated_at?: string
           user_id: string
+          workspace_id?: string
         }
         Update: {
           area?: string | null
@@ -488,12 +490,15 @@ export type Database = {
           tender_entry_date?: string | null
           updated_at?: string
           user_id?: string
+          workspace_id?: string
         }
         Relationships: []
       }
       resources: {
         Row: {
+          archived_at: string | null
           code: string | null
+          company_id: string | null
           created_at: string
           division: string | null
           id: string
@@ -504,12 +509,15 @@ export type Database = {
           supplier_name: string | null
           type: Database["public"]["Enums"]["resource_type"]
           unit: string
-          unit_price: number
+          unit_price: number | null
           updated_at: string
           user_id: string
+          workspace_id: string
         }
         Insert: {
+          archived_at?: string | null
           code?: string | null
+          company_id?: string | null
           created_at?: string
           division?: string | null
           id?: string
@@ -520,12 +528,15 @@ export type Database = {
           supplier_name?: string | null
           type: Database["public"]["Enums"]["resource_type"]
           unit: string
-          unit_price?: number
+          unit_price?: number | null
           updated_at?: string
           user_id: string
+          workspace_id?: string
         }
         Update: {
+          archived_at?: string | null
           code?: string | null
+          company_id?: string | null
           created_at?: string
           division?: string | null
           id?: string
@@ -536,9 +547,10 @@ export type Database = {
           supplier_name?: string | null
           type?: Database["public"]["Enums"]["resource_type"]
           unit?: string
-          unit_price?: number
+          unit_price?: number | null
           updated_at?: string
           user_id?: string
+          workspace_id?: string
         }
         Relationships: [
           {
@@ -573,6 +585,7 @@ export type Database = {
       }
       clients: {
         Row: {
+          archived_at: string | null
           code: string
           contacts: Json | null
           created_at: string
@@ -583,8 +596,10 @@ export type Database = {
           status: string
           type: string
           updated_at: string
+          workspace_id: string | null
         }
         Insert: {
+          archived_at?: string | null
           code: string
           contacts?: Json | null
           created_at?: string
@@ -595,8 +610,10 @@ export type Database = {
           status?: string
           type?: string
           updated_at?: string
+          workspace_id?: string | null
         }
         Update: {
+          archived_at?: string | null
           code?: string
           contacts?: Json | null
           created_at?: string
@@ -607,6 +624,7 @@ export type Database = {
           status?: string
           type?: string
           updated_at?: string
+          workspace_id?: string | null
         }
         Relationships: []
       }
@@ -712,28 +730,133 @@ export type Database = {
         }
         Relationships: []
       }
-      companies: {
+      workspaces: {
         Row: {
-          code: string | null
           created_at: string
           id: string
+          mode: string
           name: string
+          owner_user_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          mode?: string
+          name: string
+          owner_user_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          mode?: string
+          name?: string
+          owner_user_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      legacy_migration_audit: {
+        Row: {
+          captured_at: string | null
+          created_at: string
+          details: Json | null
+          entity_id: string | null
+          entity_type: string | null
+          id: string
+          reason: string | null
+          record_type: string
+          resolved_at: string | null
+          resolved_by: string | null
+          total_boq_items: number | null
+          total_budget: number | null
+          total_clients: number | null
+          total_estimated_value: number | null
+          total_projects: number | null
+          workspace_id: string | null
+        }
+        Insert: {
+          captured_at?: string | null
+          created_at?: string
+          details?: Json | null
+          entity_id?: string | null
+          entity_type?: string | null
+          id?: string
+          reason?: string | null
+          record_type: string
+          resolved_at?: string | null
+          resolved_by?: string | null
+          total_boq_items?: number | null
+          total_budget?: number | null
+          total_clients?: number | null
+          total_estimated_value?: number | null
+          total_projects?: number | null
+          workspace_id?: string | null
+        }
+        Update: {
+          captured_at?: string | null
+          created_at?: string
+          details?: Json | null
+          entity_id?: string | null
+          entity_type?: string | null
+          id?: string
+          reason?: string | null
+          record_type?: string
+          resolved_at?: string | null
+          resolved_by?: string | null
+          total_boq_items?: number | null
+          total_budget?: number | null
+          total_clients?: number | null
+          total_estimated_value?: number | null
+          total_projects?: number | null
+          workspace_id?: string | null
+        }
+        Relationships: []
+      }
+      companies: {
+        Row: {
+          archived_at: string | null
+          code: string | null
+          cr_number: string | null
+          created_at: string
+          default_indirect_pct: number | null
+          default_overhead_pct: number | null
+          default_profit_pct: number | null
+          email: string | null
+          id: string
+          name: string
+          phone: string | null
           updated_at: string
           workspace_id: string
         }
         Insert: {
+          archived_at?: string | null
           code?: string | null
+          cr_number?: string | null
           created_at?: string
+          default_indirect_pct?: number | null
+          default_overhead_pct?: number | null
+          default_profit_pct?: number | null
+          email?: string | null
           id?: string
           name: string
+          phone?: string | null
           updated_at?: string
           workspace_id: string
         }
         Update: {
+          archived_at?: string | null
           code?: string | null
+          cr_number?: string | null
           created_at?: string
+          default_indirect_pct?: number | null
+          default_overhead_pct?: number | null
+          default_profit_pct?: number | null
+          email?: string | null
           id?: string
           name?: string
+          phone?: string | null
           updated_at?: string
           workspace_id?: string
         }
@@ -741,22 +864,34 @@ export type Database = {
       }
       company_client_links: {
         Row: {
+          archived_at: string | null
           client_id: string
           company_id: string
+          contact_email: string | null
+          contact_name: string | null
+          contact_phone: string | null
           created_at: string
           id: string
           workspace_id: string
         }
         Insert: {
+          archived_at?: string | null
           client_id: string
           company_id: string
+          contact_email?: string | null
+          contact_name?: string | null
+          contact_phone?: string | null
           created_at?: string
           id?: string
           workspace_id: string
         }
         Update: {
+          archived_at?: string | null
           client_id?: string
           company_id?: string
+          contact_email?: string | null
+          contact_name?: string | null
+          contact_phone?: string | null
           created_at?: string
           id?: string
           workspace_id?: string
@@ -805,7 +940,9 @@ export type Database = {
       }
       supplier_quotes: {
         Row: {
+          archived_at: string | null
           city: string | null
+          company_id: string | null
           created_at: string
           created_by: string | null
           currency: string
@@ -828,7 +965,9 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          archived_at?: string | null
           city?: string | null
+          company_id?: string | null
           created_at?: string
           created_by?: string | null
           currency?: string
@@ -851,7 +990,9 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          archived_at?: string | null
           city?: string | null
+          company_id?: string | null
           created_at?: string
           created_by?: string | null
           currency?: string
@@ -2439,6 +2580,76 @@ export type Database = {
           p_fallback_items_snapshot?: Json
         }
         Returns: Database["public"]["Tables"]["tender_submissions"]["Row"]
+      }
+      get_or_bootstrap_my_workspace: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      create_client_with_company_link_atomic: {
+        Args: {
+          p_workspace_id: string
+          p_company_id: string
+          p_code: string
+          p_name: string
+          p_type?: string
+          p_sector?: string | null
+          p_contacts?: Json
+          p_notes?: string | null
+          p_contact_name?: string | null
+          p_contact_email?: string | null
+          p_contact_phone?: string | null
+        }
+        Returns: Json
+      }
+      link_legacy_project_atomic: {
+        Args: {
+          p_project_id: string
+          p_company_id: string
+          p_client_id: string
+        }
+        Returns: Json
+      }
+      archive_company_atomic: {
+        Args: {
+          p_company_id: string
+        }
+        Returns: Json
+      }
+      get_legacy_linking_status: {
+        Args: { p_workspace_id?: string | null }
+        Returns: Json
+      }
+      finalize_legacy_project_constraints: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      get_my_access_status: {
+        Args: Record<PropertyKey, never>
+        Returns: Json
+      }
+      is_active_approved_user: {
+        Args: { _user_id: string }
+        Returns: boolean
+      }
+      has_active_company_access: {
+        Args: { _user_id: string; _company_id: string }
+        Returns: boolean
+      }
+      has_active_workspace_access: {
+        Args: { _user_id: string; _workspace_id: string; _required_roles?: string[] | null }
+        Returns: boolean
+      }
+      can_create_company_in_workspace: {
+        Args: { _user_id: string; _workspace_id: string }
+        Returns: boolean
+      }
+      can_access_company: {
+        Args: { _user_id: string; _company_id: string; _require_write?: boolean }
+        Returns: boolean
+      }
+      can_access_project: {
+        Args: { _user_id: string; _project_id: string; _require_write?: boolean }
+        Returns: boolean
       }
     }
     Enums: {

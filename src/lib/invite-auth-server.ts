@@ -36,7 +36,15 @@ async function getAdminSupabase() {
   });
 }
 
-async function requireMfaAdmin(accessToken: string, companyId?: string) {
+function isWithinActiveWindow(row: { starts_at?: string | null; expires_at?: string | null; revoked_at?: string | null }): boolean {
+  if (row.revoked_at) return false;
+  const now = Date.now();
+  if (row.starts_at && new Date(row.starts_at).getTime() > now) return false;
+  if (row.expires_at && new Date(row.expires_at).getTime() <= now) return false;
+  return true;
+}
+
+async function requireMfaAdmin(accessToken: string, companyId?: string, workspaceId?: string) {
   const admin = await getAdminSupabase();
   const { data: userData, error: userErr } = await admin.auth.getUser(accessToken);
   if (userErr || !userData.user) {
@@ -58,23 +66,82 @@ async function requireMfaAdmin(accessToken: string, companyId?: string) {
     throw new Error("يتطلب تنفيذ عمليات الإدارة التحقق الثنائي (MFA / AAL2).");
   }
 
+  const userId = userData.user.id;
+  let targetWorkspaceId = workspaceId;
+  if (!targetWorkspaceId && companyId) {
+    const { data: compRow } = await admin
+      .from("companies")
+      .select("workspace_id")
+      .eq("id", companyId)
+      .maybeSingle();
+    targetWorkspaceId = (compRow as { workspace_id?: string } | null)?.workspace_id;
+  }
+
   const { data: roleRows } = await admin
     .from("user_roles")
     .select("role")
-    .eq("user_id", userData.user.id)
+    .eq("user_id", userId)
     .eq("role", "admin");
+  const hasGlobalAdminRole = Boolean(roleRows && roleRows.length > 0);
 
-  if (!roleRows || roleRows.length === 0) {
+  let isWorkspaceOwnerOrAdmin = false;
+  if (targetWorkspaceId) {
+    const { data: wsRow } = await admin
+      .from("workspaces")
+      .select("id, owner_user_id")
+      .eq("id", targetWorkspaceId)
+      .maybeSingle();
+    if ((wsRow as { owner_user_id?: string | null } | null)?.owner_user_id === userId) {
+      isWorkspaceOwnerOrAdmin = true;
+    } else {
+      const { data: identity } = await admin
+        .schema("private")
+        .from("approved_identities")
+        .select("id, status, disabled_at")
+        .eq("auth_user_id", userId)
+        .maybeSingle();
+      if (identity && identity.status === "active" && !identity.disabled_at) {
+        const { data: wsMember } = await admin
+          .schema("private")
+          .from("workspace_memberships")
+          .select("workspace_role, scope_mode, status, starts_at, expires_at, revoked_at")
+          .eq("identity_id", identity.id)
+          .eq("workspace_id", targetWorkspaceId)
+          .eq("status", "active")
+          .maybeSingle();
+        if (
+          wsMember &&
+          wsMember.workspace_role === "data_admin" &&
+          wsMember.scope_mode === "all_companies" &&
+          isWithinActiveWindow(wsMember)
+        ) {
+          isWorkspaceOwnerOrAdmin = true;
+        }
+      }
+    }
+  }
+
+  if (!hasGlobalAdminRole && !isWorkspaceOwnerOrAdmin) {
     throw new Error("غير مصرح: هذه العملية متاحة للمسؤولين فقط.");
   }
 
   if (companyId) {
     const { data: active } = await admin.rpc("has_active_company_access", {
-      _user_id: userData.user.id,
+      _user_id: userId,
       _company_id: companyId,
     });
     if (!active) {
       throw new Error("غير مصرح: ليس لديك عضوية إدارية نشطة في هذه الشركة.");
+    }
+  }
+
+  if (workspaceId) {
+    const { data: wsAccess } = await admin.rpc("has_active_workspace_access", {
+      _user_id: userId,
+      _workspace_id: workspaceId,
+    });
+    if (!wsAccess && !isWorkspaceOwnerOrAdmin) {
+      throw new Error("غير مصرح: ليس لديك صلاحية إدارة نشطة في مساحة العمل هذه.");
     }
   }
 
@@ -120,22 +187,40 @@ export const requestOtpIfEligibleServerFn = createServerFn({ method: "POST" })
         return { ok: true, message: GENERIC_AUTH_RESPONSE.ar, messageEn: GENERIC_AUTH_RESPONSE.en };
       }
 
-      const { data: activeMemberships } = await admin
-        .schema("private")
-        .from("company_access")
-        .select("id")
-        .eq("identity_id", identity.id)
-        .eq("status", "active")
-        .is("revoked_at", null)
-        .limit(1);
+      const [{ data: activeCompanyMemberships }, { data: activeWorkspaceMemberships }, { data: ownedWorkspaces }] =
+        await Promise.all([
+          admin
+            .schema("private")
+            .from("company_access")
+            .select("id, starts_at, expires_at, revoked_at")
+            .eq("identity_id", identity.id)
+            .eq("status", "active")
+            .is("revoked_at", null),
+          admin
+            .schema("private")
+            .from("workspace_memberships")
+            .select("id, starts_at, expires_at, revoked_at")
+            .eq("identity_id", identity.id)
+            .eq("status", "active")
+            .is("revoked_at", null),
+          admin
+            .from("workspaces")
+            .select("id")
+            .eq("owner_user_id", identity.auth_user_id)
+            .limit(1),
+        ]);
 
-      if (!activeMemberships || activeMemberships.length === 0) {
+      const hasActiveCompany = (activeCompanyMemberships ?? []).some((m) => isWithinActiveWindow(m));
+      const hasActiveWorkspace = (activeWorkspaceMemberships ?? []).some((m) => isWithinActiveWindow(m));
+      const ownsWorkspace = Boolean(ownedWorkspaces && ownedWorkspaces.length > 0);
+
+      if (!hasActiveCompany && !hasActiveWorkspace && !ownsWorkspace) {
         await admin.schema("private").from("access_events").insert({
           target_identity_id: identity.id,
           event_type: "otp_request",
           outcome: "denied",
           email_masked: masked,
-          metadata: { reason: "no_active_company" },
+          metadata: { reason: "no_active_workspace_or_company" },
         });
         return { ok: true, message: GENERIC_AUTH_RESPONSE.ar, messageEn: GENERIC_AUTH_RESPONSE.en };
       }
@@ -428,4 +513,175 @@ export const adminListAccessOverviewServerFn = createServerFn({ method: "POST" }
     ]);
 
     return { memberships: memberships ?? [], events: events ?? [] };
+  });
+
+export type WorkspaceMembershipRole =
+  | "pricing_engineer"
+  | "procurement"
+  | "discipline_reviewer"
+  | "approver"
+  | "data_admin";
+
+export const manageWorkspaceMembershipServerFn = createServerFn({ method: "POST" })
+  .validator((raw: unknown) =>
+    z
+      .object({
+        accessToken: z.string().min(10),
+        workspaceId: z.string().uuid(),
+        action: z.enum(["list", "assign", "remove"]),
+        targetUserId: z.string().uuid().optional(),
+        role: z
+          .enum(["pricing_engineer", "procurement", "discipline_reviewer", "approver", "data_admin"])
+          .optional(),
+        scopeMode: z.enum(["all_companies", "scoped_companies"]).default("all_companies"),
+        membershipId: z.string().uuid().optional(),
+      })
+      .parse(raw),
+  )
+  .handler(async ({ data }) => {
+    const { admin, actor } = await requireMfaAdmin(data.accessToken, undefined, data.workspaceId);
+
+    if (data.action === "list") {
+      const { data: memberships, error } = await admin
+        .from("workspace_memberships")
+        .select("id, workspace_id, user_id, role, created_at")
+        .eq("workspace_id", data.workspaceId)
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return { ok: true, memberships: memberships ?? [] };
+    }
+
+    if (data.action === "assign") {
+      const targetUserId = data.targetUserId ?? actor.id;
+      const role = data.role ?? "pricing_engineer";
+      if (targetUserId === actor.id) {
+        const { data: ws } = await admin
+          .from("workspaces")
+          .select("owner_user_id")
+          .eq("id", data.workspaceId)
+          .maybeSingle();
+        if ((ws as { owner_user_id?: string | null } | null)?.owner_user_id !== actor.id) {
+          throw new Error("لا يمكن للمسؤول تعديل دوره ذاتياً إلا لمالك مساحة العمل.");
+        }
+      }
+
+      const { data: targetIdentity } = await admin
+        .schema("private")
+        .from("approved_identities")
+        .select("id")
+        .eq("auth_user_id", targetUserId)
+        .maybeSingle();
+
+      if (targetIdentity?.id) {
+        const { error: privErr } = await admin
+          .schema("private")
+          .from("workspace_memberships")
+          .upsert(
+            {
+              identity_id: targetIdentity.id,
+              workspace_id: data.workspaceId,
+              workspace_role: role,
+              scope_mode: data.scopeMode,
+              status: "active",
+              revoked_at: null,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "identity_id,workspace_id" },
+          );
+        if (privErr) throw privErr;
+      }
+
+      const { data: row, error: pubErr } = await admin
+        .from("workspace_memberships")
+        .upsert(
+          {
+            workspace_id: data.workspaceId,
+            user_id: targetUserId,
+            role,
+          },
+          { onConflict: "workspace_id,user_id,role" },
+        )
+        .select("id, workspace_id, user_id, role, created_at")
+        .single();
+      if (pubErr) throw pubErr;
+
+      await admin.schema("private").from("access_events").insert({
+        actor_user_id: actor.id,
+        target_identity_id: targetIdentity?.id ?? null,
+        event_type: "workspace_membership_assigned",
+        outcome: "allowed",
+        metadata: { workspace_id: data.workspaceId, target_user_id: targetUserId, role, scope_mode: data.scopeMode },
+      });
+
+      return { ok: true, membership: row };
+    }
+
+    // action === "remove"
+    if (!data.membershipId) {
+      throw new Error("معرّف العضوية مطلوب للحذف.");
+    }
+
+    const { data: existing, error: findErr } = await admin
+      .from("workspace_memberships")
+      .select("id, workspace_id, user_id, role")
+      .eq("id", data.membershipId)
+      .eq("workspace_id", data.workspaceId)
+      .maybeSingle();
+    if (findErr) throw findErr;
+    if (!existing) {
+      throw new Error("لم يتم العثور على سجل العضوية في مساحة العمل.");
+    }
+
+    const { data: ws } = await admin
+      .from("workspaces")
+      .select("owner_user_id")
+      .eq("id", data.workspaceId)
+      .maybeSingle();
+    if ((ws as { owner_user_id?: string | null } | null)?.owner_user_id === existing.user_id && existing.role === "data_admin") {
+      throw new Error("لا يمكن إزالة صلاحية مالك مساحة العمل.");
+    }
+
+    const { error: delErr } = await admin
+      .from("workspace_memberships")
+      .delete()
+      .eq("id", data.membershipId)
+      .eq("workspace_id", data.workspaceId);
+    if (delErr) throw delErr;
+
+    const { data: remainingPub } = await admin
+      .from("workspace_memberships")
+      .select("id")
+      .eq("workspace_id", data.workspaceId)
+      .eq("user_id", existing.user_id)
+      .limit(1);
+
+    if (!remainingPub || remainingPub.length === 0) {
+      const { data: targetIdentity } = await admin
+        .schema("private")
+        .from("approved_identities")
+        .select("id")
+        .eq("auth_user_id", existing.user_id)
+        .maybeSingle();
+      if (targetIdentity?.id) {
+        await admin
+          .schema("private")
+          .from("workspace_memberships")
+          .update({
+            status: "suspended",
+            revoked_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("identity_id", targetIdentity.id)
+          .eq("workspace_id", data.workspaceId);
+      }
+    }
+
+    await admin.schema("private").from("access_events").insert({
+      actor_user_id: actor.id,
+      event_type: "workspace_membership_removed",
+      outcome: "allowed",
+      metadata: { workspace_id: data.workspaceId, target_user_id: existing.user_id, role: existing.role },
+    });
+
+    return { ok: true };
   });

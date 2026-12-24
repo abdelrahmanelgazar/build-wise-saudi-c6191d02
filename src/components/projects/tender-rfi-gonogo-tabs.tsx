@@ -78,7 +78,8 @@ export function ProjectRfiAddendaTab({
     mutationFn: async () => {
       if (!title.trim()) throw new Error("أدخل عنوان الاستفسار أو الملحق");
       const { data: userData } = await estimationClient.auth.getUser();
-      const userId = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const userId = userData.user?.id;
+      if (!userId) throw new Error("يجب تسجيل الدخول أولاً.");
       const { error } = await estimationClient.from("project_rfi_addenda").insert({
         project_id: projectId,
         tender_id: tenderId !== "none" ? tenderId : null,
@@ -363,7 +364,8 @@ export function TenderGoNoGoTab({
   const saveMut = useMutation({
     mutationFn: async () => {
       const { data: userData } = await estimationClient.auth.getUser();
-      const userId = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+      const userId = userData.user?.id;
+      if (!userId) throw new Error("يجب تسجيل الدخول أولاً.");
       const payload = {
         project_id: projectId,
         tender_id: targetTenderId,

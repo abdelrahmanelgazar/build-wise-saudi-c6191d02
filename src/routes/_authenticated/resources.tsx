@@ -32,7 +32,11 @@ import { Check, Pencil, Plus, Search, Trash2, X, Boxes, Hammer, Truck, FileText,
 import { fmtSAR } from "@/lib/format";
 import { toast } from "sonner";
 import type { Database } from "@/integrations/supabase/types";
-import { useActiveProjectId } from "@/lib/active-project";
+import { useActiveCompanyId, useActiveProjectId } from "@/lib/active-project";
+import {
+  resolveActiveWorkspaceContext,
+  resolveResourcePriceTier,
+} from "@/lib/workspace-company-service";
 import { FolderPlus } from "lucide-react";
 import { useDivisions } from "@/lib/divisions";
 import { CSI_DIVISIONS, csiDivisionCode, csiDivisionLabel } from "@/lib/csi-divisions";
@@ -124,15 +128,15 @@ const TAB_GROUPS: Array<{
 
 const TAB_CONFIG: Record<QuotationTab, { labelKey: string; defaultLabel: string; icon: typeof Boxes; color: string; resourceType: ResourceType }> = {
   all: { labelKey: "resources.tabAll", defaultLabel: "عام (الكل)", icon: Boxes, color: "text-foreground", resourceType: "material" },
-  supplier_quotes: { labelKey: "resources.tabSupplierQuotes", defaultLabel: "عروض الموردين الفعلية", icon: FileText, color: "text-emerald-500", resourceType: "material" },
-  price_evidence: { labelKey: "resources.tabPriceEvidence", defaultLabel: "الأسعار المرجعية (من تحليل)", icon: FileText, color: "text-amber-500", resourceType: "material" },
+  supplier_quotes: { labelKey: "resources.tabSupplierQuotes", defaultLabel: "عروض الموردين الفعلية", icon: FileText, color: "text-emerald-600 dark:text-emerald-400", resourceType: "material" },
+  price_evidence: { labelKey: "resources.tabPriceEvidence", defaultLabel: "الأسعار المرجعية (من تحليل)", icon: FileText, color: "text-amber-600 dark:text-amber-400", resourceType: "material" },
   by_project: { labelKey: "resources.tabByProject", defaultLabel: "عروض حسب المشروع", icon: FileText, color: "text-primary", resourceType: "material" },
   typical_assembly_offers: { labelKey: "resources.tabTypicalOffers", defaultLabel: "عروض النماذج النمطية", icon: Boxes, color: "text-chart-4", resourceType: "subcontractor" },
   subcontractor: { labelKey: "resources.tabSubcontractor", defaultLabel: "مقاولو الباطن", icon: Truck, color: "text-chart-4", resourceType: "subcontractor" },
   equipment: { labelKey: "resources.tabEquipment", defaultLabel: "المعدات", icon: Truck, color: "text-primary", resourceType: "equipment" },
   labor: { labelKey: "resources.tabLabour", defaultLabel: "العمالة", icon: Hammer, color: "text-chart-3", resourceType: "labor" },
   material: { labelKey: "resources.tabMaterials", defaultLabel: "المواد", icon: Boxes, color: "text-chart-2", resourceType: "material" },
-  general_requirements: { labelKey: "resources.tabGeneralRequirements", defaultLabel: "المتطلبات العامة للمشروع", icon: FileText, color: "text-amber-500", resourceType: "material" },
+  general_requirements: { labelKey: "resources.tabGeneralRequirements", defaultLabel: "المتطلبات العامة للمشروع", icon: FileText, color: "text-amber-600 dark:text-amber-400", resourceType: "material" },
 };
 
 function ResourcesPage() {
@@ -151,7 +155,29 @@ function ResourcesPage() {
   const [hasDirtyForm, setHasDirtyForm] = useState(false);
   const qc = useQueryClient();
   const projectId = useActiveProjectId();
+  const activeCompanyId = useActiveCompanyId();
   const { divisions, rename, remove, labelFor } = useDivisions(projectId);
+
+  const { data: workspaceCtx } = useQuery({
+    queryKey: ["active-workspace-context"],
+    queryFn: () => resolveActiveWorkspaceContext(),
+  });
+
+  const { data: activeProject } = useQuery({
+    queryKey: ["resources_active_project", projectId],
+    enabled: !!projectId,
+    queryFn: async () => {
+      const { data } = await estimationClient
+        .from("projects")
+        .select("id, company_id, workspace_id")
+        .eq("id", projectId!)
+        .maybeSingle();
+      return (data as { id: string; company_id?: string | null; workspace_id?: string | null } | null) ?? null;
+    },
+  });
+
+  const effectiveCompanyId = activeProject?.company_id ?? activeCompanyId ?? null;
+  const effectiveWorkspaceId = activeProject?.workspace_id ?? workspaceCtx?.workspaceId ?? null;
 
   useEffect(() => {
     setTab(normalizeQuotationTab(rawSearchTab));
@@ -193,18 +219,33 @@ function ResourcesPage() {
   };
 
   const { data: resources = [], isLoading } = useQuery({
-    queryKey: ["resources", projectId],
+    queryKey: ["resources", projectId, effectiveWorkspaceId ?? "auto", effectiveCompanyId ?? "all"],
     enabled: !!projectId,
     queryFn: async () => {
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
-      const { data, error } = await estimationClient
+      let query = estimationClient
         .from("resources")
         .select("*")
-        .eq("project_id", projectId)
         .order("division", { ascending: true, nullsFirst: false })
         .order("code", { ascending: true });
+      if (effectiveWorkspaceId) {
+        query = query.eq("workspace_id", effectiveWorkspaceId);
+      }
+      const { data, error } = await query;
       if (error) throw error;
-      return data as ResourceRow[];
+      const allRows = ((data as unknown) as Array<ResourceRow & { company_id?: string | null; workspace_id?: string | null; archived_at?: string | null }> | null) ?? [];
+      // Strictly isolate per-company resources + shared workspace base (company_id == null && project_id == null)
+      return allRows.filter((r) => {
+        if (r.archived_at) return false;
+        if (r.project_id === projectId) {
+          return !effectiveCompanyId || !r.company_id || r.company_id === effectiveCompanyId;
+        }
+        if (r.project_id != null && r.project_id !== projectId) return false;
+        if (r.company_id != null) {
+          return Boolean(effectiveCompanyId && r.company_id === effectiveCompanyId);
+        }
+        return !effectiveWorkspaceId || r.workspace_id === effectiveWorkspaceId;
+      }) as ResourceRow[];
     },
   });
 
@@ -280,15 +321,21 @@ function ResourcesPage() {
   }
 
   const { data: supplierQuotesMeta = [] } = useQuery({
-    queryKey: ["supplier_quotes_counts", projectId],
+    queryKey: ["supplier_quotes_counts", projectId, effectiveCompanyId ?? "all"],
     enabled: !!projectId,
     queryFn: async () => {
       try {
-        const { data } = await estimationClient
+        let query = estimationClient
           .from("supplier_quotes")
-          .select("id, scope")
+          .select("id, scope, company_id, archived_at")
           .eq("project_id", projectId!);
-        return (data as Array<{ id: string; scope?: string | null }>) ?? [];
+        if (effectiveCompanyId) {
+          query = query.eq("company_id", effectiveCompanyId);
+        }
+        const { data } = await query;
+        return (((data as Array<{ id: string; scope?: string | null; archived_at?: string | null }>) ?? [])).filter(
+          (q) => !q.archived_at,
+        );
       } catch {
         return [] as Array<{ id: string; scope?: string | null }>;
       }
@@ -353,6 +400,8 @@ function ResourcesPage() {
           <NewResourceDialog
             defaultType={currentTabConfig.resourceType}
             defaultDivision={tab === "general_requirements" ? "01" : undefined}
+            companyId={effectiveCompanyId}
+            workspaceId={effectiveWorkspaceId}
             onDirtyChange={setHasDirtyForm}
           />
         }
@@ -437,8 +486,10 @@ function ResourcesPage() {
         </div>
 
         <SupplierQuotesPanel
-          key={projectId}
+          key={`${projectId}:${effectiveCompanyId ?? "none"}`}
           projectId={projectId}
+          companyId={effectiveCompanyId}
+          workspaceId={effectiveWorkspaceId}
           resources={resources}
           showRegister={tab === "supplier_quotes"}
           attachmentLabel={language === "en" ? "Supplier quotation document (PDF / Excel / image)" : "مرفق مستند عرض المورد (PDF / Excel / صورة)"}
@@ -510,40 +561,63 @@ function ResourcesPage() {
                             <th className="px-4 py-2 text-start font-medium">{t("resources.colCode", "الكود")}</th>
                             <th className="px-4 py-2 text-start font-medium">{t("resources.colName", "الاسم / التوصيف")}</th>
                             <th className="px-4 py-2 text-start font-medium">{t("common.unit", "الوحدة")}</th>
+                            <th className="px-4 py-2 text-start font-medium">مصدر السعر (3-Tier)</th>
                             <th className="px-4 py-2 text-start font-medium">{t("resources.colRate", "سعر الوحدة")}</th>
                             <th className="px-4 py-2 text-center font-medium">{t("resources.colActions", "إجراءات")}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
-                          {rows.map((r) => (
-                            <tr key={r.id} className="hover:bg-muted/20">
-                              <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">
-                                {r.code ?? "—"}
-                              </td>
-                              <td className="px-4 py-2.5 font-medium text-foreground">
-                                {language === "en" && r.name_en ? r.name_en : r.name_ar}
-                              </td>
-                              <td className="px-4 py-2.5 text-muted-foreground">{r.unit}</td>
-                              <td className="px-4 py-2.5 font-semibold text-primary">
-                                {fmtSAR(r.unit_price, language)}
-                              </td>
-                              <td className="px-4 py-2.5">
-                                <div className="flex items-center justify-center gap-1">
-                                  <EditResourceDialog resource={r} />
-                                  <Button
-                                    size="icon"
-                                    variant="ghost"
-                                    className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                                    onClick={() => {
-                                      if (confirm(t("resources.deleteResourceConfirm", `حذف المورد «${r.name_ar}»؟`))) delMut.mutate(r.id);
-                                    }}
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                          {rows.map((r) => {
+                            const tier = resolveResourcePriceTier({
+                              resource: r,
+                              projectId,
+                              companyId: effectiveCompanyId,
+                              workspaceId: effectiveWorkspaceId,
+                              resources: resources as any[],
+                            });
+                            const badgeCls =
+                              tier.tier === "company_custom"
+                                ? "border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300"
+                                : tier.tier === "workspace_base"
+                                  ? "border-slate-500/40 bg-muted text-muted-foreground"
+                                  : tier.tier === "needs_pricing"
+                                    ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                                    : "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+                            return (
+                              <tr key={r.id} className="hover:bg-muted/20">
+                                <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">
+                                  {r.code ?? "—"}
+                                </td>
+                                <td className="px-4 py-2.5 font-medium text-foreground">
+                                  {language === "en" && r.name_en ? r.name_en : r.name_ar}
+                                </td>
+                                <td className="px-4 py-2.5 text-muted-foreground">{r.unit}</td>
+                                <td className="px-4 py-2.5">
+                                  <Badge variant="outline" className={`text-[10px] ${badgeCls}`}>
+                                    {tier.sourceLabelAr}
+                                  </Badge>
+                                </td>
+                                <td className="px-4 py-2.5 font-semibold text-primary">
+                                  {tier.unitPrice != null ? fmtSAR(tier.unitPrice, language) : "بحاجة إلى تسعير"}
+                                </td>
+                                <td className="px-4 py-2.5">
+                                  <div className="flex items-center justify-center gap-1">
+                                    <EditResourceDialog resource={r} />
+                                    <Button
+                                      size="icon"
+                                      variant="ghost"
+                                      className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                                      onClick={() => {
+                                        if (confirm(t("resources.deleteResourceConfirm", `حذف المورد «${r.name_ar}»؟`))) delMut.mutate(r.id);
+                                      }}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     ) : (
@@ -686,13 +760,26 @@ function PriceEvidenceLibraryView({
 function NewResourceDialog({
   defaultType,
   defaultDivision,
+  companyId,
+  workspaceId,
   onDirtyChange,
 }: {
   defaultType: ResourceType;
   defaultDivision?: string | undefined;
+  companyId?: string | null;
+  workspaceId?: string | null;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  return <ResourceFormDialog mode="create" defaultType={defaultType} defaultDivision={defaultDivision} onDirtyChange={onDirtyChange} />;
+  return (
+    <ResourceFormDialog
+      mode="create"
+      defaultType={defaultType}
+      defaultDivision={defaultDivision}
+      companyId={companyId ?? null}
+      workspaceId={workspaceId ?? null}
+      onDirtyChange={onDirtyChange}
+    />
+  );
 }
 
 function EditResourceDialog({ resource }: { resource: ResourceRow }) {
@@ -704,12 +791,16 @@ function ResourceFormDialog({
   resource,
   defaultType,
   defaultDivision,
+  companyId: propCompanyId,
+  workspaceId: propWorkspaceId,
   onDirtyChange,
 }: {
   mode: "create" | "edit";
   resource?: ResourceRow;
   defaultType?: ResourceType;
   defaultDivision?: string | undefined;
+  companyId?: string | null;
+  workspaceId?: string | null;
   onDirtyChange?: ((dirty: boolean) => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
@@ -761,13 +852,15 @@ function ResourceFormDialog({
       const user_id = userData.user?.id;
       if (!user_id) throw new Error("غير مسجل دخول");
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
+      const resolvedWsId =
+        propWorkspaceId ?? (await resolveActiveWorkspaceContext()).workspaceId;
       const payload = {
         type,
         division: division || null,
         code: code || null,
         name_ar: name,
         unit,
-        unit_price: Number(price) || 0,
+        unit_price: price.trim() === "" ? null : Number(price),
       };
       if (mode === "edit" && resource) {
         const { error } = await estimationClient.from("resources").update(payload).eq("id", resource.id);
@@ -777,7 +870,14 @@ function ResourceFormDialog({
         if (!docFile) {
           const { error } = await estimationClient
             .from("resources")
-            .insert({ ...payload, id: resourceId, user_id, project_id: projectId });
+            .insert({
+              ...payload,
+              id: resourceId,
+              workspace_id: resolvedWsId,
+              company_id: propCompanyId ?? null,
+              user_id,
+              project_id: projectId,
+            });
           if (error) throw error;
         } else {
           const quoteId = crypto.randomUUID();
@@ -799,7 +899,8 @@ function ResourceFormDialog({
 
           await saveUnifiedResourceAndQuote({
             projectId,
-            workspaceId: user_id,
+            workspaceId: resolvedWsId,
+            companyId: propCompanyId ?? null,
             userId: user_id,
             idempotencyKey: pendingOpKey,
             resource: {

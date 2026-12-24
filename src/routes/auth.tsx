@@ -7,11 +7,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Building2, KeyRound, Loader2, ShieldCheck } from "lucide-react";
+import { Building2, KeyRound, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
 import { TaqdiriBrand } from "@/components/taqdiri-brand";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
+import { useTheme } from "@/lib/theme";
 import { LanguageSwitcher } from "@/components/ui/language-switcher";
+import { clearActiveWorkspaceContext } from "@/lib/active-project";
 import {
   GENERIC_AUTH_RESPONSE,
   GENERIC_SIGNIN_ERROR,
@@ -40,6 +42,7 @@ export const Route = createFileRoute("/auth")({
 function AuthPage() {
   const navigate = useNavigate();
   const { t, language } = useLanguage();
+  const { theme, toggleTheme } = useTheme();
   const [mode, setMode] = useState<"signin" | "otp" | "activate">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -77,6 +80,7 @@ function AuthPage() {
     const { data, error } = await supabase.rpc("get_my_access_status" as never);
     const status = data as MyAccessStatusResult | null;
     if (error || !status?.allowed) {
+      clearActiveWorkspaceContext();
       await supabase.auth.signOut();
       toast.error(genericErr);
       return false;
@@ -250,8 +254,20 @@ function AuthPage() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background bg-[radial-gradient(ellipse_at_top,#103B3A,transparent_65%)] px-4 py-16">
-      <div className="absolute top-4 left-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-background bg-[radial-gradient(ellipse_at_top,rgba(29,78,216,0.10),transparent_65%)] dark:bg-[radial-gradient(ellipse_at_top,rgba(37,99,235,0.22),transparent_65%)] px-4 py-16">
+      <div className="absolute top-4 left-4 flex items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={toggleTheme}
+          aria-label={theme === "dark" ? "التبديل إلى الوضع الفاتح" : "التبديل إلى الوضع الداكن"}
+          title={theme === "dark" ? "الوضع الفاتح" : "الوضع الداكن"}
+          className="h-8 gap-1.5 text-xs"
+        >
+          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          <span className="hidden sm:inline">{theme === "dark" ? "فاتح" : "داكن"}</span>
+        </Button>
         <LanguageSwitcher />
       </div>
 
@@ -266,13 +282,13 @@ function AuthPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {t("auth.brandSubtitle", "منصة تسعير المقاولات وإدارة المناقصات")}
           </p>
-          <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3 py-0.5 text-[11px] font-medium text-primary dark:text-blue-300">
             <ShieldCheck className="h-3.5 w-3.5" />
             الدخول مقتصر على الحسابات المعتمدة بالدعوة فقط
           </p>
         </div>
 
-        <Card className="border-border/60 bg-card/80 p-6 shadow-xl backdrop-blur-sm">
+        <Card className="border-border bg-card p-6 shadow-lg">
           {mfaFactorId ? (
             <form onSubmit={handleVerifyMfaStepUp} className="space-y-4">
               <div className="space-y-1 text-center">

@@ -47,7 +47,10 @@ export async function cloneBaselineStudyToTender(params: {
 }): Promise<{ clonedItems: number; clonedAnalyses: number }> {
   const { projectId, targetTenderId } = params;
   const { data: userData } = await estimationClient.auth.getUser();
-  const userId = userData.user?.id || "00000000-0000-0000-0000-000000000000";
+  const userId = userData.user?.id;
+  if (!userId) {
+    throw new Error("AUTH_REQUIRED: يجب تسجيل الدخول قبل نسخ دراسة التسعير.");
+  }
 
   const [boqRes, paRes, mkRes, covRes] = await Promise.all([
     estimationClient.from("boq_items").select("*").eq("project_id", projectId),

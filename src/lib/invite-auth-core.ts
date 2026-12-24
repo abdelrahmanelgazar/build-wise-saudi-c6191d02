@@ -65,9 +65,18 @@ export interface ApprovedCompanyEntry {
   expires_at: string | null;
 }
 
+export interface ApprovedWorkspaceEntry {
+  workspace_id: string;
+  name: string;
+  role: string;
+  scope_mode: string;
+}
+
 export interface MyAccessStatusResult {
   allowed: boolean;
   reason: string;
   identity_id?: string;
   companies: ApprovedCompanyEntry[];
+  workspaces?: ApprovedWorkspaceEntry[];
+  can_create_company?: boolean;
 }

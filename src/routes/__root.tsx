@@ -14,6 +14,7 @@ import appCss from "../styles.css?url";
 import { reportRuntimeError } from "../lib/error-reporting";
 import { Toaster } from "@/components/ui/sonner";
 import { LanguageProvider, useLanguage } from "@/lib/i18n";
+import { ThemeProvider } from "@/lib/theme";
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalDevelopment } from "@/lib/local-development";
 
@@ -100,7 +101,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         content:
           "منصة احترافية لتقدير تكاليف المقاولات وإدارة المناقصات وتحليل الأسعار للسوق السعودي.",
       },
-      { name: "theme-color", content: "#0b1220" },
+      { name: "theme-color", content: "#f8fafc" },
       { property: "og:title", content: "تقديري — منصة تسعير وإدارة المناقصات" },
       {
         property: "og:description",
@@ -131,7 +132,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="ar" dir="rtl" className="dark">
+    <html lang="ar" dir="rtl">
       <head>
         <HeadContent />
       </head>
@@ -159,10 +160,12 @@ function RootComponent() {
 
   return (
     <LanguageProvider>
-    <QueryClientProvider client={queryClient}>
-      <Outlet />
-      <LanguageToaster />
-    </QueryClientProvider>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <Outlet />
+          <LanguageToaster />
+        </QueryClientProvider>
+      </ThemeProvider>
     </LanguageProvider>
   );
 }

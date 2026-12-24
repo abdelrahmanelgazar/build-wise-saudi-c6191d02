@@ -87,4 +87,26 @@ describe("Invite-Only Auth Core & Security Invariants", () => {
     expect(authCode).toContain("getAuthenticatorAssuranceLevel");
     expect(authCode).toContain("challengeAndVerify");
   });
+
+  it("migration 000033 & invite-auth-server allow company-less independent engineers via workspace_memberships", () => {
+    const mig33Path = path.resolve(
+      process.cwd(),
+      "supabase/migrations/20261225000033_freelance_multi_company_workspace.sql",
+    );
+    const sql33 = fs.readFileSync(mig33Path, "utf8");
+    expect(sql33).toContain("CREATE TABLE IF NOT EXISTS private.workspace_memberships");
+    expect(sql33).toContain("public.get_or_bootstrap_my_workspace()");
+    expect(sql33).toContain("public.has_active_company_access");
+    expect(sql33).toContain("FROM private.workspace_memberships wm");
+    expect(sql33).toContain("INSERT INTO private.workspace_memberships");
+
+    const serverAuthCode = fs.readFileSync(
+      path.resolve(process.cwd(), "src/lib/invite-auth-server.ts"),
+      "utf8",
+    );
+    expect(serverAuthCode).toContain('.from("workspace_memberships")');
+    expect(serverAuthCode).toContain('.from("workspaces")');
+    expect(serverAuthCode).toContain("hasActiveCompany && !hasActiveWorkspace && !ownsWorkspace");
+    expect(serverAuthCode).toContain("manageWorkspaceMembershipServerFn");
+  });
 });

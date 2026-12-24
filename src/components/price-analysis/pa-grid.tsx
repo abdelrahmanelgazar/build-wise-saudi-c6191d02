@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   AlignJustify,
   ArrowDown,
   ArrowLeftRight,
@@ -18,6 +19,7 @@ import {
   HardHat,
   Layers,
   LayoutTemplate,
+  Lock,
   MoreVertical,
   Plus,
   RotateCcw,
@@ -62,7 +64,12 @@ import { evaluateUnifiedFormula } from "@/lib/formula-engine";
 import { cn } from "@/lib/utils";
 import { fmtNumber, fmtSAR } from "@/lib/format";
 import { toast } from "sonner";
-import { useActiveProjectId } from "@/lib/active-project";
+import { useActiveCompanyId, useActiveProjectId, useActiveRevisionId } from "@/lib/active-project";
+import {
+  isRevisionFrozen,
+  resolveResourcePriceTier,
+  type ResourcePriceResolution,
+} from "@/lib/workspace-company-service";
 import {
   computeDirectUnitCost,
   computeMaterialSplitCosts,
@@ -209,15 +216,15 @@ function readSheetDims(boqItemId: string): SheetDims {
 
 function getResourceRowIcon(item: PaItem, groupKey: GroupKey) {
   const desc = `${item.description_ar ?? ""} ${item.description_en ?? ""}`.toLowerCase();
-  if (groupKey === "labor") return <HardHat className="h-4 w-4 text-sky-400 shrink-0" />;
-  if (groupKey === "equipment") return <Tractor className="h-4 w-4 text-amber-400 shrink-0" />;
-  if (groupKey === "subcontractor") return <Handshake className="h-4 w-4 text-purple-400 shrink-0" />;
-  if (groupKey === "quality_control") return <FlaskConical className="h-4 w-4 text-teal-400 shrink-0" />;
+  if (groupKey === "labor") return <HardHat className="h-4 w-4 text-sky-700 dark:text-sky-300 shrink-0" />;
+  if (groupKey === "equipment") return <Tractor className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0" />;
+  if (groupKey === "subcontractor") return <Handshake className="h-4 w-4 text-purple-700 dark:text-purple-300 shrink-0" />;
+  if (groupKey === "quality_control") return <FlaskConical className="h-4 w-4 text-teal-700 dark:text-teal-300 shrink-0" />;
   if (desc.includes("خرسان") || desc.includes("concrete") || desc.includes("جاهز")) {
-    return <Truck className="h-4 w-4 text-slate-300 shrink-0" />;
+    return <Truck className="h-4 w-4 text-muted-foreground shrink-0" />;
   }
   if (desc.includes("حديد") || desc.includes("تسليح") || desc.includes("rebar") || desc.includes("steel")) {
-    return <AlignJustify className="h-4 w-4 text-slate-300 shrink-0 -rotate-45" />;
+    return <AlignJustify className="h-4 w-4 text-muted-foreground shrink-0 -rotate-45" />;
   }
   if (
     groupKey === "material_accessory" ||
@@ -227,9 +234,9 @@ function getResourceRowIcon(item: PaItem, groupKey: GroupKey) {
     desc.includes("formwork") ||
     desc.includes("plywood")
   ) {
-    return <Layers className="h-4 w-4 text-amber-300 shrink-0" />;
+    return <Layers className="h-4 w-4 text-amber-700 dark:text-amber-300 shrink-0" />;
   }
-  return <Box className="h-4 w-4 text-slate-300 shrink-0" />;
+  return <Box className="h-4 w-4 text-muted-foreground shrink-0" />;
 }
 
 export function PaGrid({
@@ -250,6 +257,11 @@ export function PaGrid({
 }: PaGridProps) {
   const qc = useQueryClient();
   const activeProjectId = propProjectId ?? useActiveProjectId();
+  const activeCompanyId = useActiveCompanyId();
+  const activeRevisionId = useActiveRevisionId();
+  const effectiveRevisionId =
+    activeRevisionId ??
+    ((boqItem as unknown as { boq_revision_id?: string | null }).boq_revision_id ?? null);
   const { t, language, direction } = useLanguage();
   const isEn = language === "en";
 
@@ -374,6 +386,140 @@ export function PaGrid({
       return data as Database["public"]["Tables"]["assembly_coverage_records"]["Row"] | null;
     },
   });
+
+  // Project company/workspace context + active BOQ revision state for 3-tier pricing & freeze guard
+  const { data: projectScopeMeta } = useQuery({
+    queryKey: ["pa_project_scope_meta", activeProjectId],
+    enabled: Boolean(activeProjectId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("projects")
+        .select("id, company_id, workspace_id")
+        .eq("id", activeProjectId!)
+        .maybeSingle();
+      if (error) return null;
+      return data as { id: string; company_id?: string | null; workspace_id?: string | null } | null;
+    },
+  });
+
+  const { data: activeRevisionMeta } = useQuery({
+    queryKey: ["pa_active_revision_meta", effectiveRevisionId],
+    enabled: Boolean(effectiveRevisionId),
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("boq_revisions")
+        .select("id, rev_no, state")
+        .eq("id", effectiveRevisionId!)
+        .maybeSingle();
+      if (error) return null;
+      return data as { id: string; rev_no?: number | null; state?: string | null } | null;
+    },
+  });
+
+  const effectiveCompanyId = projectScopeMeta?.company_id ?? activeCompanyId ?? null;
+  const effectiveWorkspaceId = projectScopeMeta?.workspace_id ?? null;
+  const revisionState = activeRevisionMeta?.state ?? null;
+  const revisionFrozen = isRevisionFrozen(revisionState);
+  const revisionLabel =
+    activeRevisionMeta?.rev_no != null
+      ? `REV.${String(Math.max(0, Math.floor(Number(activeRevisionMeta.rev_no)))).padStart(2, "0")}`
+      : null;
+
+  const { data: tierResources = [] } = useQuery({
+    queryKey: ["pa_tier_resources", activeProjectId, effectiveCompanyId, effectiveWorkspaceId],
+    enabled: Boolean(activeProjectId || effectiveWorkspaceId),
+    queryFn: async () => {
+      let query = estimationClient.from("resources").select("*");
+      if (effectiveWorkspaceId) {
+        query = query.eq("workspace_id", effectiveWorkspaceId);
+      } else if (activeProjectId) {
+        query = query.eq("project_id", activeProjectId);
+      }
+      const { data, error } = await query;
+      if (error) return [];
+      return ((data as unknown) as Array<Record<string, any>>) ?? [];
+    },
+  });
+
+  const { data: tierSupplierQuotes = [] } = useQuery({
+    queryKey: ["pa_tier_quotes", activeProjectId, effectiveCompanyId],
+    enabled: Boolean(activeProjectId || effectiveCompanyId),
+    queryFn: async () => {
+      let query = estimationClient.from("supplier_quotes").select("*");
+      if (effectiveCompanyId) {
+        query = query.eq("company_id", effectiveCompanyId);
+      } else if (activeProjectId) {
+        query = query.eq("project_id", activeProjectId);
+      }
+      const { data, error } = await query;
+      if (error) return [];
+      return ((data as unknown) as Array<Record<string, any>>) ?? [];
+    },
+  });
+
+  const { data: tierQuoteItems = [] } = useQuery({
+    queryKey: ["pa_tier_quote_items", tierSupplierQuotes.map((q) => q["id"]).join(",")],
+    enabled: tierSupplierQuotes.length > 0,
+    queryFn: async () => {
+      const quoteIds = tierSupplierQuotes.map((q) => String(q["id"]));
+      let query = estimationClient.from("supplier_quote_items").select("*");
+      if (typeof (query as any).in === "function") {
+        query = (query as any).in("quote_id", quoteIds);
+      }
+      const { data, error } = await query;
+      if (error) return [];
+      return (((data as unknown) as Array<Record<string, any>>) ?? []).filter((qi) =>
+        quoteIds.includes(String(qi["quote_id"])),
+      );
+    },
+  });
+
+  const tierResolutions = useMemo(() => {
+    const map = new Map<string, ResourcePriceResolution>();
+    for (const row of items) {
+      const cs = (row.cell_styles ?? {}) as Record<string, unknown>;
+      const rowUnitPrice = Number(row.unit_price ?? 0);
+      const resolution = resolveResourcePriceTier({
+        resource: {
+          id: row.resource_id ?? row.id,
+          resource_code: typeof cs["resource_code"] === "string" ? cs["resource_code"] : null,
+          code: typeof cs["quote_code"] === "string" ? cs["quote_code"] : null,
+          name_ar: row.description_ar,
+          unit: row.unit,
+          unit_price: rowUnitPrice > 0 ? rowUnitPrice : null,
+        },
+        projectId: activeProjectId,
+        companyId: effectiveCompanyId,
+        workspaceId: effectiveWorkspaceId,
+        projectBoqRevisionState: revisionState,
+        frozenRevisionUnitPrice: revisionFrozen && rowUnitPrice > 0 ? rowUnitPrice : null,
+        paItems: rowUnitPrice > 0 ? [row as unknown as Record<string, any>] : [],
+        resources: tierResources,
+        supplierQuotes: tierSupplierQuotes,
+        supplierQuoteItems: tierQuoteItems,
+      });
+      map.set(row.id, resolution);
+    }
+    return map;
+  }, [
+    items,
+    activeProjectId,
+    effectiveCompanyId,
+    effectiveWorkspaceId,
+    revisionState,
+    revisionFrozen,
+    tierResources,
+    tierSupplierQuotes,
+    tierQuoteItems,
+  ]);
+
+  const needsPricingCount = useMemo(() => {
+    let count = 0;
+    tierResolutions.forEach((res) => {
+      if (res.tier === "needs_pricing") count += 1;
+    });
+    return count;
+  }, [tierResolutions]);
 
   const [collapsedGroups, setCollapsedGroups] = useState<Set<GroupKey>>(() =>
     savedSessionState?.collapsedGroups
@@ -512,8 +658,19 @@ export function PaGrid({
   }, [boqItem]);
 
   // Mutations
+  const assertRevisionMutable = () => {
+    if (revisionFrozen) {
+      throw new Error(
+        isEn
+          ? "This BOQ revision is approved/frozen and cannot be modified."
+          : "هذا الإصدار معتمد ومجمّد — لا يمكن تعديل أو حذف الأسعار.",
+      );
+    }
+  };
+
   const updateMut = useMutation({
     mutationFn: async (vars: { id: string; patch: Partial<PaItem> }) => {
+      assertRevisionMutable();
       setSaveState("saving");
       const { error } = await estimationClient
         .from("price_analysis_items")
@@ -536,6 +693,7 @@ export function PaGrid({
 
   const addMut = useMutation({
     mutationFn: async (opts: { type: ResourceType; materialCategory?: "primary" | "accessory" }) => {
+      assertRevisionMutable();
       setSaveState("saving");
       const { type, materialCategory } = opts;
       const { data: u } = await estimationClient.auth.getUser();
@@ -608,6 +766,7 @@ export function PaGrid({
 
   const reorderRowMut = useMutation({
     mutationFn: async ({ rowA, rowB }: { rowA: PaItem; rowB: PaItem }) => {
+      assertRevisionMutable();
       const sortA = rowA.sort_order ?? 0;
       const sortB = rowB.sort_order ?? 0;
       const finalSortA = sortA === sortB ? sortB + 1 : sortB;
@@ -625,6 +784,7 @@ export function PaGrid({
 
   const deleteMut = useMutation({
     mutationFn: async (id: string) => {
+      assertRevisionMutable();
       setSaveState("saving");
       const { error } = await estimationClient.from("price_analysis_items").delete().eq("id", id);
       if (error) throw error;
@@ -644,6 +804,7 @@ export function PaGrid({
 
   const toggleMaterialCategoryMut = useMutation({
     mutationFn: async ({ id, currentCat }: { id: string; currentCat: string }) => {
+      assertRevisionMutable();
       const item = items.find((i) => i.id === id);
       const cellStyles = (item?.cell_styles ?? {}) as Record<string, unknown>;
       const nextCat = currentCat === "accessory" ? "primary" : "accessory";
@@ -692,6 +853,7 @@ export function PaGrid({
 
   const saveRevisionMut = useMutation({
     mutationFn: async () => {
+      assertRevisionMutable();
       setSaveState("saving");
       const expectedRev = Number((boqItem as any).analysis_revision ?? 1);
       return saveProjectAnalysisRevision({
@@ -715,6 +877,7 @@ export function PaGrid({
   });
 
   const updateBoqSpecs = async ({ description_ar, note }: { description_ar?: string; note?: string }) => {
+    assertRevisionMutable();
     const patch: Record<string, unknown> = {};
     if (description_ar !== undefined) patch["description_ar"] = description_ar;
     if (note !== undefined) {
@@ -782,6 +945,7 @@ export function PaGrid({
 
   const updateMarkupPolicyMut = useMutation({
     mutationFn: async (policy: "additive_v2" | "cascaded_sheet_v1" | "cascaded_v1") => {
+      assertRevisionMutable();
       const { data: u } = await estimationClient.auth.getUser();
       const userId = u.user?.id;
       if (!userId) throw new Error("غير مسجل دخول");
@@ -1002,6 +1166,10 @@ export function PaGrid({
         itemsCount={items.length}
         isSaving={saveRevisionMut.isPending}
         saveState={saveState}
+        isFrozen={revisionFrozen}
+        revisionLabel={revisionLabel}
+        revisionState={revisionState}
+        needsPricingCount={needsPricingCount}
         onSaveRevision={() => saveRevisionMut.mutate()}
         onUpdateBoqSpecs={updateBoqSpecs}
         onClickSellingCard={() => {
@@ -1010,8 +1178,27 @@ export function PaGrid({
         }}
       />
 
+      {revisionFrozen && (
+        <div
+          data-testid="pa-frozen-banner"
+          className="border-b border-amber-500/35 bg-amber-500/10 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300 shrink-0"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {isEn
+                ? `Revision ${revisionLabel ?? ""} is frozen (${revisionState ?? "approved"}) — rates and destructive edits are locked.`
+                : `الإصدار ${revisionLabel ?? ""} معتمد ومجمّد (${revisionState ?? "approved"}) — التعديلات الإتلافية وتغيير الأسعار مقفلة.`}
+            </span>
+          </div>
+          <span className="text-[11px] font-semibold">
+            {isEn ? "Read-Only Snapshot" : "للقراءة فقط"}
+          </span>
+        </div>
+      )}
+
       {/* Primary Workspace Tabs */}
-      <div className="border-b border-border bg-card/60 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+      <div className="border-b border-border bg-card px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5">
           <Button
             type="button"
@@ -1020,11 +1207,19 @@ export function PaGrid({
             onClick={() => setActiveTab("resources")}
             className={cn(
               "h-8 px-4 text-xs font-semibold gap-1.5",
-              activeTab === "resources" && "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600",
+              activeTab === "resources" && "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700",
             )}
           >
             <span>{isEn ? "Resources" : "الموارد"}</span>
-            <Badge variant="secondary" className="h-4 px-1.5 text-[10px] font-mono bg-black/20 text-inherit">
+            <Badge
+              variant="secondary"
+              className={cn(
+                "h-4 px-1.5 text-[10px] font-mono",
+                activeTab === "resources"
+                  ? "bg-white/20 text-white"
+                  : "bg-muted text-foreground",
+              )}
+            >
               {items.length}
             </Badge>
           </Button>
@@ -1036,7 +1231,7 @@ export function PaGrid({
             onClick={() => setActiveTab("basis")}
             className={cn(
               "h-8 px-4 text-xs font-semibold gap-1.5",
-              activeTab === "basis" && "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600",
+              activeTab === "basis" && "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700",
             )}
           >
             <span>{isEn ? "Analysis Basis" : "أساس التحليل"}</span>
@@ -1054,7 +1249,7 @@ export function PaGrid({
             onClick={() => setActiveTab("review")}
             className={cn(
               "h-8 px-4 text-xs font-semibold gap-1.5",
-              activeTab === "review" && "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600",
+              activeTab === "review" && "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700",
             )}
           >
             <span>{isEn ? "Review & Control" : "المراجعة والرقابة"}</span>
@@ -1067,12 +1262,12 @@ export function PaGrid({
         </div>
 
         <div className="hidden sm:flex items-center gap-1.5 text-[11px]">
-          {Number(boqItem.manual_unit_price ?? 0) > 0 && (
+          {Number(boqItem.manual_unit_price ?? 0) > 0 && !revisionFrozen && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              className="h-7 px-2 text-[11px] text-amber-500"
+              className="h-7 px-2 text-[11px] text-amber-700 dark:text-amber-300"
               onClick={async () => {
                 await clearManualPriceForBoqItem(boqItem.id);
                 await qc.invalidateQueries({ queryKey: ["boq_items"] });
@@ -1082,12 +1277,12 @@ export function PaGrid({
               إلغاء السعر اليدوي
             </Button>
           )}
-          {items.length === 0 && Number(boqItem.imported_unit_rate ?? 0) > 0 && boqItem.rate_source !== "imported" && (
+          {items.length === 0 && Number(boqItem.imported_unit_rate ?? 0) > 0 && boqItem.rate_source !== "imported" && !revisionFrozen && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              className="h-7 px-2 text-[11px] text-primary"
+              className="h-7 px-2 text-[11px] text-primary dark:text-blue-400"
               onClick={async () => {
                 await restoreImportedRateForBoqItem(boqItem.id);
                 await qc.invalidateQueries({ queryKey: ["boq_items"] });
@@ -1138,14 +1333,15 @@ export function PaGrid({
       {activeTab === "resources" && (
         <>
           {/* Action Strip */}
-          <div className="border-b border-border bg-card/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="border-b border-border bg-muted/30 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
                     size="sm"
-                    className="h-8 gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+                    disabled={revisionFrozen}
+                    className="h-8 gap-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     <span>{isEn ? "Add Resource" : "إضافة مورد"}</span>
@@ -1153,27 +1349,27 @@ export function PaGrid({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start">
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "material", materialCategory: "primary" })}>
-                    <Box className="me-2 h-3.5 w-3.5 text-primary" />
+                    <Box className="me-2 h-3.5 w-3.5 text-primary dark:text-blue-400" />
                     {isEn ? "Primary Materials" : "مواد أساسية"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}>
-                    <Layers className="me-2 h-3.5 w-3.5 text-amber-500" />
+                    <Layers className="me-2 h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
                     {isEn ? "Accessories & Consumables" : "إكسسوارات ومواد استهلاكية"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "equipment" })}>
-                    <Tractor className="me-2 h-3.5 w-3.5 text-amber-500" />
+                    <Tractor className="me-2 h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
                     {isEn ? "Equipment" : "المعدات"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "labor" })}>
-                    <HardHat className="me-2 h-3.5 w-3.5 text-sky-500" />
+                    <HardHat className="me-2 h-3.5 w-3.5 text-sky-700 dark:text-sky-300" />
                     {isEn ? "Labor" : "العمالة"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "subcontractor" })}>
-                    <Handshake className="me-2 h-3.5 w-3.5 text-purple-500" />
+                    <Handshake className="me-2 h-3.5 w-3.5 text-purple-700 dark:text-purple-300" />
                     {isEn ? "Subcontractor" : "مقاول الباطن (Subcontractor)"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => addMut.mutate({ type: "quality_control" as ResourceType })}>
-                    <FlaskConical className="me-2 h-3.5 w-3.5 text-teal-500" />
+                    <FlaskConical className="me-2 h-3.5 w-3.5 text-teal-700 dark:text-teal-300" />
                     {isEn ? "Tests & Quality Control" : "الاختبارات وضبط الجودة"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -1183,6 +1379,7 @@ export function PaGrid({
                 type="button"
                 size="sm"
                 variant="outline"
+                disabled={revisionFrozen}
                 className="h-8 gap-1.5 text-xs"
                 onClick={() => {
                   setQuoteDialogType("material");
@@ -1193,9 +1390,11 @@ export function PaGrid({
                 <span>{isEn ? "Pick from Quotes" : "اختيار من عروض الأسعار"}</span>
               </Button>
 
-              <ImportPaDialog boqItemId={boqItem.id} triggerLabel={isEn ? "Import Excel" : "استيراد Excel"} />
+              {!revisionFrozen && (
+                <ImportPaDialog boqItemId={boqItem.id} triggerLabel={isEn ? "Import Excel" : "استيراد Excel"} />
+              )}
 
-              {onOpenTemplateCaller && (
+              {onOpenTemplateCaller && !revisionFrozen && (
                 <Button
                   type="button"
                   size="sm"
@@ -1203,7 +1402,7 @@ export function PaGrid({
                   className="h-8 gap-1.5 text-xs"
                   onClick={onOpenTemplateCaller}
                 >
-                  <LayoutTemplate className="h-3.5 w-3.5 text-primary" />
+                  <LayoutTemplate className="h-3.5 w-3.5 text-primary dark:text-blue-400" />
                   <span>{isEn ? "Call Template" : "استدعاء نموذج"}</span>
                 </Button>
               )}
@@ -1226,14 +1425,14 @@ export function PaGrid({
                     disabled={items.length === 0}
                     onClick={() => setSaveTemplateDialogOpen(true)}
                   >
-                    <BookmarkPlus className="me-2 h-3.5 w-3.5 text-primary" />
+                    <BookmarkPlus className="me-2 h-3.5 w-3.5 text-primary dark:text-blue-400" />
                     {t("knowledge.saveAsTemplate", "حفظ البند كنموذج")}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     disabled={items.length === 0}
                     onClick={() => setPublishPriceDialogOpen(true)}
                   >
-                    <DatabaseIcon className="me-2 h-3.5 w-3.5 text-emerald-500" />
+                    <DatabaseIcon className="me-2 h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
                     {selectedLineIds.size > 0
                       ? `إضافة (${selectedLineIds.size}) لمكتبة الأسعار`
                       : t("knowledge.publishToPriceLibrary", "إضافة لمكتبة الأسعار")}
@@ -1248,7 +1447,7 @@ export function PaGrid({
                   <DropdownMenuItem
                     onClick={() => exportPriceAnalysis(boqItem, items, null, undefined, language, "library_direct_only")}
                   >
-                    <FileSpreadsheet className="me-2 h-3.5 w-3.5 text-emerald-500" />
+                    <FileSpreadsheet className="me-2 h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
                     {isEn ? "Export Direct Cost Only" : "تصدير Excel (التكلفة المباشرة فقط)"}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -1288,7 +1487,7 @@ export function PaGrid({
               <div
                 role="group"
                 aria-label={isEn ? "Quantity Display Basis" : "نطاق عرض الكمية"}
-                className="flex items-center rounded-md border border-border bg-background/80 p-0.5 text-[11px]"
+                className="flex items-center rounded-md border border-border bg-background p-0.5 text-[11px]"
               >
                 <button
                   type="button"
@@ -1296,11 +1495,11 @@ export function PaGrid({
                   className={cn(
                     "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
                     displayScope === "unit"
-                      ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <span className={cn("h-2 w-2 rounded-full", displayScope === "unit" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                  <span className={cn("h-2 w-2 rounded-full", displayScope === "unit" ? "bg-emerald-600 dark:bg-emerald-400" : "bg-muted-foreground/40")} />
                   <span>{isEn ? "Per Unit" : "لكل وحدة"}</span>
                 </button>
                 <button
@@ -1309,11 +1508,11 @@ export function PaGrid({
                   className={cn(
                     "rounded px-2.5 py-1 font-medium transition-colors flex items-center gap-1.5",
                     displayScope === "total"
-                      ? "bg-emerald-600/20 text-emerald-500 border border-emerald-500/40"
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  <span className={cn("h-2 w-2 rounded-full", displayScope === "total" ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+                  <span className={cn("h-2 w-2 rounded-full", displayScope === "total" ? "bg-emerald-600 dark:bg-emerald-400" : "bg-muted-foreground/40")} />
                   <span>
                     {isEn ? `Total Qty (${fmtNumber(boqQuantity, 0)})` : `لكامل الكمية (${fmtNumber(boqQuantity, 0)})`}
                   </span>
@@ -1323,30 +1522,30 @@ export function PaGrid({
           </div>
 
           {/* Resource Tree Grid */}
-          <div ref={scrollContainerRef} className="flex-1 overflow-auto" dir={effectiveSheetDir}>
+          <div ref={scrollContainerRef} className="flex-1 overflow-auto bg-card" dir={effectiveSheetDir}>
             {items.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-3 py-12 text-center px-4">
                 <p className="text-sm font-semibold text-foreground">
                   {isEn ? "No resources added to this item yet." : "البند غير مسعّر بعد — ابدأ بإضافة مورد أو استدعاء نموذج:"}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "primary" })}>
-                    <Plus className="h-3.5 w-3.5 text-primary" /> مواد أساسية
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "primary" })}>
+                    <Plus className="h-3.5 w-3.5 text-primary dark:text-blue-400" /> مواد أساسية
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}>
-                    <Plus className="h-3.5 w-3.5 text-amber-500" /> إكسسوارات ومواد استهلاكية
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}>
+                    <Plus className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" /> إكسسوارات ومواد استهلاكية
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "equipment" })}>
-                    <Plus className="h-3.5 w-3.5 text-amber-500" /> المعدات
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "equipment" })}>
+                    <Plus className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" /> المعدات
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "labor" })}>
-                    <Plus className="h-3.5 w-3.5 text-sky-500" /> العمالة
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "labor" })}>
+                    <Plus className="h-3.5 w-3.5 text-sky-700 dark:text-sky-300" /> العمالة
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "subcontractor" })}>
-                    <Plus className="h-3.5 w-3.5 text-purple-500" /> مقاول الباطن
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "subcontractor" })}>
+                    <Plus className="h-3.5 w-3.5 text-purple-700 dark:text-purple-300" /> مقاول الباطن
                   </Button>
-                  <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "quality_control" as ResourceType })}>
-                    <Plus className="h-3.5 w-3.5 text-teal-500" /> الاختبارات وضبط الجودة
+                  <Button size="sm" variant="outline" disabled={revisionFrozen} className="gap-1.5 text-xs" onClick={() => addMut.mutate({ type: "quality_control" as ResourceType })}>
+                    <Plus className="h-3.5 w-3.5 text-teal-700 dark:text-teal-300" /> الاختبارات وضبط الجودة
                   </Button>
                 </div>
               </div>
@@ -1355,7 +1554,7 @@ export function PaGrid({
                 style={{ width: totalTableWidth, minWidth: totalTableWidth }}
                 className="table-fixed border-collapse text-xs tabular-nums"
               >
-                <thead className="sticky top-0 z-20 bg-slate-900 text-slate-100 border-b border-border text-[11px] font-bold">
+                <thead className="sticky top-0 z-20 bg-muted/95 text-foreground backdrop-blur border-b border-border text-[11px] font-bold">
                   <tr>
                     {sheetDims.colOrder.map((colKey, colIdx) => {
                       const col = colMeta[colKey];
@@ -1384,7 +1583,7 @@ export function PaGrid({
                                     e.stopPropagation();
                                     moveColumn(colKey, -1);
                                   }}
-                                  className="rounded px-0.5 hover:bg-white/15 text-[10px]"
+                                  className="rounded px-0.5 hover:bg-accent hover:text-accent-foreground text-[10px]"
                                 >
                                   ◀
                                 </button>
@@ -1397,7 +1596,7 @@ export function PaGrid({
                                     e.stopPropagation();
                                     moveColumn(colKey, 1);
                                   }}
-                                  className="rounded px-0.5 hover:bg-white/15 text-[10px]"
+                                  className="rounded px-0.5 hover:bg-accent hover:text-accent-foreground text-[10px]"
                                 >
                                   ▶
                                 </button>
@@ -1410,7 +1609,7 @@ export function PaGrid({
                             aria-label={`تحجيم عمود ${col.label}`}
                             onMouseDown={(e) => startColResize(colKey, e)}
                             onKeyDown={(e) => handleColResizeKey(colKey, e)}
-                            className="absolute inset-y-0 end-0 z-10 w-2.5 cursor-col-resize hover:bg-emerald-500/40 focus:bg-emerald-500/60 outline-none after:absolute after:inset-y-1.5 after:end-0.5 after:w-px after:bg-slate-600/60 hover:after:bg-emerald-400"
+                            className="absolute inset-y-0 end-0 z-10 w-2.5 cursor-col-resize hover:bg-primary/35 focus:bg-primary/50 outline-none after:absolute after:inset-y-1.5 after:end-0.5 after:w-px after:bg-border hover:after:bg-primary"
                           />
                         </th>
                       );
@@ -1422,28 +1621,28 @@ export function PaGrid({
                   {/* 1. Materials Root */}
                   <tr
                     style={{ height: sheetDims.groupHeight }}
-                    className="bg-slate-900/70 border-y border-border"
+                    className="bg-muted/75 border-y border-border text-foreground"
                   >
                     <td colSpan={sheetDims.colOrder.length - 1} className="px-3 py-1">
                       <button
                         type="button"
                         onClick={() => toggleGroup("materials_root")}
                         aria-expanded={!collapsedGroups.has("materials_root")}
-                        className="flex items-center gap-2 font-bold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
+                        className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
                       >
                         {collapsedGroups.has("materials_root") ? (
                           <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         ) : (
-                          <ChevronDown className="h-3.5 w-3.5 text-primary shrink-0" />
+                          <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
                         )}
-                        <Box className="h-4 w-4 text-emerald-400 shrink-0" />
+                        <Box className="h-4 w-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
                         <span>{isEn ? "Materials" : "المواد"}</span>
                         <span className="text-[11px] font-normal text-muted-foreground">
                           ({groupedItems.material_primary.length + groupedItems.material_accessory.length}) · {basisNote}
                         </span>
                       </button>
                     </td>
-                    <td className="px-2 py-1 text-center font-mono font-bold text-emerald-400">
+                    <td className="px-2 py-1 text-center font-mono font-bold text-emerald-700 dark:text-emerald-300">
                       {fmtNumber(allMaterialsTotal, 2)}
                     </td>
                     <td className="px-1 py-1 text-end relative">
@@ -1453,7 +1652,7 @@ export function PaGrid({
                         aria-label="تحجيم ارتفاع المجموعات"
                         onMouseDown={(e) => startRowHeightResize("group", e)}
                         onKeyDown={(e) => handleRowResizeKey("group", e)}
-                        className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-emerald-500/50 outline-none"
+                        className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-primary/50 outline-none"
                       />
                     </td>
                   </tr>
@@ -1465,7 +1664,7 @@ export function PaGrid({
                           key: "material_primary",
                           labelAr: "مواد أساسية",
                           labelEn: "Primary Materials",
-                          icon: <Box className="h-3.5 w-3.5 text-slate-300" />,
+                          icon: <Box className="h-3.5 w-3.5 text-muted-foreground" />,
                         }}
                         isSubGroup
                         colOrder={sheetDims.colOrder}
@@ -1485,6 +1684,8 @@ export function PaGrid({
                         analysisParams={analysisParams}
                         focusedRowId={focusedRowId}
                         selectedLineIds={selectedLineIds}
+                        isFrozen={revisionFrozen}
+                        tierResolutions={tierResolutions}
                         onToggleLine={(id, checked) => {
                           setSelectedLineIds((prev) => {
                             const next = new Set(prev);
@@ -1508,7 +1709,7 @@ export function PaGrid({
                           key: "material_accessory",
                           labelAr: "إكسسوارات ومواد استهلاكية",
                           labelEn: "Accessories & Consumables",
-                          icon: <Layers className="h-3.5 w-3.5 text-amber-300" />,
+                          icon: <Layers className="h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />,
                         }}
                         isSubGroup
                         colOrder={sheetDims.colOrder}
@@ -1528,6 +1729,8 @@ export function PaGrid({
                         analysisParams={analysisParams}
                         focusedRowId={focusedRowId}
                         selectedLineIds={selectedLineIds}
+                        isFrozen={revisionFrozen}
+                        tierResolutions={tierResolutions}
                         onToggleLine={(id, checked) => {
                           setSelectedLineIds((prev) => {
                             const next = new Set(prev);
@@ -1555,7 +1758,7 @@ export function PaGrid({
                         key: "equipment" as GroupKey,
                         labelAr: "المعدات",
                         labelEn: "Equipment",
-                        icon: <Tractor className="h-4 w-4 text-amber-400" />,
+                        icon: <Tractor className="h-4 w-4 text-amber-700 dark:text-amber-300" />,
                         rows: groupedItems.equipment,
                         total: equipmentTotal,
                         addOpts: { type: "equipment" as ResourceType },
@@ -1564,7 +1767,7 @@ export function PaGrid({
                         key: "labor" as GroupKey,
                         labelAr: "العمالة",
                         labelEn: "Labor",
-                        icon: <HardHat className="h-4 w-4 text-sky-400" />,
+                        icon: <HardHat className="h-4 w-4 text-sky-700 dark:text-sky-300" />,
                         rows: groupedItems.labor,
                         total: laborTotal,
                         addOpts: { type: "labor" as ResourceType },
@@ -1573,7 +1776,7 @@ export function PaGrid({
                         key: "subcontractor" as GroupKey,
                         labelAr: "مقاول الباطن (Subcontractor)",
                         labelEn: "Subcontractor",
-                        icon: <Handshake className="h-4 w-4 text-purple-400" />,
+                        icon: <Handshake className="h-4 w-4 text-purple-700 dark:text-purple-300" />,
                         rows: groupedItems.subcontractor,
                         total: subcontractorTotal,
                         addOpts: { type: "subcontractor" as ResourceType },
@@ -1582,7 +1785,7 @@ export function PaGrid({
                         key: "quality_control" as GroupKey,
                         labelAr: "الاختبارات وضبط الجودة",
                         labelEn: "Tests & Quality Control",
-                        icon: <FlaskConical className="h-4 w-4 text-teal-400" />,
+                        icon: <FlaskConical className="h-4 w-4 text-teal-700 dark:text-teal-300" />,
                         rows: groupedItems.quality_control,
                         total: qualityControlTotal,
                         addOpts: { type: "quality_control" as ResourceType },
@@ -1609,6 +1812,8 @@ export function PaGrid({
                       analysisParams={analysisParams}
                       focusedRowId={focusedRowId}
                       selectedLineIds={selectedLineIds}
+                      isFrozen={revisionFrozen}
+                      tierResolutions={tierResolutions}
                       onToggleLine={(id, checked) => {
                         setSelectedLineIds((prev) => {
                           const next = new Set(prev);
@@ -1635,16 +1840,16 @@ export function PaGrid({
       )}
 
       {/* Bottom Collapsible Selling Strip */}
-      <div className="border-t border-border bg-card/90 shrink-0">
+      <div className="border-t border-border bg-card shrink-0">
         <button
           type="button"
           onClick={() => setSellingDrawerOpen((v) => !v)}
           aria-expanded={sellingDrawerOpen}
-          className="w-full px-4 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted/30 transition-colors text-xs"
+          className="w-full px-4 py-2 flex flex-wrap items-center justify-between gap-2 hover:bg-muted/40 transition-colors text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-foreground">
-            {sellingDrawerOpen ? <ChevronDown className="h-4 w-4 text-primary" /> : <CollapseChevron className="h-4 w-4 text-primary" />}
-            <Tag className="h-3.5 w-3.5 text-emerald-500" />
+            {sellingDrawerOpen ? <ChevronDown className="h-4 w-4 text-primary dark:text-blue-400" /> : <CollapseChevron className="h-4 w-4 text-primary dark:text-blue-400" />}
+            <Tag className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
             <span>{isEn ? "Selling Rate Details & Markups" : "تفاصيل سعر البيع"}</span>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-muted-foreground">
@@ -1652,19 +1857,20 @@ export function PaGrid({
             <span>{isEn ? "Raw:" : "الخام:"} <strong className="text-foreground">{fmtSAR(phase2.rawUnitSellingPrice, language)}</strong></span>
             <span>
               {isEn ? "Approved (ROUNDUP):" : "فئة البيع المعتمدة:"}{" "}
-              <strong className="text-emerald-500">{fmtSAR(phase2.approvedUnitRate, language)}</strong>
+              <strong className="text-emerald-700 dark:text-emerald-300">{fmtSAR(phase2.approvedUnitRate, language)}</strong>
             </span>
           </div>
         </button>
 
         {sellingDrawerOpen && (
-          <div className="border-t border-border/60 bg-secondary/25 px-4 py-3 space-y-2.5 text-xs tabular-nums">
+          <div className="border-t border-border/60 bg-muted/25 px-4 py-3 space-y-2.5 text-xs tabular-nums">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-border/40">
               <span className="text-[11px] text-muted-foreground">
                 {isEn ? "Pricing Policy" : "سياسة احتساب التحميلات"}
               </span>
               <Select
                 value={pricingPolicy}
+                disabled={revisionFrozen}
                 onValueChange={(v) => updateMarkupPolicyMut.mutate(v as any)}
               >
                 <SelectTrigger className="h-7 w-64 text-xs">
@@ -1680,12 +1886,12 @@ export function PaGrid({
 
             <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 md:grid-cols-4">
               <SumLine label={t("pa.directCostLabel", "التكلفة المباشرة")} value={fmtSAR(directCost, language)} />
-              <MarkupLine label={t("pa.indirectLabel", "تكلفة غير مباشرة")} pct={indirect} value={phase2.indirectVal} field="indirect_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
-              <MarkupLine label={t("pa.overheadLabel", "مصاريف عامة")} pct={overhead} value={phase2.overheadVal} field="overhead_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
-              <MarkupLine label={isEn ? "Financing" : "التمويل"} pct={financing} value={phase2.financingVal} field="financing_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
-              <MarkupLine label={isEn ? "Insurance & Bonds" : "التأمين والضمانات"} pct={insurance} value={phase2.insuranceVal} field="insurance_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
-              <MarkupLine label={t("pa.riskLabel", "المخاطر")} pct={risk} value={phase2.riskVal} field="risk_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
-              <MarkupLine label={t("pa.profitLabel", "الربح")} pct={profit} value={phase2.profitVal} field="profit_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} />
+              <MarkupLine label={t("pa.indirectLabel", "تكلفة غير مباشرة")} pct={indirect} value={phase2.indirectVal} field="indirect_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
+              <MarkupLine label={t("pa.overheadLabel", "مصاريف عامة")} pct={overhead} value={phase2.overheadVal} field="overhead_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
+              <MarkupLine label={isEn ? "Financing" : "التمويل"} pct={financing} value={phase2.financingVal} field="financing_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
+              <MarkupLine label={isEn ? "Insurance & Bonds" : "التأمين والضمانات"} pct={insurance} value={phase2.insuranceVal} field="insurance_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
+              <MarkupLine label={t("pa.riskLabel", "المخاطر")} pct={risk} value={phase2.riskVal} field="risk_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
+              <MarkupLine label={t("pa.profitLabel", "الربح")} pct={profit} value={phase2.profitVal} field="profit_pct" boqItemId={boqItem.id} markup={markup} projectId={activeProjectId} lang={language} disabled={revisionFrozen} />
               <SumLine label={isEn ? "Raw Before Roundup" : "سعر البيع الخام قبل التقريب"} value={fmtSAR(phase2.rawUnitSellingPrice, language)} />
               <SumLine label={isEn ? "ROUNDUP Impact" : "أثر تقريب الفئة (ROUNDUP)"} value={`+${fmtSAR(phase2.roundingDifferencePerUnit, language)}`} />
             </div>
@@ -1751,11 +1957,30 @@ export function PaGrid({
                 </div>
                 <div>الوحدة الحالية: <strong>{editingRowDetail.unit}</strong></div>
                 {editingRowDetail.resource_type === "material" && editingDetailCost && (
-                  <div className="pt-1 border-t border-border/50 text-emerald-500 font-semibold">
+                  <div className="pt-1 border-t border-border/50 text-emerald-700 dark:text-emerald-300 font-semibold">
                     إجمالي الشراء شاملاً الهالك: {fmtSAR(editingDetailCost.totalCost, language)} (صافي:{" "}
                     {fmtSAR(editingDetailCost.netCost, language)} + هالك: {fmtSAR(editingDetailCost.wasteCost, language)})
                   </div>
                 )}
+                {(() => {
+                  const detailTier = tierResolutions.get(editingRowDetail.id);
+                  if (!detailTier) return null;
+                  return (
+                    <div className="pt-1 border-t border-border/50 flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        مصدر التسعير (3 مستويات):{" "}
+                        <strong className={detailTier.tier === "needs_pricing" ? "text-amber-700 dark:text-amber-300" : "text-blue-700 dark:text-blue-300"}>
+                          {isEn ? detailTier.sourceLabelEn : detailTier.sourceLabelAr}
+                        </strong>
+                      </span>
+                      {detailTier.unitPrice !== null && (
+                        <span className="font-mono font-bold text-foreground">
+                          {fmtNumber(detailTier.unitPrice, 2)}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {editingRowDetail.resource_type === "material" && (
@@ -1880,7 +2105,7 @@ export function PaGrid({
             <Button type="button" variant="outline" size="sm" onClick={() => setEditingRowDetail(null)}>
               إلغاء
             </Button>
-            <Button type="button" size="sm" onClick={saveRowDetail}>
+            <Button type="button" size="sm" disabled={revisionFrozen} onClick={saveRowDetail}>
               حفظ والعودة للصف
             </Button>
           </DialogFooter>
@@ -1910,6 +2135,8 @@ function GroupRowsFragment({
   analysisParams,
   focusedRowId,
   selectedLineIds,
+  isFrozen = false,
+  tierResolutions,
   onToggleLine,
   onUpdateRow,
   onToggleMatCategory,
@@ -1939,6 +2166,8 @@ function GroupRowsFragment({
   analysisParams: AnalysisParameter[];
   focusedRowId: string | null;
   selectedLineIds: Set<string>;
+  isFrozen?: boolean;
+  tierResolutions: Map<string, ResourcePriceResolution>;
   onToggleLine: (id: string, checked: boolean) => void;
   onUpdateRow: (id: string, patch: Partial<PaItem>) => void;
   onToggleMatCategory: (id: string, cat: string) => void;
@@ -1953,19 +2182,19 @@ function GroupRowsFragment({
     <>
       <tr
         style={{ height: groupHeight }}
-        className={cn("border-y border-border/70", isSubGroup ? "bg-slate-800/35" : "bg-slate-800/55")}
+        className={cn("border-y border-border/70", isSubGroup ? "bg-muted/40" : "bg-muted/60")}
       >
         <td colSpan={colOrder.length - 1} className={cn("py-1", isSubGroup ? "ps-7 pe-3" : "px-3")}>
           <button
             type="button"
             onClick={onToggle}
             aria-expanded={!isCollapsed}
-            className="flex items-center gap-2 font-bold text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
+            className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
           >
             {isCollapsed ? (
               <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-primary shrink-0" />
+              <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
             )}
             {group.icon}
             <span>{isEn ? group.labelEn : group.labelAr}</span>
@@ -1982,7 +2211,8 @@ function GroupRowsFragment({
             type="button"
             size="sm"
             variant="ghost"
-            className="h-6 px-2 text-[10px] text-muted-foreground hover:text-primary"
+            disabled={isFrozen}
+            className="h-6 px-2 text-[10px] text-muted-foreground hover:text-primary dark:hover:text-blue-400 disabled:opacity-40"
             onClick={onQuickAdd}
           >
             <Plus className="h-3 w-3" />
@@ -2034,6 +2264,7 @@ function GroupRowsFragment({
           const noteVal = (cs as any)?.note || row.line_note || "";
           const formulaExpr = (row as any).formula_expression as string | null | undefined;
           const matCat = row.material_category ?? ((cs as any)?.material_category as string | undefined) ?? "primary";
+          const tierRes = tierResolutions.get(row.id);
 
           const renderCell = (colKey: ColKey) => {
             switch (colKey) {
@@ -2050,6 +2281,7 @@ function GroupRowsFragment({
                       {getResourceRowIcon(row, group.key)}
                       <InlineTextCell
                         value={row.description_ar}
+                        readOnly={isFrozen}
                         onCommit={(val) => onUpdateRow(row.id, { description_ar: val || "—" })}
                         className="font-medium text-foreground flex-1"
                       />
@@ -2057,9 +2289,20 @@ function GroupRowsFragment({
                         <Badge
                           variant="outline"
                           title={`معادلة: ${formulaExpr}`}
-                          className="text-[9px] px-1 py-0 h-4 font-mono text-sky-400 border-sky-400/40 shrink-0"
+                          className="text-[9px] px-1 py-0 h-4 font-mono bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/40 shrink-0"
                         >
                           fx
+                        </Badge>
+                      )}
+                      {tierRes?.tier === "needs_pricing" && (
+                        <Badge
+                          variant="outline"
+                          data-testid={`pa-needs-pricing-${row.id}`}
+                          title={tierRes.warning}
+                          className="gap-1 text-[9px] px-1.5 py-0 h-4 bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40 shrink-0"
+                        >
+                          <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                          <span>{isEn ? "Needs Pricing" : "بحاجة إلى تسعير"}</span>
                         </Badge>
                       )}
                     </div>
@@ -2068,18 +2311,24 @@ function GroupRowsFragment({
               case "unit":
                 return (
                   <td key={colKey} className="px-1 py-1 text-center">
-                    <UomPicker
-                      value={row.unit}
-                      quantity={net}
-                      unitPrice={unitRate}
-                      language={language}
-                      onSelect={(next) => {
-                        const patch: Partial<PaItem> = { unit: next.unit };
-                        if (next.quantity !== undefined) patch.quantity = next.quantity;
-                        if (next.unitPrice !== undefined) patch.unit_price = next.unitPrice;
-                        onUpdateRow(row.id, patch);
-                      }}
-                    />
+                    {isFrozen ? (
+                      <span className="inline-flex h-7 items-center justify-center rounded border border-border bg-muted/40 px-2 text-xs font-medium text-foreground">
+                        {row.unit}
+                      </span>
+                    ) : (
+                      <UomPicker
+                        value={row.unit}
+                        quantity={net}
+                        unitPrice={unitRate}
+                        language={language}
+                        onSelect={(next) => {
+                          const patch: Partial<PaItem> = { unit: next.unit };
+                          if (next.quantity !== undefined) patch.quantity = next.quantity;
+                          if (next.unitPrice !== undefined) patch.unit_price = next.unitPrice;
+                          onUpdateRow(row.id, patch);
+                        }}
+                      />
+                    )}
                   </td>
                 );
               case "net":
@@ -2089,7 +2338,7 @@ function GroupRowsFragment({
                       value={displayedNet}
                       formulaExpression={formulaExpr ?? null}
                       analysisParams={analysisParams}
-                      readOnly={displayScope === "total"}
+                      readOnly={isFrozen || displayScope === "total"}
                       decimals={3}
                       onCommit={(val, expr) =>
                         onUpdateRow(row.id, {
@@ -2097,26 +2346,61 @@ function GroupRowsFragment({
                           formula_expression: expr ?? null,
                         } as any)
                       }
-                      title={formulaExpr ? `نابع من معادلة: ${formulaExpr}` : undefined}
+                      title={
+                        isFrozen
+                          ? isEn
+                            ? "Frozen revision — read-only"
+                            : "إصدار مجمّد — للقراءة فقط"
+                          : formulaExpr
+                            ? `نابع من معادلة: ${formulaExpr}`
+                            : undefined
+                      }
                     />
                   </td>
                 );
               case "rate":
                 return (
                   <td key={colKey} className="px-1.5 py-1 text-center">
-                    <InlineFormulaNumericPill
-                      value={unitRate}
-                      decimals={2}
-                      analysisParams={analysisParams}
-                      onCommit={(val) => onUpdateRow(row.id, { unit_price: Math.max(0, val) })}
-                    />
+                    <div className="flex flex-col items-center gap-0.5">
+                      <InlineFormulaNumericPill
+                        value={unitRate}
+                        decimals={2}
+                        analysisParams={analysisParams}
+                        readOnly={isFrozen}
+                        onCommit={(val) => onUpdateRow(row.id, { unit_price: Math.max(0, val) })}
+                        title={
+                          isFrozen
+                            ? isEn
+                              ? "Frozen revision — rate locked"
+                              : "إصدار مجمّد — السعر مقفل"
+                            : tierRes
+                              ? `${isEn ? tierRes.sourceLabelEn : tierRes.sourceLabelAr}`
+                              : undefined
+                        }
+                      />
+                      {unitRate <= 0 && tierRes && tierRes.unitPrice !== null && (
+                        <button
+                          type="button"
+                          disabled={isFrozen}
+                          onClick={() => onUpdateRow(row.id, { unit_price: tierRes.unitPrice! })}
+                          title={
+                            isEn
+                              ? `Apply ${tierRes.sourceLabelEn}: ${fmtNumber(tierRes.unitPrice, 2)}`
+                              : `اعتماد ${tierRes.sourceLabelAr}: ${fmtNumber(tierRes.unitPrice, 2)}`
+                          }
+                          className="rounded border border-blue-500/35 bg-blue-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 disabled:opacity-50"
+                        >
+                          {isEn ? tierRes.sourceLabelEn : tierRes.sourceLabelAr}: {fmtNumber(tierRes.unitPrice, 2)}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 );
               case "cost":
                 return (
                   <td key={colKey} className="px-1.5 py-1 text-center">
                     <div
-                      className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-sky-400/40 bg-sky-200/90 dark:bg-sky-200 text-slate-900 font-mono text-xs font-bold cursor-help select-all"
+                      className="mx-auto flex h-7 w-24 items-center justify-center rounded border border-blue-500/30 bg-blue-500/10 text-blue-900 dark:text-blue-100 font-mono text-xs font-bold cursor-help select-all"
                     >
                       {fmtNumber(displayedPrimaryCost, 2)}
                     </div>
@@ -2130,14 +2414,30 @@ function GroupRowsFragment({
                         <button
                           type="button"
                           onClick={() => onOpenDetail(row)}
-                          className="rounded border border-sky-400/40 bg-sky-200/90 px-2 py-0.5 text-[10px] font-bold text-slate-900 shrink-0"
+                          className="rounded border border-blue-500/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300 shrink-0"
                         >
                           {cycles} استخدامات
                         </button>
                       )}
+                      {tierRes && unitRate > 0 && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "text-[9px] px-1.5 py-0 h-4 shrink-0",
+                            tierRes.tier === "approved_project_revision"
+                              ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                              : tierRes.tier === "company_custom"
+                                ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                                : "bg-muted text-muted-foreground border-border",
+                          )}
+                        >
+                          {isEn ? tierRes.sourceLabelEn : tierRes.sourceLabelAr}
+                        </Badge>
+                      )}
                       <InlineTextCell
                         value={noteVal}
                         placeholder="—"
+                        readOnly={isFrozen}
                         onCommit={(val) => {
                           const nextStyles = { ...cs, note: val };
                           onUpdateRow(row.id, { line_note: val || null, cell_styles: nextStyles as any });
@@ -2154,7 +2454,7 @@ function GroupRowsFragment({
             switch (colKey) {
               case "resource":
                 return (
-                  <td key={colKey} className="ps-9 pe-2.5 py-1 text-amber-600 dark:text-amber-300 font-medium">
+                  <td key={colKey} className="ps-9 pe-2.5 py-1 text-amber-700 dark:text-amber-300 font-medium">
                     ↳ {isEn ? `Waste — ${row.description_ar}` : `هالك — ${row.description_ar}`}
                   </td>
                 );
@@ -2169,6 +2469,7 @@ function GroupRowsFragment({
                         decimals={1}
                         suffix="%"
                         analysisParams={analysisParams}
+                        readOnly={isFrozen}
                         onCommit={(val) => onUpdateRow(row.id, { waste_pct: Math.max(0, val) })}
                         title={`تعديل نسبة الهالك (%) — الكمية الإضافية: ${fmtNumber(displayedWasteQty, 3)}`}
                       />
@@ -2186,7 +2487,7 @@ function GroupRowsFragment({
                 );
               case "cost":
                 return (
-                  <td key={colKey} className="px-1.5 py-1 text-center font-mono font-bold text-amber-600 dark:text-amber-300">
+                  <td key={colKey} className="px-1.5 py-1 text-center font-mono font-bold text-amber-700 dark:text-amber-300">
                     {fmtNumber(displayedWasteCost, 2)}
                   </td>
                 );
@@ -2205,8 +2506,8 @@ function GroupRowsFragment({
                 data-row-id={row.id}
                 style={{ height: rowHeight }}
                 className={cn(
-                  "group border-b border-border/40 hover:bg-muted/20 transition-colors",
-                  focusedRowId === row.id && "ring-1 ring-inset ring-emerald-500 bg-emerald-500/5",
+                  "group border-b border-border/50 odd:bg-card even:bg-muted/15 hover:bg-muted/35 transition-colors",
+                  focusedRowId === row.id && "ring-1 ring-inset ring-emerald-500 bg-emerald-500/10",
                 )}
               >
                 {colOrder.map(renderCell)}
@@ -2227,38 +2528,42 @@ function GroupRowsFragment({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={() => onOpenDetail(row)}>
-                        <SlidersHorizontal className="me-2 h-3.5 w-3.5 text-primary" />
+                        <SlidersHorizontal className="me-2 h-3.5 w-3.5 text-primary dark:text-blue-400" />
                         تفاصيل المورد والمعادلة
                       </DropdownMenuItem>
-                      {isMaterial && waste === 0 && (
+                      {!isFrozen && isMaterial && waste === 0 && (
                         <DropdownMenuItem onClick={() => onUpdateRow(row.id, { waste_pct: 5 })}>
-                          <Plus className="me-2 h-3.5 w-3.5 text-amber-500" />
+                          <Plus className="me-2 h-3.5 w-3.5 text-amber-700 dark:text-amber-300" />
                           إضافة هالك (5%)
                         </DropdownMenuItem>
                       )}
-                      {isMaterial && (
+                      {!isFrozen && isMaterial && (
                         <DropdownMenuItem onClick={() => onToggleMatCategory(row.id, matCat)}>
                           <ArrowLeftRight className="me-2 h-3.5 w-3.5" />
                           {matCat === "accessory" ? "نقل إلى مواد أساسية" : "نقل إلى إكسسوارات ومواد استهلاكية"}
                         </DropdownMenuItem>
                       )}
-                      {rowIdx > 0 && (
+                      {!isFrozen && rowIdx > 0 && (
                         <DropdownMenuItem onClick={() => onMoveRow(row, rows[rowIdx - 1]!)}>
                           <ArrowUp className="me-2 h-3.5 w-3.5" />
                           نقل لأعلى
                         </DropdownMenuItem>
                       )}
-                      {rowIdx < rows.length - 1 && (
+                      {!isFrozen && rowIdx < rows.length - 1 && (
                         <DropdownMenuItem onClick={() => onMoveRow(row, rows[rowIdx + 1]!)}>
                           <ArrowDown className="me-2 h-3.5 w-3.5" />
                           نقل لأسفل
                         </DropdownMenuItem>
                       )}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem className="text-destructive" onClick={() => onDeleteRow(row.id)}>
-                        <Trash2 className="me-2 h-3.5 w-3.5" />
-                        حذف المورد
-                      </DropdownMenuItem>
+                      {!isFrozen && (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem className="text-destructive" onClick={() => onDeleteRow(row.id)}>
+                            <Trash2 className="me-2 h-3.5 w-3.5" />
+                            حذف المورد
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <span
@@ -2267,7 +2572,7 @@ function GroupRowsFragment({
                     aria-label="تحجيم ارتفاع الصف"
                     onMouseDown={onStartRowResize}
                     onKeyDown={onKeyRowResize}
-                    className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-emerald-500/60 focus:bg-emerald-500 outline-none"
+                    className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize hover:bg-primary/60 focus:bg-primary outline-none"
                   />
                 </td>
               </tr>
@@ -2281,7 +2586,8 @@ function GroupRowsFragment({
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="h-5 w-5 text-muted-foreground hover:text-amber-600"
+                      disabled={isFrozen}
+                      className="h-5 w-5 text-muted-foreground hover:text-amber-700 dark:hover:text-amber-300 disabled:opacity-40"
                       title="تصفير الهالك"
                       onClick={() => onUpdateRow(row.id, { waste_pct: 0 })}
                     >
@@ -2398,14 +2704,14 @@ function InlineFormulaNumericPill({
               setFxOpen(true);
             }
           }}
-          className="h-7 flex-1 px-1 text-center font-mono text-xs font-bold bg-white text-slate-900 border-primary"
+          className="h-7 flex-1 px-1 text-center font-mono text-xs font-bold bg-background text-foreground border-primary"
           dir="ltr"
         />
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => setFxOpen(true)}
-          className="h-7 px-1 rounded bg-sky-600 hover:bg-sky-700 text-white font-mono text-[10px] font-bold shrink-0"
+          className="h-7 px-1 rounded bg-blue-700 hover:bg-blue-800 text-white font-mono text-[10px] font-bold shrink-0"
           title="محرر المعادلات والدوال (ƒx)"
         >
           ƒx
@@ -2444,8 +2750,8 @@ function InlineFormulaNumericPill({
       onClick={() => !readOnly && setEditing(true)}
       title={title ?? (readOnly ? "بدّل إلى «لكل وحدة» للتعديل" : "انقر لتعديل الرقم أو كتابة صيغة (=...)")}
       className={cn(
-        "mx-auto flex h-7 min-w-[64px] w-24 items-center justify-center rounded border border-sky-400/50 bg-sky-100/95 dark:bg-sky-200 px-1.5 font-mono text-xs font-bold text-slate-900 transition-colors",
-        !readOnly && "hover:border-primary hover:bg-sky-50 cursor-pointer",
+        "mx-auto flex h-7 min-w-[64px] w-24 items-center justify-center rounded border border-blue-500/35 bg-blue-500/10 px-1.5 font-mono text-xs font-bold text-blue-900 dark:text-blue-100 transition-colors",
+        !readOnly && "hover:border-primary hover:bg-blue-500/15 cursor-pointer",
         readOnly && "opacity-85 cursor-default",
       )}
     >
@@ -2458,11 +2764,13 @@ function InlineFormulaNumericPill({
 function InlineTextCell({
   value,
   placeholder = "—",
+  readOnly = false,
   onCommit,
   className,
 }: {
   value: string;
   placeholder?: string;
+  readOnly?: boolean;
   onCommit: (next: string) => void;
   className?: string;
 }) {
@@ -2470,7 +2778,7 @@ function InlineTextCell({
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
 
-  if (editing) {
+  if (editing && !readOnly) {
     return (
       <Input
         autoFocus
@@ -2487,24 +2795,28 @@ function InlineTextCell({
             setEditing(false);
           }
         }}
-        className="h-7 text-xs px-1.5 bg-background"
+        className="h-7 text-xs px-1.5 bg-background text-foreground"
       />
     );
   }
 
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={() => setEditing(true)}
+      role={readOnly ? undefined : "button"}
+      tabIndex={readOnly ? undefined : 0}
+      onClick={() => !readOnly && setEditing(true)}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (!readOnly && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
           setEditing(true);
         }
       }}
-      title="انقر للتحرير"
-      className={cn("cursor-pointer rounded px-1 py-0.5 hover:bg-muted/40 truncate", className)}
+      title={readOnly ? undefined : "انقر للتحرير"}
+      className={cn(
+        "rounded px-1 py-0.5 truncate",
+        !readOnly && "cursor-pointer hover:bg-muted/40",
+        className,
+      )}
     >
       {value || placeholder}
     </div>
@@ -2529,6 +2841,7 @@ function MarkupLine({
   markup,
   projectId,
   lang,
+  disabled = false,
 }: {
   label: string;
   pct: number;
@@ -2538,10 +2851,12 @@ function MarkupLine({
   markup: Markup | null | undefined;
   projectId: string | null;
   lang?: "ar" | "en";
+  disabled?: boolean;
 }) {
   const qc = useQueryClient();
   const mut = useMutation({
     mutationFn: async (newPct: number) => {
+      if (disabled) throw new Error("الإصدار المعتمد مجمّد ولا يمكن تعديله.");
       const { data: u } = await estimationClient.auth.getUser();
       const userId = u.user?.id;
       if (!userId) throw new Error("غير مسجل دخول");
@@ -2582,8 +2897,10 @@ function MarkupLine({
         <Input
           type="number"
           step="0.5"
+          disabled={disabled}
           defaultValue={pct}
           onBlur={(e) => {
+            if (disabled) return;
             const v = Number(e.target.value);
             if (v !== pct) mut.mutate(v);
           }}

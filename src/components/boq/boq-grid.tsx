@@ -202,16 +202,16 @@ export function BoqGrid({
   const totalWidth = columns.reduce((s, c) => s + c.width, 0);
 
   return (
-    <div className="flex-1 overflow-auto rounded-lg border border-border bg-card">
+    <div className="flex-1 overflow-auto rounded-lg border border-border bg-card shadow-xs">
       <div style={{ minWidth: totalWidth }} className="text-xs tabular-nums select-text">
         {/* Header */}
-        <div className="sticky top-0 z-10 flex border-b border-border bg-muted/50 backdrop-blur">
+        <div className="sticky top-0 z-10 flex border-b border-border bg-muted/95 text-foreground backdrop-blur">
           {columns.map((c) => (
             <div
               key={c.key}
               style={{ width: c.width, minWidth: c.width }}
               className={cn(
-                "group/col relative flex items-center border-l border-border/40 px-2 py-2 text-[11px] font-semibold text-muted-foreground",
+                "group/col relative flex items-center border-s border-border/60 px-2 py-2 text-[11px] font-semibold text-foreground/85",
                 c.align === "center" && "justify-center text-center",
                 c.align === "left" && "justify-start text-left",
                 c.align === "right" && "justify-end text-right",
@@ -248,14 +248,14 @@ export function BoqGrid({
               className={cn(
                 "group relative flex border-b border-border/60 transition-colors",
                 node.is_group
-                  ? "bg-secondary/40 font-semibold text-foreground"
-                  : "hover:bg-muted/20",
+                  ? "bg-secondary/65 font-semibold text-foreground"
+                  : "odd:bg-card even:bg-muted/20 hover:bg-muted/45 text-foreground",
               )}
             >
               {columns.map((c) => {
                 const st = styles[c.key];
                 const baseClass = cn(
-                  "flex items-start gap-1 whitespace-normal break-words border-l border-border/40 px-2 py-1.5 overflow-hidden",
+                  "flex items-start gap-1 whitespace-normal break-words border-s border-border/50 px-2 py-1.5 overflow-hidden",
                   c.align === "center" && "justify-center text-center",
                   c.align === "left" && "justify-start text-left",
                   c.align === "right" && "justify-end text-right",
@@ -297,7 +297,7 @@ export function BoqGrid({
           );
         })}
         {grandTotal !== undefined && (
-          <div className="sticky bottom-0 z-10 flex border-t-2 border-border bg-muted/90 backdrop-blur font-bold text-foreground">
+          <div className="sticky bottom-0 z-10 flex border-t-2 border-border bg-muted/95 backdrop-blur font-bold text-foreground">
             {columns.map((c) => (
               <div
                 key={c.key}
@@ -369,7 +369,7 @@ function CellRenderer({
       if (node.is_group) {
         return (
           <div
-            className={cn(baseClass, "cursor-pointer hover:bg-muted/40 font-mono text-[11px] font-bold text-primary select-none")}
+            className={cn(baseClass, "cursor-pointer hover:bg-muted/50 font-mono text-[11px] font-bold text-primary dark:text-blue-400 select-none")}
             style={styleAttr}
             onClick={() => onToggle(node.id)}
             title="انقر لتوسيع أو طي المجموعة"
@@ -383,11 +383,11 @@ function CellRenderer({
           <Link
             to="/price-analysis"
             search={{ item: node.id }}
-            className="flex items-center gap-1 font-mono text-[11px] text-primary hover:underline hover:text-primary/80 transition-colors"
+            className="flex items-center gap-1 font-mono text-[11px] font-medium text-primary dark:text-blue-400 hover:underline transition-colors"
             title="فتح تحليل السعر لهذا البند"
           >
             <span>{node.item_no || "تحليل السعر"}</span>
-            <ExternalLink className="h-2.5 w-2.5 opacity-60" />
+            <ExternalLink className="h-2.5 w-2.5 opacity-75" />
           </Link>
         </div>
       );
@@ -456,7 +456,7 @@ function CellRenderer({
                 <span className="block w-full whitespace-pre-wrap break-words">{displayDesc}</span>
                 {isFallback && (
                   <span
-                    className="shrink-0 rounded bg-primary/10 px-1 py-0.5 text-[9px] text-primary"
+                    className="shrink-0 rounded bg-blue-500/10 border border-blue-500/30 px-1 py-0.5 text-[9px] font-semibold text-blue-700 dark:text-blue-300"
                     title="هذا البند معروض بالعربية لعدم توفر ترجمة إنجليزية له"
                   >
                     AR
@@ -498,25 +498,25 @@ function CellRenderer({
       );
     case "unit_rate":
       return (
-        <div className={cn(baseClass, "bg-primary/5")} style={styleAttr}>
+        <div className={cn(baseClass, "bg-blue-500/5")} style={styleAttr}>
           {node.is_group ? (
-            <span>—</span>
+            <span className="text-muted-foreground">—</span>
           ) : (
             <Link
               to="/price-analysis"
               search={{ item: node.id }}
-              className="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+              className="inline-flex items-center gap-1 font-semibold text-primary dark:text-blue-400 hover:underline"
               title="تحليل أسعار البند"
             >
               {fmtNumber(node.unitRate, 2)}
-              <TrendingUp className="h-3 w-3 opacity-60" />
+              <TrendingUp className="h-3 w-3 opacity-75" />
             </Link>
           )}
         </div>
       );
     case "total":
       return (
-        <div className={cn(baseClass, "bg-primary/10 font-bold text-primary")} style={styleAttr}>
+        <div className={cn(baseClass, "bg-blue-500/10 font-bold text-blue-800 dark:text-blue-300")} style={styleAttr}>
           {fmtNumber(node.rolledTotal, 2)}
         </div>
       );
@@ -527,7 +527,7 @@ function CellRenderer({
       const v = Number((node[col.field] as number | null) ?? 0);
       return (
         <div className={baseClass} style={styleAttr}>
-          <span className="text-foreground/80">{fmtNumber(v, 2)}</span>
+          <span className="text-foreground/90">{fmtNumber(v, 2)}</span>
         </div>
       );
     }
@@ -536,7 +536,7 @@ function CellRenderer({
       if (/^(الفئة|الفئه|فئة|فئه)$/.test(col.label.trim()) && !node.is_group) {
         return (
           <div className={baseClass} style={styleAttr}>
-            <Link to="/price-analysis" search={{ item: node.id }} className="block w-full whitespace-pre-wrap break-words text-primary hover:underline" title="تحليل أسعار البند">
+            <Link to="/price-analysis" search={{ item: node.id }} className="block w-full whitespace-pre-wrap break-words font-medium text-primary dark:text-blue-400 hover:underline" title="تحليل أسعار البند">
               {v === null || v === undefined || v === "" ? "تحليل السعر" : String(v)}
             </Link>
           </div>
@@ -544,7 +544,7 @@ function CellRenderer({
       }
       return (
         <div className={baseClass} style={styleAttr}>
-          <span className="block w-full whitespace-pre-wrap break-words text-foreground/80">
+          <span className="block w-full whitespace-pre-wrap break-words text-foreground/90">
             {v === null || v === undefined ? "" : String(v)}
           </span>
         </div>
@@ -597,7 +597,7 @@ function EditableCell({
               setEditing(false);
             }
           }}
-          className="h-full w-full resize-none bg-background px-1 text-xs outline-none ring-1 ring-primary"
+          className="h-full w-full resize-none rounded-xs bg-background px-1 text-xs text-foreground outline-none ring-1 ring-primary"
           style={{
             direction: cellDir,
             textAlign: cellDir === "rtl" ? "right" : "left",

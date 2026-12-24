@@ -27,21 +27,40 @@ export interface ClientWithStats extends Client {
   total_value: number;
 }
 
-export async function fetchClientsWithStats(): Promise<ClientWithStats[]> {
-  const [clientsRes, projectsRes, tendersRes] = await Promise.all([
+export interface FetchClientsWithStatsOptions {
+  workspaceId?: string;
+  companyId?: string | null;
+  includeArchived?: boolean;
+  /** Allows passing `fetchClientsWithStats` directly as a TanStack Query `queryFn`. */
+  queryKey?: readonly unknown[];
+}
+
+export async function fetchClientsWithStats(
+  opts?: FetchClientsWithStatsOptions,
+): Promise<ClientWithStats[]> {
+  const [clientsRes, projectsRes, tendersRes, linksRes] = await Promise.all([
     estimationClient.from("clients").select("*"),
-    estimationClient.from("projects").select("id, client_id, client_name, estimated_value"),
+    estimationClient
+      .from("projects")
+      .select("id, workspace_id, company_id, client_id, client_name, estimated_value"),
     estimationClient.from("tenders").select("id, project_id, client_id, status, estimated_value"),
+    opts?.companyId
+      ? estimationClient
+          .from("company_client_links")
+          .select("client_id, company_id, archived_at")
+          .eq("company_id", opts.companyId)
+      : Promise.resolve({ data: null }),
   ]);
 
-  const rawClients = ((clientsRes.data as unknown) as Client[] | null) ?? [];
-  const projects = ((projectsRes.data as unknown) as Array<Record<string, any>> | null) ?? [];
+  const rawClients = ((clientsRes.data as unknown) as Array<Client & { workspace_id?: string | null; archived_at?: string | null }> | null) ?? [];
+  const allProjects = ((projectsRes.data as unknown) as Array<Record<string, any>> | null) ?? [];
   const tenders = ((tendersRes.data as unknown) as Array<Record<string, any>> | null) ?? [];
+  const companyLinks = ((linksRes.data as unknown) as Array<Record<string, any>> | null) ?? [];
 
-  // Auto-seed existing project client if clients table is empty
-  if (rawClients.length === 0 && projects.length > 0) {
+  // Auto-seed existing project client ONLY in legacy unscoped mode
+  if (rawClients.length === 0 && allProjects.length > 0 && !opts?.workspaceId && !opts?.companyId) {
     const existingClients = new Set<string>();
-    projects.forEach((p) => {
+    allProjects.forEach((p) => {
       const name = String(p["client_name"] ?? "").trim();
       if (name) existingClients.add(name);
     });
@@ -72,7 +91,7 @@ export async function fetchClientsWithStats(): Promise<ClientWithStats[]> {
       rawClients.push(newClient);
 
       // Link projects matching name
-      for (const p of projects) {
+      for (const p of allProjects) {
         if (p["client_name"] === name) {
           await estimationClient
             .from("projects")
@@ -107,17 +126,39 @@ export async function fetchClientsWithStats(): Promise<ClientWithStats[]> {
     }
   }
 
-  return rawClients.map((client) => {
-    const clientProjects = projects.filter(
-      (p) => p["client_id"] === client.id || p["client_name"] === client.name
+  const linkedClientIds = opts?.companyId
+    ? new Set(
+        companyLinks
+          .filter((l) => !l["archived_at"])
+          .map((l) => String(l["client_id"])),
+      )
+    : null;
+
+  const filteredClients = rawClients.filter((c) => {
+    if (!opts?.includeArchived && (c.status === "archived" || c.archived_at)) return false;
+    if (opts?.workspaceId && c.workspace_id !== opts.workspaceId) return false;
+    if (linkedClientIds && !linkedClientIds.has(c.id)) return false;
+    return true;
+  });
+
+  const scopedProjects = allProjects.filter((p) => {
+    if (opts?.companyId) return p["company_id"] === opts.companyId;
+    if (opts?.workspaceId) return p["workspace_id"] === opts.workspaceId;
+    return true;
+  });
+
+  return filteredClients.map((client) => {
+    const clientProjects = scopedProjects.filter(
+      (p) => p["client_id"] === client.id || (!p["client_id"] && p["client_name"] === client.name),
     );
     const clientProjectIds = new Set(clientProjects.map((p) => p["id"]));
     const clientTenders = tenders.filter(
-      (t) => t["client_id"] === client.id || clientProjectIds.has(t["project_id"])
+      (t) =>
+        (opts?.companyId ? clientProjectIds.has(t["project_id"]) : t["client_id"] === client.id || clientProjectIds.has(t["project_id"])),
     );
 
     const activeTenders = clientTenders.filter(
-      (t) => t["status"] === "registered" || t["status"] === "studying" || t["status"] === "review"
+      (t) => t["status"] === "registered" || t["status"] === "studying" || t["status"] === "review",
     );
 
     const totalValue = clientProjects.reduce((sum, p) => sum + Number(p["estimated_value"] || 0), 0);
@@ -131,19 +172,29 @@ export async function fetchClientsWithStats(): Promise<ClientWithStats[]> {
   });
 }
 
-export async function checkDuplicateClientName(name: string, excludeId?: string): Promise<boolean> {
-  const { data } = await estimationClient.from("clients").select("id, name");
-  const list = (data as Client[] | null) ?? [];
+export async function checkDuplicateClientName(
+  name: string,
+  excludeId?: string,
+  workspaceId?: string,
+): Promise<boolean> {
+  const { data } = await estimationClient.from("clients").select("id, name, workspace_id, status, archived_at");
+  const list = ((data as unknown) as Array<Client & { workspace_id?: string | null; archived_at?: string | null }> | null) ?? [];
   const normalized = name.trim().toLowerCase();
   return list.some(
-    (c) => c.name.trim().toLowerCase() === normalized && c.id !== excludeId
+    (c) =>
+      c.status !== "archived" &&
+      !c.archived_at &&
+      (!workspaceId || c.workspace_id === workspaceId) &&
+      c.name.trim().toLowerCase() === normalized &&
+      c.id !== excludeId,
   );
 }
 
 export async function archiveClient(id: string): Promise<void> {
+  const now = new Date().toISOString();
   const { error } = await estimationClient
     .from("clients")
-    .update({ status: "archived", updated_at: new Date().toISOString() } as any)
+    .update({ status: "archived", archived_at: now, updated_at: now } as any)
     .eq("id", id);
   if (error) throw error;
 }
@@ -153,15 +204,91 @@ export async function mergeClients(sourceId: string, targetId: string, reason?: 
     estimationClient.from("clients").select("*").eq("id", sourceId).single(),
     estimationClient.from("clients").select("*").eq("id", targetId).single(),
   ]);
-  const source = sourceRes.data as Client | null;
-  const target = targetRes.data as Client | null;
+  const source = sourceRes.data as (Client & { workspace_id?: string | null }) | null;
+  const target = targetRes.data as (Client & { workspace_id?: string | null }) | null;
   if (!source || !target) throw new Error("تعذر العثور على العميلين لإتمام عملية الدمج");
+  if (
+    source.workspace_id &&
+    target.workspace_id &&
+    source.workspace_id !== target.workspace_id
+  ) {
+    throw new Error("CROSS_WORKSPACE_MISMATCH: لا يمكن دمج عميلين من مساحتي عمل مختلفتين.");
+  }
 
-  // Transfer all projects from source to target
-  await estimationClient
+  const now = new Date().toISOString();
+
+  // Fetch source projects so we preserve (company_id, client_id, company_client_link_id) triple integrity
+  const { data: sourceProjectsData } = await estimationClient
     .from("projects")
-    .update({ client_id: target.id, client_name: target.name } as any)
+    .select("id, workspace_id, company_id, client_id")
     .eq("client_id", source.id);
+  const sourceProjects = ((sourceProjectsData as unknown) as Array<Record<string, any>> | null) ?? [];
+
+  let existingTargetLinks: Array<Record<string, any>> = [];
+  try {
+    const { data: linksData } = await estimationClient
+      .from("company_client_links")
+      .select("*")
+      .eq("client_id", target.id);
+    existingTargetLinks = ((linksData as unknown) as Array<Record<string, any>> | null) ?? [];
+  } catch {
+    existingTargetLinks = [];
+  }
+
+  const resolvedLinkByCompany = new Map<string, string>();
+
+  for (const proj of sourceProjects) {
+    const compId = proj["company_id"] ? String(proj["company_id"]) : null;
+    if (!compId) {
+      await estimationClient
+        .from("projects")
+        .update({ client_id: target.id, client_name: target.name } as any)
+        .eq("id", String(proj["id"]));
+      continue;
+    }
+
+    let linkId = resolvedLinkByCompany.get(compId) ?? null;
+    if (!linkId) {
+      const existing = existingTargetLinks.find((l) => l["company_id"] === compId);
+      if (existing) {
+        linkId = String(existing["id"]);
+        if (existing["archived_at"]) {
+          await estimationClient
+            .from("company_client_links")
+            .update({ archived_at: null } as any)
+            .eq("id", linkId);
+        }
+      } else {
+        const wsId = String(
+          proj["workspace_id"] ?? target.workspace_id ?? source.workspace_id ?? "",
+        );
+        if (wsId) {
+          const { data: createdLink } = await estimationClient
+            .from("company_client_links")
+            .insert({
+              workspace_id: wsId,
+              company_id: compId,
+              client_id: target.id,
+            } as any)
+            .select("id")
+            .single();
+          if ((createdLink as any)?.id) {
+            linkId = String((createdLink as any).id);
+          }
+        }
+      }
+      if (linkId) resolvedLinkByCompany.set(compId, linkId);
+    }
+
+    await estimationClient
+      .from("projects")
+      .update({
+        client_id: target.id,
+        client_name: target.name,
+        ...(linkId ? { company_client_link_id: linkId } : {}),
+      } as any)
+      .eq("id", String(proj["id"]));
+  }
 
   // Transfer all tenders from source to target
   await estimationClient
@@ -169,13 +296,24 @@ export async function mergeClients(sourceId: string, targetId: string, reason?: 
     .update({ client_id: target.id, client_name: target.name } as any)
     .eq("client_id", source.id);
 
+  // Archive source company_client_links safely
+  try {
+    await estimationClient
+      .from("company_client_links")
+      .update({ archived_at: now } as any)
+      .eq("client_id", source.id);
+  } catch {
+    // Ignore when mocked store does not define company_client_links
+  }
+
   // Mark source client as archived with merge note
   await estimationClient
     .from("clients")
     .update({
       status: "archived",
+      archived_at: now,
       notes: `تم دمج هذا العميل في "${target.name}" (${target.code}). السبب: ${reason || "دمج حسابات مكررة"}.`,
-      updated_at: new Date().toISOString(),
+      updated_at: now,
     } as any)
     .eq("id", source.id);
 }

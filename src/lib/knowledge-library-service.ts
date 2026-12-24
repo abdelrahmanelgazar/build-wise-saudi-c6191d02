@@ -13,6 +13,7 @@
 import { estimationClient } from "@/lib/estimation-client";
 import { supabase } from "@/integrations/supabase/client";
 import { isLocalDevelopment } from "@/lib/local-development";
+import { resolveActiveWorkspaceContext } from "@/lib/workspace-company-service";
 import { publishPriceEvidenceServerFn, reviewTemplateServerFn } from "@/lib/knowledge-library-fn";
 import { csiDivisionCode } from "@/lib/csi-divisions";
 import { computeDirectUnitCost, roundTo, type ResourceCostInput } from "@/lib/estimation-calc";
@@ -562,7 +563,14 @@ export async function saveAnalysisAsTemplate(
     );
   }
 
-  const wsId = input.workspaceId ?? input.userId ?? "00000000-0000-0000-0000-000000000000";
+  let wsId = input.workspaceId ?? input.userId ?? null;
+  if (!wsId) {
+    try {
+      wsId = (await resolveActiveWorkspaceContext({ client })).workspaceId;
+    } catch {
+      wsId = input.sourceContext.company_id ?? input.sourceContext.project_id;
+    }
+  }
   const userId = input.userId ?? wsId;
   try {
     const hdrRes = await (client as any).from("knowledge_item_templates").upsert(

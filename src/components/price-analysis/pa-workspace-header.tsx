@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import {
+  AlertTriangle,
   ArrowRight,
   Calculator,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   FileText,
   Home,
   Layers,
+  Lock,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -62,6 +64,10 @@ export interface PaWorkspaceHeaderProps {
   itemsCount: number;
   isSaving: boolean;
   saveState?: "saved" | "dirty" | "saving" | "error" | undefined;
+  isFrozen?: boolean | undefined;
+  revisionLabel?: string | null | undefined;
+  revisionState?: string | null | undefined;
+  needsPricingCount?: number | undefined;
   onSaveRevision: () => void;
   onUpdateBoqSpecs: (patch: { description_ar?: string; note?: string }) => Promise<void> | void;
   onClickSellingCard: () => void;
@@ -92,6 +98,10 @@ export function PaWorkspaceHeader({
   itemsCount,
   isSaving,
   saveState,
+  isFrozen = false,
+  revisionLabel,
+  revisionState,
+  needsPricingCount = 0,
   onSaveRevision,
   onUpdateBoqSpecs,
   onClickSellingCard,
@@ -139,7 +149,7 @@ export function PaWorkspaceHeader({
   };
 
   return (
-    <div className="border-b border-border bg-card/85 px-3 py-2 space-y-2 shrink-0">
+    <div className="border-b border-border bg-card px-3 py-2 space-y-2 shrink-0">
       {/* Row 1: Breadcrumb & Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
@@ -165,19 +175,19 @@ export function PaWorkspaceHeader({
               className="h-7 gap-1 px-2 text-[11px] hidden lg:inline-flex shrink-0"
               title={sidebarCollapsed ? "إظهار بنود جدول الكميات" : "طي القائمة الجانبية"}
             >
-              {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5 text-primary" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
+              {sidebarCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5 text-primary dark:text-blue-400" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
               <span>{isEn ? "BOQ List" : "بنود المقايسة"}</span>
             </Button>
           )}
 
           <nav className="flex items-center gap-1 text-[11px] text-muted-foreground min-w-0">
-            <Link to="/projects" className="inline-flex items-center gap-1 hover:text-primary shrink-0">
+            <Link to="/projects" className="inline-flex items-center gap-1 hover:text-primary dark:hover:text-blue-400 shrink-0">
               <Home className="h-3 w-3" />
               <span>{isEn ? "Projects" : "المشاريع"}</span>
             </Link>
-            <SepChevron className="h-3 w-3 shrink-0 opacity-60" />
+            <SepChevron className="h-3 w-3 shrink-0 opacity-70" />
             <Select value={activeProjectId ?? ""} onValueChange={onSelectProject}>
-              <SelectTrigger className="h-6 border-0 bg-transparent px-1.5 py-0 text-[11px] font-semibold text-foreground shadow-none hover:bg-muted/50 w-auto max-w-[200px]">
+              <SelectTrigger className="h-6 border-0 bg-transparent px-1.5 py-0 text-[11px] font-semibold text-foreground shadow-none hover:bg-muted/60 w-auto max-w-[200px]">
                 <SelectValue placeholder={isEn ? "Project" : "المشروع"} />
               </SelectTrigger>
               <SelectContent>
@@ -188,12 +198,12 @@ export function PaWorkspaceHeader({
                 ))}
               </SelectContent>
             </Select>
-            <SepChevron className="h-3 w-3 shrink-0 opacity-60" />
-            <Link to="/boq" className="hover:text-primary shrink-0 hidden sm:inline">
+            <SepChevron className="h-3 w-3 shrink-0 opacity-70" />
+            <Link to="/boq" className="hover:text-primary dark:hover:text-blue-400 shrink-0 hidden sm:inline">
               {isEn ? "Rate Analysis" : "تحليل الأسعار"}
             </Link>
-            <SepChevron className="h-3 w-3 shrink-0 opacity-60 hidden sm:inline" />
-            <span className="font-mono font-bold text-primary shrink-0">{boqItem.item_no}</span>
+            <SepChevron className="h-3 w-3 shrink-0 opacity-70 hidden sm:inline" />
+            <span className="font-mono font-bold text-primary dark:text-blue-400 shrink-0">{boqItem.item_no}</span>
           </nav>
         </div>
 
@@ -240,7 +250,7 @@ export function PaWorkspaceHeader({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Badge
             variant="outline"
-            className="font-mono text-xs font-bold px-2 py-0.5 shrink-0 bg-primary/10 text-primary border-primary/30"
+            className="font-mono text-xs font-bold px-2 py-0.5 shrink-0 bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
           >
             {boqItem.item_no}
           </Badge>
@@ -260,10 +270,10 @@ export function PaWorkspaceHeader({
               saveState === "error"
                 ? ""
                 : saveState === "dirty"
-                  ? "bg-amber-500/15 text-amber-500 border-amber-500/30"
+                  ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
                   : isPriced
-                    ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
-                    : "text-amber-500 border-amber-500/30",
+                    ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                    : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30",
             )}
           >
             {saveState === "saving"
@@ -276,6 +286,38 @@ export function PaWorkspaceHeader({
                     ? (isEn ? `Saved v${revision}` : `محفوظ v${revision}`)
                     : (isEn ? "Unpriced" : "غير مسعّر")}
           </Badge>
+          {isFrozen && (
+            <Badge
+              variant="outline"
+              data-testid="pa-frozen-badge"
+              title={
+                isEn
+                  ? `Revision ${revisionLabel ?? ""} (${revisionState ?? "approved"}) is frozen and read-only.`
+                  : `الإصدار ${revisionLabel ?? ""} (${revisionState ?? "معتمد"}) مجمّد ومقفل للتعديل.`
+              }
+              className="gap-1 text-[10px] px-2 py-0.5 shrink-0 bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40 font-semibold"
+            >
+              <Lock className="h-3 w-3 shrink-0" />
+              <span>
+                {isEn
+                  ? `${revisionLabel ? `${revisionLabel} ` : ""}Frozen (Read-Only)`
+                  : `${revisionLabel ? `${revisionLabel} ` : ""}مجمّد (للقراءة فقط)`}
+              </span>
+            </Badge>
+          )}
+          {needsPricingCount > 0 && (
+            <Badge
+              variant="outline"
+              className="gap-1 text-[10px] px-2 py-0.5 shrink-0 bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/35 font-semibold"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>
+                {isEn
+                  ? `${needsPricingCount} needs pricing`
+                  : `${needsPricingCount} بحاجة إلى تسعير`}
+              </span>
+            </Badge>
+          )}
         </div>
 
         {/* Actions matching visual reference: كامل المواصفة · فتح في صفحة مستقلة · حفظ */}
@@ -315,38 +357,57 @@ export function PaWorkspaceHeader({
             type="button"
             size="sm"
             onClick={onSaveRevision}
-            disabled={isSaving}
-            className="h-8 gap-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
+            disabled={isSaving || isFrozen}
+            title={
+              isFrozen
+                ? isEn
+                  ? "Approved/frozen revisions cannot be modified."
+                  : "الإصدار المعتمد مجمّد ولا يمكن تعديله."
+                : undefined
+            }
+            className="h-8 gap-1.5 text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
           >
-            <Save className="h-3.5 w-3.5" />
-            <span>{isSaving ? (isEn ? "Saving…" : "جاري الحفظ…") : (isEn ? "Save" : "حفظ")}</span>
+            {isFrozen ? <Lock className="h-3.5 w-3.5" /> : <Save className="h-3.5 w-3.5" />}
+            <span>
+              {isFrozen
+                ? isEn
+                  ? "Frozen"
+                  : "مجمّد"
+                : isSaving
+                  ? isEn
+                    ? "Saving…"
+                    : "جاري الحفظ…"
+                  : isEn
+                    ? "Save"
+                    : "حفظ"}
+            </span>
           </Button>
         </div>
       </div>
 
       {/* 4 KPI Result Cards Strip (Line 185: Direct Cost · Total Item Direct · Selling Rate · Total Amount) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-        <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
+        <div className="rounded-lg border border-border bg-background px-3 py-2 flex flex-col justify-between shadow-xs">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>{isEn ? "Direct Cost" : "التكلفة المباشرة"}</span>
             <Calculator className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
+          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
             {fmtNumber(directUnitCost, 2)}{" "}
-            <span className="text-[11px] font-medium text-emerald-400">
+            <span className="text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
               {curSymbol}/{unitLabel}
             </span>
           </div>
         </div>
 
-        <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
+        <div className="rounded-lg border border-border bg-background px-3 py-2 flex flex-col justify-between shadow-xs">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>{isEn ? "Total Item Direct Cost" : "إجمالي التكلفة المباشرة للبند"}</span>
             <Layers className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
+          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
             {fmtNumber(totalDirect, 2)}{" "}
-            <span className="text-[11px] font-medium text-emerald-400">{curSymbol}</span>
+            <span className="text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">{curSymbol}</span>
           </div>
         </div>
 
@@ -354,28 +415,28 @@ export function PaWorkspaceHeader({
           type="button"
           onClick={onClickSellingCard}
           title={isEn ? "Click to inspect 6 markups & rounding" : "اضغط لكشف التحميلات الست وأثر التقريب وقاعدة الحساب"}
-          className="text-start rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-colors"
+          className="text-start rounded-lg border border-border bg-background px-3 py-2 flex flex-col justify-between shadow-xs hover:border-emerald-500/50 hover:bg-emerald-500/5 transition-colors"
         >
           <div className="flex items-center justify-between w-full text-[11px] text-muted-foreground">
             <span>{isEn ? "Selling Rate" : "فئة البيع"}</span>
-            <Tag className="h-3.5 w-3.5 text-emerald-500" />
+            <Tag className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-300" />
           </div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
+          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
             {fmtNumber(approvedUnitRate, 0)}{" "}
-            <span className="text-[11px] font-medium text-emerald-400">
+            <span className="text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">
               {curSymbol}/{unitLabel}
             </span>
           </div>
         </button>
 
-        <div className="rounded-lg border border-border/80 bg-background/70 px-3 py-2 flex flex-col justify-between">
+        <div className="rounded-lg border border-border bg-background px-3 py-2 flex flex-col justify-between shadow-xs">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
             <span>{isEn ? "Total Amount" : "إجمالي قيمة البند (Amount)"}</span>
             <Coins className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
-          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-500 tabular-nums">
+          <div className="mt-1 font-mono text-sm sm:text-base font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
             {fmtNumber(totalSelling, 0)}{" "}
-            <span className="text-[11px] font-medium text-emerald-400">{curSymbol}</span>
+            <span className="text-[11px] font-medium text-emerald-700/85 dark:text-emerald-300/85">{curSymbol}</span>
           </div>
         </div>
       </div>

@@ -3,9 +3,14 @@ import { validComparisonRows, type ComparisonDraft } from "../src/lib/boq-compar
 
 export type Row = Record<string, unknown>;
 
+export type LocalFilterOp = "eq" | "neq" | "is" | "in";
+export type LocalFilter = [string, unknown] | [string, LocalFilterOp, unknown];
+
 const defaults = {
+  workspaces: { mode: "freelance" },
+  legacy_migration_audit: {},
   projects: { status: "studying", estimated_value: 0, budget: 0 },
-  resources: { unit_price: 0 },
+  resources: { unit_price: null },
   boq_items: {
     quantity: 0,
     material_cost: 0,
@@ -94,7 +99,7 @@ const defaults = {
 export type Table = keyof typeof defaults;
 export type LocalQueryRequest = {
   table: Table;
-  filters: [string, unknown][];
+  filters: LocalFilter[];
   orders: { column: string; ascending?: boolean; nullsFirst?: boolean }[];
   operation: "read" | "insert" | "upsert" | "update" | "delete";
   values: Row[];
@@ -137,6 +142,53 @@ function deleteRelatedRows(database: Tables, table: Table, rows: Row[]) {
   }
 }
 
+function matchesFilter(row: Row, filter: LocalFilter): boolean {
+  if (filter.length === 2) {
+    const [column, value] = filter;
+    return row[column] === value;
+  }
+  const [column, op, value] = filter;
+  if (op === "eq") return row[column] === value;
+  if (op === "neq") return value === null ? row[column] != null : row[column] !== value;
+  if (op === "is") return value === null ? row[column] == null : row[column] === value;
+  if (op === "in") return Array.isArray(value) && value.includes(row[column]);
+  return false;
+}
+
+function assertNoRestrictReferences(database: Tables, table: Table, rows: Row[]) {
+  if (rows.length === 0) return;
+  const ids = new Set(rows.map((row) => row["id"]));
+  if (table === "companies") {
+    const hasRef =
+      (database.company_client_links ?? []).some((r) => ids.has(r["company_id"])) ||
+      (database.projects ?? []).some((r) => ids.has(r["company_id"])) ||
+      (database.resources ?? []).some((r) => ids.has(r["company_id"])) ||
+      (database.supplier_quotes ?? []).some((r) => ids.has(r["company_id"]));
+    if (hasRef) {
+      throw new Error(
+        "ON DELETE RESTRICT: لا يمكن حذف الشركة لوجود عملاء أو مشاريع أو موارد أو عروض أسعار مرتبطة بها؛ استخدم الأرشفة بدلاً من الحذف.",
+      );
+    }
+  } else if (table === "clients") {
+    const hasRef =
+      (database.company_client_links ?? []).some((r) => ids.has(r["client_id"])) ||
+      (database.projects ?? []).some((r) => ids.has(r["client_id"])) ||
+      (database.tenders ?? []).some((r) => ids.has(r["client_id"]));
+    if (hasRef) {
+      throw new Error(
+        "ON DELETE RESTRICT: لا يمكن حذف العميل لوجود علاقات شركات أو مشاريع أو عطاءات مرتبطة به؛ استخدم الأرشفة بدلاً من الحذف.",
+      );
+    }
+  } else if (table === "company_client_links") {
+    const hasRef = (database.projects ?? []).some((r) => ids.has(r["company_client_link_id"]));
+    if (hasRef) {
+      throw new Error(
+        "ON DELETE RESTRICT: لا يمكن حذف رابط الشركة والعميل لوجود مشاريع مرتبطة به.",
+      );
+    }
+  }
+}
+
 export function executeLocalQuery(
   query: LocalQueryRequest,
   read: () => string,
@@ -147,7 +199,7 @@ export function executeLocalQuery(
     const database: Tables = JSON.parse(read());
     const tableRows = database[query.table] ?? [];
     let rows = tableRows.filter((row) =>
-      query.filters.every(([column, value]) => row[column] === value),
+      query.filters.every((filter) => matchesFilter(row, filter)),
     );
     const now = new Date().toISOString();
 
@@ -163,7 +215,9 @@ export function executeLocalQuery(
         if (existing) return Object.assign(existing, value, { updated_at: now });
         // Markup is keyed by the BOQ item in the hosted schema.
         const id =
-          query.table === "price_analysis_markup" ? value["boq_item_id"] : crypto.randomUUID();
+          query.table === "price_analysis_markup"
+            ? value["boq_item_id"]
+            : value["id"] ?? crypto.randomUUID();
         const row = { id, created_at: now, updated_at: now, ...defaults[query.table], ...value };
         if (tableRows.some((entry) => entry["id"] === row["id"]))
           throw new Error("Duplicate row ID");
@@ -175,11 +229,25 @@ export function executeLocalQuery(
       if (query.table === "tender_submissions") {
         throw new Error("Submitted tender versions are immutable");
       }
-      for (const row of rows) Object.assign(row, query.values[0], { updated_at: now });
+      const patch = query.values[0] ?? {};
+      if (
+        (query.table === "companies" ||
+          query.table === "company_client_links" ||
+          query.table === "clients") &&
+        patch["workspace_id"] !== undefined
+      ) {
+        for (const row of rows) {
+          if (row["workspace_id"] != null && patch["workspace_id"] !== row["workspace_id"]) {
+            throw new Error("IMMUTABLE_WORKSPACE_ID: لا يمكن تعديل workspace_id بعد الإنشاء.");
+          }
+        }
+      }
+      for (const row of rows) Object.assign(row, patch, { updated_at: now });
     } else if (query.operation === "delete") {
       if (query.table === "tender_submissions") {
         throw new Error("Submitted tender versions cannot be deleted");
       }
+      assertNoRestrictReferences(database, query.table, rows);
       const removed = new Set(rows);
       database[query.table] = tableRows.filter((row) => !removed.has(row));
       deleteRelatedRows(database, query.table, rows);
