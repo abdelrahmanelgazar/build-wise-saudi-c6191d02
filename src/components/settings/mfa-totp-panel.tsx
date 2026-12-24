@@ -66,7 +66,7 @@ export function MfaTotpPanel({ onLevelChanged }: { onLevelChanged?: () => void }
       setQrCode(data.totp.qr_code);
       setSecret(data.totp.secret);
       setTotpCode("");
-      toast.success("امسح رمز QR بتطبيق Google Authenticator ثم أدخل الرمز المكون من 6 أرقام.");
+      toast.success("امسح رمز QR بتطبيق المصادقة ثم أدخل الرمز المكون من 6 أرقام.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "تعذر بدء التفعيل.");
     } finally {
@@ -123,7 +123,7 @@ export function MfaTotpPanel({ onLevelChanged }: { onLevelChanged?: () => void }
           <div>
             <CardTitle className="text-base flex items-center gap-2">
               <Smartphone className="h-4 w-4 text-primary" />
-              التحقق الثنائي (MFA / Google Authenticator)
+              التحقق الثنائي (تطبيق المصادقة MFA)
             </CardTitle>
             <CardDescription className="text-xs">
               اربط تطبيق Google Authenticator أو Microsoft Authenticator أو 1Password لرفع جلستك إلى المستوى <strong>AAL2</strong> المطلوب لعمليات الإدارة.
@@ -153,7 +153,7 @@ export function MfaTotpPanel({ onLevelChanged }: { onLevelChanged?: () => void }
               <div className="flex flex-col items-center gap-2">
                 <img
                   src={qrCode}
-                  alt="رمز QR لربط Google Authenticator"
+                  alt="رمز QR لربط تطبيق المصادقة (MFA)"
                   className="h-44 w-44 rounded-md border bg-white p-2"
                 />
                 <span className="text-[11px] text-muted-foreground">
@@ -259,7 +259,7 @@ export function MfaTotpPanel({ onLevelChanged }: { onLevelChanged?: () => void }
               className="gap-1.5 text-xs"
             >
               {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Smartphone className="h-3.5 w-3.5" />}
-              تفعيل Google Authenticator
+              تفعيل تطبيق المصادقة (MFA)
             </Button>
           </div>
         ) : null}

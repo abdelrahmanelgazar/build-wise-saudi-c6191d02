@@ -279,7 +279,7 @@ function AuthPage() {
                 <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary mx-auto">
                   <ShieldCheck className="h-5 w-5" />
                 </div>
-                <h2 className="text-sm font-bold">التحقق الثنائي (Google Authenticator)</h2>
+                <h2 className="text-sm font-bold">التحقق الثنائي (تطبيق المصادقة MFA)</h2>
                 <p className="text-[11px] text-muted-foreground">
                   أدخل الرمز المكون من 6 أرقام من تطبيق المصادقة لاستكمال الدخول.
                 </p>
