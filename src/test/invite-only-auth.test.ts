@@ -68,4 +68,23 @@ describe("Invite-Only Auth Core & Security Invariants", () => {
     expect(sql).toContain("public.has_active_company_access");
     expect(sql).toContain("REVOKE INSERT, UPDATE, DELETE ON public.workspace_memberships FROM anon, authenticated;");
   });
+
+  it("wires TOTP MFA enrollment (QR/secret) and step-up verification (aal1 -> aal2) in settings and auth", () => {
+    const mfaPath = path.resolve(process.cwd(), "src/components/settings/mfa-totp-panel.tsx");
+    const mfaCode = fs.readFileSync(mfaPath, "utf8");
+    expect(mfaCode).toContain("supabase.auth.mfa.enroll");
+    expect(mfaCode).toContain("supabase.auth.mfa.challengeAndVerify");
+    expect(mfaCode).toContain("qr_code");
+    expect(mfaCode).toContain("AAL2");
+
+    const settingsCode = fs.readFileSync(
+      path.resolve(process.cwd(), "src/routes/_authenticated/settings.tsx"),
+      "utf8",
+    );
+    expect(settingsCode).toContain("MfaTotpPanel");
+
+    const authCode = fs.readFileSync(path.resolve(process.cwd(), "src/routes/auth.tsx"), "utf8");
+    expect(authCode).toContain("getAuthenticatorAssuranceLevel");
+    expect(authCode).toContain("challengeAndVerify");
+  });
 });

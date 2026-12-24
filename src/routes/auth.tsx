@@ -47,6 +47,8 @@ function AuthPage() {
   const [otpCode, setOtpCode] = useState("");
   const [otpSent, setOtpSent] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
   const [loading, setLoading] = useState(false);
 
   const genericMsg = language === "en" ? GENERIC_AUTH_RESPONSE.en : GENERIC_AUTH_RESPONSE.ar;
@@ -79,8 +81,48 @@ function AuthPage() {
       toast.error(genericErr);
       return false;
     }
+
+    // If the user has an enrolled TOTP factor and session is still AAL1, require step-up first.
+    const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aalData?.nextLevel === "aal2" && aalData.currentLevel !== "aal2") {
+      const { data: factorData } = await supabase.auth.mfa.listFactors();
+      const verifiedTotp = factorData?.totp?.find((f) => f.status === "verified");
+      if (verifiedTotp) {
+        setMfaFactorId(verifiedTotp.id);
+        return false;
+      }
+    }
+
     navigate({ to: "/boq", replace: true });
     return true;
+  }
+
+  async function handleVerifyMfaStepUp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mfaFactorId) return;
+    const clean = mfaCode.trim().replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(clean)) {
+      toast.error("أدخل رمزاً رقمياً مكوناً من 6 أرقام من تطبيق المصادقة.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.mfa.challengeAndVerify({
+        factorId: mfaFactorId,
+        code: clean,
+      });
+      if (error) {
+        toast.error("رمز التحقق الثنائي غير صحيح أو منتهي الصلاحية.");
+        return;
+      }
+      setMfaFactorId(null);
+      setMfaCode("");
+      navigate({ to: "/boq", replace: true });
+    } catch {
+      toast.error("تعذر التحقق من الرمز الثنائي.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -231,7 +273,52 @@ function AuthPage() {
         </div>
 
         <Card className="border-border/60 bg-card/80 p-6 shadow-xl backdrop-blur-sm">
-          <Tabs value={mode} onValueChange={(v) => setMode(v as typeof mode)}>
+          {mfaFactorId ? (
+            <form onSubmit={handleVerifyMfaStepUp} className="space-y-4">
+              <div className="space-y-1 text-center">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary mx-auto">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <h2 className="text-sm font-bold">التحقق الثنائي (Google Authenticator)</h2>
+                <p className="text-[11px] text-muted-foreground">
+                  أدخل الرمز المكون من 6 أرقام من تطبيق المصادقة لاستكمال الدخول.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="mfa-login-code">رمز التحقق (6 أرقام)</Label>
+                <Input
+                  id="mfa-login-code"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder="123456"
+                  dir="ltr"
+                  className="text-center font-mono text-lg tracking-widest"
+                  autoFocus
+                  required
+                />
+              </div>
+              <Button type="submit" disabled={loading} className="w-full">
+                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "تأكيد الدخول (AAL2)"}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="w-full text-xs text-muted-foreground"
+                onClick={async () => {
+                  setMfaFactorId(null);
+                  setMfaCode("");
+                  await supabase.auth.signOut();
+                }}
+              >
+                إلغاء وتسجيل الخروج
+              </Button>
+            </form>
+          ) : (
+            <Tabs value={mode} onValueChange={(v) => setMode(v as typeof mode)}>
             <TabsList className="grid w-full grid-cols-3">
               <TabsTrigger value="signin">{t("auth.signInTab", "دخول")}</TabsTrigger>
               <TabsTrigger value="otp">{t("auth.otpTab", "كود التحقق (OTP)")}</TabsTrigger>
@@ -353,6 +440,7 @@ function AuthPage() {
               </form>
             </TabsContent>
           </Tabs>
+          )}
 
           {!INVITE_AUTH_CONSTANTS.GOOGLE_OAUTH_ENABLED ? (
             <div className="mt-5 rounded-md border border-border/60 bg-muted/30 px-3 py-2 text-center text-[11px] text-muted-foreground">

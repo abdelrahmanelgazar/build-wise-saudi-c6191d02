@@ -29,6 +29,7 @@ import {
   Bot,
 } from "lucide-react";
 import { AiProviderSettingsPanel } from "@/components/AiProviderSettingsPanel";
+import { MfaTotpPanel } from "@/components/settings/mfa-totp-panel";
 import { UserAccessManagementPanel } from "@/components/settings/user-access-management-panel";
 import { toast } from "sonner";
 import { useLanguage } from "@/lib/i18n";
@@ -492,7 +493,12 @@ function SettingsPage() {
             </CardContent>
           </Card>
 
-          <div className="mt-6">
+          <div className="mt-6 space-y-6">
+            <MfaTotpPanel
+              onLevelChanged={() => {
+                void queryClient.invalidateQueries({ queryKey: ["invite_access_overview"] });
+              }}
+            />
             <UserAccessManagementPanel companyId={(company as any)?.id ?? null} />
           </div>
         </TabsContent>
