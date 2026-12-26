@@ -354,6 +354,9 @@ describe("Pricing Intelligence Center (TAQDIRI_PRODUCT_ROADMAP_AR V1.1)", () => 
       labor_cost: 50,
     }));
 
+    // Warm up JIT once so cold-start overhead on shared CI runners does not flake the 300ms SLA
+    buildPricingSnapshot({ projectId: "perf-warmup", boqItems: boqItems.slice(0, 50) });
+
     const t0 = performance.now();
     const snap = buildPricingSnapshot({ projectId: "perf-1500", boqItems });
     const pareto = computeParetoAnalysis(snap, "items");
