@@ -31,6 +31,11 @@ import {
   type RateKind,
 } from "@/lib/csi-assemblies-engine";
 import { syncBoqItemBreakdownFromPa, syncCoverageRecordFromAnalysis } from "@/lib/pa-sync";
+import { useActiveCompanyId } from "@/lib/active-project";
+import {
+  resolveActiveWorkspaceContext,
+  resolveResourcePriceTier,
+} from "@/lib/workspace-company-service";
 import type { Database } from "@/integrations/supabase/types";
 
 type Resource = Database["public"]["Tables"]["resources"]["Row"] & {
@@ -71,6 +76,8 @@ type CandidateEntry =
       minOrderCharge: number;
       minOrderQty: number;
       notes: string;
+      tierLabelAr?: string;
+      tierKind?: string;
     }
   | {
       sourceKind: "resource";
@@ -93,6 +100,8 @@ type CandidateEntry =
       minOrderCharge: number;
       minOrderQty: number;
       notes: string;
+      tierLabelAr: string;
+      tierKind: string;
     };
 
 export function SelectQuoteDialog({
@@ -103,10 +112,34 @@ export function SelectQuoteDialog({
   defaultType = "material",
 }: SelectQuoteDialogProps) {
   const qc = useQueryClient();
+  const activeCompanyId = useActiveCompanyId();
   const [sourceTab, setSourceTab] = useState<"all" | "supplier_quote" | "resource">("all");
   const [selectedType, setSelectedType] = useState<ResourceType>(defaultType);
   const [search, setSearch] = useState("");
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntry | null>(null);
+
+  const { data: projectScope } = useQuery({
+    queryKey: ["select_quote_project_scope", projectId],
+    enabled: open && !!projectId,
+    queryFn: async () => {
+      const [{ data: projRow }, wsCtx] = await Promise.all([
+        estimationClient
+          .from("projects")
+          .select("id, company_id, workspace_id")
+          .eq("id", projectId!)
+          .maybeSingle(),
+        resolveActiveWorkspaceContext().catch(() => null),
+      ]);
+      const p = (projRow as { id: string; company_id?: string | null; workspace_id?: string | null } | null) ?? null;
+      return {
+        companyId: p?.company_id ?? activeCompanyId ?? null,
+        workspaceId: p?.workspace_id ?? wsCtx?.workspaceId ?? null,
+      };
+    },
+  });
+
+  const effectiveCompanyId = projectScope?.companyId ?? activeCompanyId ?? null;
+  const effectiveWorkspaceId = projectScope?.workspaceId ?? null;
 
   // Consumption, conversion, single-waste & scope parameters per CSI plan §4.1 & §5
   const [materialCategory, setMaterialCategory] = useState<"primary" | "accessory">("primary");
@@ -127,30 +160,47 @@ export function SelectQuoteDialog({
   const [note, setNote] = useState("");
 
   const { data: resources = [], isLoading: loadingRes } = useQuery({
-    queryKey: ["quote_resources", projectId],
+    queryKey: ["quote_resources", projectId, effectiveWorkspaceId ?? "auto", effectiveCompanyId ?? "all"],
     enabled: open && !!projectId,
     queryFn: async () => {
-      const { data, error } = await estimationClient
-        .from("resources")
-        .select("*")
-        .eq("project_id", projectId!)
-        .order("name_ar");
+      let query = estimationClient.from("resources").select("*").order("name_ar");
+      if (effectiveWorkspaceId) {
+        query = query.eq("workspace_id", effectiveWorkspaceId);
+      }
+      const { data, error } = await query;
       if (error) throw error;
-      return (data as Resource[]) ?? [];
+      const rows = ((data as unknown) as Array<Resource & { company_id?: string | null; workspace_id?: string | null; archived_at?: string | null }> | null) ?? [];
+      return rows.filter((r) => {
+        if (r.archived_at) return false;
+        if (r.project_id === projectId) {
+          return !effectiveCompanyId || !r.company_id || r.company_id === effectiveCompanyId;
+        }
+        if (r.project_id != null && r.project_id !== projectId) return false;
+        if (r.company_id != null) {
+          return Boolean(effectiveCompanyId && r.company_id === effectiveCompanyId);
+        }
+        return !effectiveWorkspaceId || r.workspace_id === effectiveWorkspaceId;
+      }) as Resource[];
     },
   });
 
   const { data: supplierQuotes = [], isLoading: loadingQuotes } = useQuery({
-    queryKey: ["supplier_quotes_dialog", projectId],
+    queryKey: ["supplier_quotes_dialog", projectId, effectiveCompanyId ?? "all"],
     enabled: open && !!projectId,
     queryFn: async () => {
-      const { data, error } = await estimationClient
+      let query = estimationClient
         .from("supplier_quotes")
         .select("*")
         .eq("project_id", projectId!)
         .order("created_at", { ascending: false });
+      if (effectiveCompanyId) {
+        query = query.eq("company_id", effectiveCompanyId);
+      }
+      const { data, error } = await query;
       if (error) return [];
-      return (data as SupplierQuote[]) ?? [];
+      return (((data as unknown) as Array<SupplierQuote & { archived_at?: string | null }> | null) ?? []).filter(
+        (q) => !q.archived_at,
+      );
     },
   });
 
@@ -200,35 +250,48 @@ export function SelectQuoteDialog({
 
     const resourceEntries: CandidateEntry[] = resources
       .filter((r) => r.type === selectedType)
-      .map((r) => ({
-        sourceKind: "resource",
-        key: `res:${r.id}`,
-        title: r.name_ar,
-        subtitle: `${r.supplier_name ? `المورد: ${r.supplier_name} · ` : ""}الوحدة: ${r.unit}${r.division ? ` · [${csiDivisionCode(r.division)}]` : ""}`,
-        resourceType: r.type,
-        resourceId: r.id,
-        supplierQuoteId: null,
-        quoteItemId: null,
-        quoteVersion: null,
-        quoteStatus: "reference",
-        supplierName: r.supplier_name ?? "",
-        code: r.code ?? null,
-        unit: r.unit,
-        packagePrice: Number(r.unit_price) || 0,
-        packageSize: 1,
-        wastePct: 0,
-        scopeTag:
-          r.type === "equipment"
-            ? "pumping"
-            : r.type === "labor"
-              ? "pouring_compaction"
-              : r.type === "subcontractor"
-                ? "formwork"
-                : "general",
-        minOrderCharge: 0,
-        minOrderQty: 0,
-        notes: r.notes ?? "",
-      }));
+      .map((r) => {
+        const tierRes = resolveResourcePriceTier({
+          resource: r,
+          projectId,
+          companyId: effectiveCompanyId,
+          workspaceId: effectiveWorkspaceId,
+          resources: resources as any[],
+          supplierQuotes: supplierQuotes as any[],
+          supplierQuoteItems: quoteItems as any[],
+        });
+        return {
+          sourceKind: "resource" as const,
+          key: `res:${r.id}`,
+          title: r.name_ar,
+          subtitle: `${r.supplier_name ? `المورد: ${r.supplier_name} · ` : ""}الوحدة: ${r.unit}${r.division ? ` · [${csiDivisionCode(r.division)}]` : ""}`,
+          resourceType: r.type,
+          resourceId: r.id,
+          supplierQuoteId: null,
+          quoteItemId: null,
+          quoteVersion: null,
+          quoteStatus: "reference" as const,
+          supplierName: r.supplier_name ?? "",
+          code: r.code ?? null,
+          unit: r.unit,
+          packagePrice: tierRes.unitPrice ?? 0,
+          packageSize: 1,
+          wastePct: 0,
+          scopeTag:
+            r.type === "equipment"
+              ? "pumping"
+              : r.type === "labor"
+                ? "pouring_compaction"
+                : r.type === "subcontractor"
+                  ? "formwork"
+                  : "general",
+          minOrderCharge: 0,
+          minOrderQty: 0,
+          notes: r.notes ?? "",
+          tierLabelAr: tierRes.sourceLabelAr,
+          tierKind: tierRes.tier,
+        };
+      });
 
     const combined =
       sourceTab === "supplier_quote"
@@ -462,8 +525,18 @@ export function SelectQuoteDialog({
                           variant={cand.sourceKind === "supplier_quote" ? "default" : "outline"}
                           className="text-[10px]"
                         >
-                          {cand.sourceKind === "supplier_quote" ? "عرض مورد" : "مرجع مورد"}
+                          {cand.sourceKind === "supplier_quote"
+                            ? "عرض مورد"
+                            : cand.tierLabelAr ?? "مرجع مورد"}
                         </Badge>
+                        {cand.tierKind === "needs_pricing" && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          >
+                            بحاجة إلى تسعير
+                          </Badge>
+                        )}
                         {cand.quoteStatus === "expired" && (
                           <Badge variant="destructive" className="text-[10px]">
                             منتهي الصلاحية

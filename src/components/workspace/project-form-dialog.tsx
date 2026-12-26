@@ -141,6 +141,7 @@ export function ProjectFormDialog({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestTokenRef = useRef<number>(0);
+  const prevOpenRef = useRef<boolean>(false);
 
   const { data: workspaceCtx } = useQuery({
     queryKey: ["active-workspace-context"],
@@ -156,7 +157,7 @@ export function ProjectFormDialog({
     queryFn: () =>
       listAuthorizedCompanies({
         ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
-        ...(workspaceCtx?.allowedCompanyIds
+        ...(workspaceCtx?.scopeMode === "scoped_companies" && workspaceCtx.allowedCompanyIds
           ? { allowedCompanyIds: workspaceCtx.allowedCompanyIds }
           : {}),
       }),
@@ -226,21 +227,38 @@ export function ProjectFormDialog({
     [],
   );
 
-  // Sync defaults when opening
+  // Sync defaults cleanly on open and reset selection on close so reopens reflect current defaults
   useEffect(() => {
-    if (!open) return;
-    const preferredCompany = defaultCompanyId ?? activeCompanyId ?? "";
-    if (preferredCompany && !companyId) {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+
+    if (open && !wasOpen) {
+      const preferredCompany = defaultCompanyId ?? activeCompanyId ?? "";
+      const preferredClient = defaultClientId ?? null;
       setCompanyId(preferredCompany);
-      void loadLinksForCompany(preferredCompany, defaultClientId ?? null);
-    } else if (companyId) {
-      void loadLinksForCompany(companyId, clientId || defaultClientId || null);
+      setClientId("");
+      setCompanyClientLinkId("");
+      setCompanyLinks([]);
+      if (preferredCompany) {
+        void loadLinksForCompany(preferredCompany, preferredClient);
+      }
+    } else if (!open && wasOpen) {
+      abortControllerRef.current?.abort();
+      requestTokenRef.current += 1;
+      setCompanyId("");
+      setClientId("");
+      setCompanyClientLinkId("");
+      setCompanyLinks([]);
+      setCompanySearch("");
+      setClientSearch("");
     }
+  }, [open, defaultCompanyId, defaultClientId, activeCompanyId, loadLinksForCompany]);
+
+  useEffect(() => {
     return () => {
       abortControllerRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, []);
 
   const handleSelectCompany = (nextCompanyId: string) => {
     if (nextCompanyId === companyId) {
@@ -757,7 +775,10 @@ export function ProjectFormDialog({
         mode="create"
         {...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})}
         onSaved={(newCompany) => {
-          setExtraCompanies((prev) => [...prev, newCompany]);
+          setExtraCompanies((prev) => [
+            ...prev.filter((c) => c.id !== newCompany.id),
+            newCompany,
+          ]);
           handleSelectCompany(newCompany.id);
         }}
       />
@@ -768,16 +789,30 @@ export function ProjectFormDialog({
         onOpenChange={setNestedClientOpen}
         defaultCompanyId={companyId}
         {...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})}
+        onCompanyCreated={(newCompany) => {
+          setExtraCompanies((prev) => [
+            ...prev.filter((c) => c.id !== newCompany.id),
+            newCompany,
+          ]);
+        }}
         onSuccess={(createdClient, link) => {
-          if (link) {
+          const targetCompanyId = link?.company_id ?? companyId;
+          if (targetCompanyId && targetCompanyId !== companyId) {
+            setCompanyId(targetCompanyId);
+            void qc.invalidateQueries({ queryKey: ["authorized-companies"] });
+          }
+          if (link && targetCompanyId === link.company_id) {
             setCompanyLinks((prev) => {
-              const filtered = prev.filter((l) => l.id !== link.id);
+              const filtered = prev.filter((l) => l.id !== link.id && l.company_id === targetCompanyId);
               return [...filtered, { ...link, client: createdClient }];
             });
             setClientId(createdClient.id);
             setCompanyClientLinkId(link.id);
+            if (targetCompanyId !== companyId) {
+              void loadLinksForCompany(targetCompanyId, createdClient.id);
+            }
           } else {
-            void loadLinksForCompany(companyId, createdClient.id);
+            void loadLinksForCompany(targetCompanyId, createdClient.id);
           }
         }}
       />

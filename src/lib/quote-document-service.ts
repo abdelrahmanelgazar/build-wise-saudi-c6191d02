@@ -349,25 +349,59 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
 
   let resolvedCompanyId: string | null = req.companyId ?? null;
   let resolvedWorkspaceId: string | null = req.workspaceId ?? null;
-  if ((req.companyId === undefined || !resolvedWorkspaceId) && req.projectId) {
-    try {
-      const { data: projRow } = await estimationClient
-        .from("projects")
-        .select("company_id, workspace_id")
-        .eq("id", req.projectId)
-        .maybeSingle();
-      if (req.companyId === undefined && (projRow as any)?.company_id !== undefined) {
-        resolvedCompanyId = (projRow as any).company_id ?? null;
+
+  if (req.projectId) {
+    const { data: projRow, error: projErr } = await estimationClient
+      .from("projects")
+      .select("id, company_id, workspace_id")
+      .eq("id", req.projectId)
+      .maybeSingle();
+    if (projErr) throw projErr;
+
+    if (projRow) {
+      const projCompanyId = (projRow as any).company_id ? String((projRow as any).company_id) : null;
+      const projWorkspaceId = (projRow as any).workspace_id ? String((projRow as any).workspace_id) : null;
+
+      if (req.companyId != null && projCompanyId != null && req.companyId !== projCompanyId) {
+        throw new Error(
+          "CROSS_COMPANY_VIOLATION: الشركة المحددة لعرض السعر لا تطابق شركة المشروع.",
+        );
       }
-      if (!resolvedWorkspaceId && (projRow as any)?.workspace_id) {
-        resolvedWorkspaceId = String((projRow as any).workspace_id);
+      if (req.workspaceId != null && projWorkspaceId != null && req.workspaceId !== projWorkspaceId) {
+        throw new Error(
+          "CROSS_WORKSPACE_VIOLATION: مساحة العمل المحددة لا تطابق مساحة عمل المشروع.",
+        );
       }
-    } catch {
-      // ignore if project lookup is unavailable in minimal mock
+
+      if (req.companyId === undefined) {
+        resolvedCompanyId = projCompanyId;
+      }
+      if (!resolvedWorkspaceId && projWorkspaceId) {
+        resolvedWorkspaceId = projWorkspaceId;
+      }
     }
   }
+
   if (!resolvedWorkspaceId) {
     resolvedWorkspaceId = (await resolveActiveWorkspaceContext()).workspaceId;
+  }
+
+  if (resolvedCompanyId) {
+    const { data: compRow, error: compErr } = await estimationClient
+      .from("companies")
+      .select("id, workspace_id")
+      .eq("id", resolvedCompanyId)
+      .maybeSingle();
+    if (compErr) throw compErr;
+    if (
+      compRow &&
+      (compRow as any).workspace_id != null &&
+      String((compRow as any).workspace_id) !== resolvedWorkspaceId
+    ) {
+      throw new Error(
+        "CROSS_WORKSPACE_VIOLATION: الشركة المحددة لا تنتمي إلى مساحة العمل النشطة.",
+      );
+    }
   }
 
   const rpcQuotePayload = {

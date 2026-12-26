@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeLocalQuery, type LocalFilter, type LocalQueryRequest, type Row, type Table } from "../../scripts/local-estimation-query";
 import {
@@ -22,6 +26,17 @@ import {
   clearLocalIdempotencyLedgerForTest,
   saveUnifiedResourceAndQuote,
 } from "@/lib/quote-document-service";
+import { LanguageProvider } from "@/lib/i18n";
+import { THEME_STORAGE_KEY, ThemeProvider, useTheme } from "@/lib/theme";
+import {
+  clearNewSearchParam,
+  openNewClientCommand,
+  openNewCompanyCommand,
+  openNewProjectCommand,
+  subscribeWorkspaceCommand,
+} from "@/lib/workspace-nav-commands";
+import { ProjectFormDialog } from "@/components/workspace/project-form-dialog";
+import { ContextBar, shouldShowContextBar } from "@/components/workspace/context-bar";
 import {
   archiveCompany,
   buildResourceMatchKey,
@@ -41,6 +56,29 @@ import {
   resolveResourcePriceTier,
   type WorkspaceClient,
 } from "@/lib/workspace-company-service";
+
+vi.mock("@tanstack/react-router", async () => {
+  const actual = await vi.importActual<typeof import("@tanstack/react-router")>(
+    "@tanstack/react-router",
+  );
+  return {
+    ...actual,
+    Link: ({
+      to,
+      children,
+      ...rest
+    }: {
+      to?: string;
+      children?: React.ReactNode;
+      [key: string]: unknown;
+    }) =>
+      React.createElement(
+        "a",
+        { href: typeof to === "string" ? to : "#", ...(rest as Record<string, unknown>) },
+        children,
+      ),
+  };
+});
 
 function createTestLocalDbClient(options?: {
   userId?: string;
@@ -242,8 +280,13 @@ describe("Freelance Multi-Company Workspace Acceptance Suite (M1 + M2)", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     clearActiveWorkspaceContext();
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.colorScheme = "";
+    }
   });
 
   describe("1. SQL Migrations (000033 & 000034) Critical Security & Integrity Invariants", () => {
@@ -553,7 +596,7 @@ describe("Freelance Multi-Company Workspace Acceptance Suite (M1 + M2)", () => {
             packPrice: 245,
             originalUnitPrice: 245,
             taxBasis: "excluded",
-            evidence: { pageNumber: 1, cellRef: "A1" },
+            evidence: { pageNumber: 1, cellRef: "A1", rawText: "خرسانة جاهزة C40 | م3 | 245" },
           },
         ],
       });
@@ -993,13 +1036,15 @@ describe("Freelance Multi-Company Workspace Acceptance Suite (M1 + M2)", () => {
     });
   });
 
-  describe("7. Dynamic Workspace Resolution & Zero DEFAULT_WORKSPACE_ID (M2 Core Services)", () => {
-    it("contains zero DEFAULT_WORKSPACE_ID or zero-UUID fallbacks in src/lib/ and src/integrations/ production modules", () => {
-      const m2Dirs = [
+  describe("7. Dynamic Workspace Resolution & Zero DEFAULT_WORKSPACE_ID (All src/)", () => {
+    it("contains zero DEFAULT_WORKSPACE_ID or zero-UUID fallbacks across src/components, src/routes, src/lib, src/integrations", () => {
+      const targetDirs = [
+        path.resolve(process.cwd(), "src/components"),
+        path.resolve(process.cwd(), "src/routes"),
         path.resolve(process.cwd(), "src/lib"),
         path.resolve(process.cwd(), "src/integrations"),
       ];
-      const srcFiles = m2Dirs.flatMap((d) => collectSourceFiles(d));
+      const srcFiles = targetDirs.flatMap((d) => collectSourceFiles(d));
       const offenders: string[] = [];
       for (const file of srcFiles) {
         const content = fs.readFileSync(file, "utf8");
@@ -1040,6 +1085,340 @@ describe("Freelance Multi-Company Workspace Acceptance Suite (M1 + M2)", () => {
       expect(ctx.isOwner).toBe(true);
       expect(ctx.canCreateCompany).toBe(true);
       expect(ctx.allowedCompanyIds).toEqual([]);
+    });
+  });
+
+  describe("8. M3 & M4 Navigation Commands, Settings Governance & Nested Inline Creation", () => {
+    it("routes settings workspace_memberships mutations through manageWorkspaceMembershipServerFn and avoids /clients?newCompany=1", () => {
+      const settingsCode = fs.readFileSync(
+        path.resolve(process.cwd(), "src/routes/_authenticated/settings.tsx"),
+        "utf8",
+      );
+      expect(settingsCode).toContain("manageWorkspaceMembershipServerFn");
+      expect(settingsCode).not.toMatch(/supabase\s*\.from\(\s*["']workspace_memberships["']\s*\)/);
+      expect(settingsCode).not.toMatch(/\.from\(\s*["']workspace_memberships["']\s*\)\s*\.update\b/);
+
+      const allSrcFiles = collectSourceFiles(path.resolve(process.cwd(), "src"));
+      for (const file of allSrcFiles) {
+        const content = fs.readFileSync(file, "utf8");
+        expect(content).not.toContain("/clients?newCompany=1");
+      }
+
+      const appShellCode = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components/layout/app-shell.tsx"),
+        "utf8",
+      );
+      expect(appShellCode).toContain("openNewCompanyCommand");
+      expect(appShellCode).toContain("openNewClientCommand");
+      expect(appShellCode).toContain("openNewProjectCommand");
+      expect(appShellCode).toContain("<ContextBar");
+    });
+
+    it("supports repeated openNew* commands, guardNavigation, and clearNewSearchParam preserving view filters", () => {
+      const calls: Array<{ to: string; search: Record<string, unknown>; replace?: boolean }> = [];
+      let currentSearch: Record<string, unknown> = {
+        tab: "active",
+        q: "hospital",
+        edit: "old-id",
+        newCompany: "1",
+      };
+      const navigate = (opts: {
+        to: string;
+        search?: Record<string, unknown> | ((prev: Record<string, unknown>) => Record<string, unknown>);
+        replace?: boolean;
+      }) => {
+        const nextSearch =
+          typeof opts.search === "function" ? opts.search(currentSearch) : (opts.search ?? {});
+        currentSearch = nextSearch;
+        calls.push({ to: opts.to, search: nextSearch, ...(opts.replace ? { replace: opts.replace } : {}) });
+      };
+
+      const receivedEvents: string[] = [];
+      const unsubscribe = subscribeWorkspaceCommand((detail) => {
+        receivedEvents.push(detail.type);
+      });
+
+      // Blocked by guardNavigation
+      openNewCompanyCommand({
+        navigate,
+        guardNavigation: (_label, _proceed) => {
+          // blocked
+        },
+      });
+      expect(calls).toHaveLength(0);
+      expect(receivedEvents).toHaveLength(0);
+
+      // Repeated clicks trigger navigation + command events cleanly
+      openNewCompanyCommand({ navigate });
+      openNewCompanyCommand({ navigate });
+      expect(calls[0]).toEqual({ to: "/companies", search: { tab: "active", q: "hospital", new: "1" } });
+      expect(receivedEvents).toEqual(["new-company", "new-company"]);
+
+      openNewClientCommand({ navigate, companyId: "comp-7" });
+      expect(currentSearch).toEqual({ tab: "active", q: "hospital", new: "1", companyId: "comp-7" });
+
+      openNewProjectCommand({ navigate, companyId: "comp-7", clientId: "cli-9" });
+      expect(currentSearch).toEqual({
+        tab: "active",
+        q: "hospital",
+        new: "1",
+        companyId: "comp-7",
+        clientId: "cli-9",
+      });
+
+      // clearNewSearchParam strips modal keys while preserving view filters (tab, q)
+      clearNewSearchParam({ navigate, pathname: "/projects" });
+      expect(currentSearch).toEqual({ tab: "active", q: "hospital" });
+      expect(calls[calls.length - 1]?.replace).toBe(true);
+      expect(receivedEvents).toEqual(["new-company", "new-company", "new-client", "new-project"]);
+
+      unsubscribe();
+    });
+
+    it("preserves ProjectFormDialog draft state across nested (+ Company) and (+ Client) creation", async () => {
+      const wsId = "ws-nested-ui";
+      const userId = "user-nested-ui";
+      const db = createTestLocalDbClient({
+        userId,
+        initialTables: {
+          workspaces: [{ id: wsId, name: "مكتب التصميم", owner_user_id: userId, mode: "freelance" }],
+        },
+      });
+
+      vi.spyOn(localDevModule, "isLocalDevelopment").mockReturnValue(true);
+      vi.spyOn(estimationClient, "from").mockImplementation((table: any) => (db as any).from(table));
+      vi.spyOn(estimationClient.auth, "getUser").mockImplementation(() => (db as any).auth.getUser());
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      });
+      const onSaved = vi.fn();
+      const onOpenChange = vi.fn();
+
+      render(
+        React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(ProjectFormDialog, {
+            open: true,
+            onOpenChange,
+            workspaceId: wsId,
+            onSaved,
+          }),
+        ),
+      );
+
+      // 1. User fills project draft fields first
+      const projectNameInput = screen.getByPlaceholderText("مثال: إنشاء مستشفى عام - 50 سرير") as HTMLInputElement;
+      const locationInput = screen.getByPlaceholderText("الرياض / جازان") as HTMLInputElement;
+      fireEvent.change(projectNameInput, { target: { value: "مشروع برج الفيصلية" } });
+      fireEvent.change(locationInput, { target: { value: "الرياض" } });
+      expect(projectNameInput.value).toBe("مشروع برج الفيصلية");
+
+      // Save button is disabled until company + client + link are chosen
+      const saveProjectBtn = screen.getByRole("button", { name: "حفظ المشروع" }) as HTMLButtonElement;
+      expect(saveProjectBtn.disabled).toBe(true);
+
+      // 2. Open nested (+ Company) dialog
+      fireEvent.click(screen.getByRole("button", { name: "إضافة شركة جديدة" }));
+      const companyNameInput = await screen.findByLabelText("اسم الشركة *");
+      fireEvent.change(companyNameInput, { target: { value: "شركة الإنشاءات المتقدمة" } });
+      fireEvent.click(screen.getByRole("button", { name: "حفظ الشركة" }));
+
+      // Wait for company dialog to close and company to be selected in ProjectFormDialog
+      await waitFor(() => {
+        expect(screen.queryByLabelText("اسم الشركة *")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(screen.getByText("شركة الإنشاءات المتقدمة")).toBeInTheDocument();
+      });
+
+      // Project draft state MUST still be intact!
+      expect(projectNameInput.value).toBe("مشروع برج الفيصلية");
+      expect(locationInput.value).toBe("الرياض");
+
+      // 3. Open nested (+ Client) dialog
+      const addClientBtn = screen.getByRole("button", { name: "إضافة عميل جديد" }) as HTMLButtonElement;
+      expect(addClientBtn.disabled).toBe(false);
+      fireEvent.click(addClientBtn);
+
+      const clientNameInput = await screen.findByPlaceholderText("مثال: وزارة الصحة — الديوان العام");
+      fireEvent.change(clientNameInput, { target: { value: "أمانة منطقة الرياض" } });
+      fireEvent.click(screen.getByRole("button", { name: "حفظ العميل" }));
+
+      await waitFor(() => {
+        expect(screen.queryByPlaceholderText("مثال: وزارة الصحة — الديوان العام")).toBeNull();
+      });
+      await waitFor(() => {
+        expect(screen.getByText(/أمانة منطقة الرياض/)).toBeInTheDocument();
+      });
+
+      // Project draft state STILL preserved and Save button now enabled
+      expect(projectNameInput.value).toBe("مشروع برج الفيصلية");
+      expect(locationInput.value).toBe("الرياض");
+      expect(saveProjectBtn.disabled).toBe(false);
+
+      // 4. Save project and verify triple link in DB
+      fireEvent.click(saveProjectBtn);
+      await waitFor(() => {
+        expect(onSaved).toHaveBeenCalledTimes(1);
+      });
+
+      const tables = db.getTables();
+      expect(tables.projects).toHaveLength(1);
+      const savedProj = tables.projects![0]!;
+      expect(savedProj["name"]).toBe("مشروع برج الفيصلية");
+      expect(savedProj["location"]).toBe("الرياض");
+      expect(savedProj["company_id"]).toBe(tables.companies![0]!["id"]);
+      expect(savedProj["client_id"]).toBe(tables.clients![0]!["id"]);
+      expect(savedProj["company_client_link_id"]).toBe(tables.company_client_links![0]!["id"]);
+    });
+  });
+
+  describe("9. M4 & M5-UI: ContextBar, ThemeProvider (Light Default + Hydration Safe), Palette & Grid Contrast", () => {
+    it("shows ContextBar on engineering/pricing routes with Company <- Client <- Project <- REV and hides on overview routes", async () => {
+      for (const route of [
+        "/boq",
+        "/price-analysis",
+        "/financial",
+        "/boq-revisions",
+        "/boq-revision-compare",
+        "/tender-assurance",
+        "/pricing-intelligence",
+        "/resources",
+      ]) {
+        expect(shouldShowContextBar(route)).toBe(true);
+      }
+      for (const route of ["/dashboard", "/projects", "/companies", "/clients", "/settings"]) {
+        expect(shouldShowContextBar(route)).toBe(false);
+      }
+
+      const wsId = "ws-ctx-bar";
+      const db = createTestLocalDbClient({
+        userId: "u-ctx",
+        initialTables: {
+          workspaces: [{ id: wsId, name: "ws", owner_user_id: "u-ctx", mode: "freelance" }],
+          companies: [{ id: "comp-ctx", workspace_id: wsId, name: "شركة السياق" }],
+          clients: [{ id: "cli-ctx", workspace_id: wsId, code: "C-1", name: "وزارة النقل", type: "government", status: "active" }],
+          company_client_links: [{ id: "lnk-ctx", workspace_id: wsId, company_id: "comp-ctx", client_id: "cli-ctx" }],
+          projects: [
+            {
+              id: "proj-ctx",
+              workspace_id: wsId,
+              user_id: "u-ctx",
+              company_id: "comp-ctx",
+              company_name: "شركة السياق",
+              client_id: "cli-ctx",
+              client_name: "وزارة النقل",
+              company_client_link_id: "lnk-ctx",
+              code: "PRJ-101",
+              name: "طريق الملك فهد",
+            },
+          ],
+        },
+      });
+      vi.spyOn(estimationClient, "from").mockImplementation((table: any) => (db as any).from(table));
+      setActiveCompanyId("comp-ctx");
+      setActiveProjectId("proj-ctx");
+
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const wrapContextBar = (pathname: string) =>
+        React.createElement(
+          LanguageProvider,
+          null,
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(ContextBar, { pathname }),
+          ),
+        );
+      const { rerender } = render(wrapContextBar("/boq"));
+
+      await waitFor(() => {
+        expect(screen.getByText("شركة السياق")).toBeInTheDocument();
+        expect(screen.getByText("وزارة النقل")).toBeInTheDocument();
+        expect(screen.getByText("طريق الملك فهد")).toBeInTheDocument();
+        expect(screen.getByText("REV.00 (أساسي)")).toBeInTheDocument();
+      });
+
+      // Hidden on /dashboard
+      rerender(wrapContextBar("/dashboard"));
+      expect(screen.queryByLabelText("شريط السياق النشط")).toBeNull();
+    });
+
+    it("ThemeProvider defaults to Light Mode for deterministic SSR and restores saved preference after hydration", () => {
+      function ThemeProbe() {
+        const { theme, toggleTheme, isHydrated } = useTheme();
+        return React.createElement(
+          "div",
+          null,
+          React.createElement("span", { "data-testid": "theme-val" }, theme),
+          React.createElement("span", { "data-testid": "hydrated-val" }, String(isHydrated)),
+          React.createElement("button", { type: "button", onClick: toggleTheme }, "toggle"),
+        );
+      }
+
+      // SSR render must ALWAYS output "light" and isHydrated="false" even if storage has "dark"
+      window.localStorage.setItem(THEME_STORAGE_KEY, "dark");
+      const ssrHtml = renderToString(
+        React.createElement(ThemeProvider, null, React.createElement(ThemeProbe)),
+      );
+      expect(ssrHtml).toContain("light");
+      expect(ssrHtml).toContain("false");
+
+      // Client mount restores saved "dark" inside useEffect and applies .dark class
+      render(
+        React.createElement(ThemeProvider, null, React.createElement(ThemeProbe)),
+      );
+      expect(screen.getByTestId("theme-val").textContent).toBe("dark");
+      expect(screen.getByTestId("hydrated-val").textContent).toBe("true");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(document.documentElement.style.colorScheme).toBe("dark");
+
+      // Toggle switches to light, removes .dark, and persists in localStorage
+      fireEvent.click(screen.getByRole("button", { name: "toggle" }));
+      expect(screen.getByTestId("theme-val").textContent).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(window.localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+
+      // With empty storage, defaults to light
+      cleanup();
+      window.localStorage.removeItem(THEME_STORAGE_KEY);
+      render(
+        React.createElement(ThemeProvider, null, React.createElement(ThemeProbe)),
+      );
+      expect(screen.getByTestId("theme-val").textContent).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+    });
+
+    it("enforces Elgazar Light/Dark WCAG AA CSS tokens, removes legacy teal/gold tokens, and has zero dark-only contrast regressions in dense grids", () => {
+      const rootCode = fs.readFileSync(path.resolve(process.cwd(), "src/routes/__root.tsx"), "utf8");
+      expect(rootCode).not.toMatch(/<html[^>]*className="dark"/);
+      expect(rootCode).toContain("ThemeProvider");
+
+      const cssCode = fs.readFileSync(path.resolve(process.cwd(), "src/styles.css"), "utf8");
+      expect(cssCode).toMatch(/:root\s*\{[\s\S]*?--primary:\s*var\(--color-blue-700\)/);
+      expect(cssCode).toMatch(/\.dark\s*\{[\s\S]*?--primary:\s*var\(--color-blue-600\)[\s\S]*?--primary-foreground:\s*oklch\(0\.985 0 0\)/);
+      expect(cssCode).toMatch(/html\s*\{\s*color-scheme:\s*light;/);
+
+      for (const rel of ["src/routes/auth.tsx", "src/components/taqdiri-brand.tsx"]) {
+        const code = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+        expect(code).not.toMatch(/#103B3A|#C8EEE4|#EDBA69/i);
+      }
+
+      const denseGrids = [
+        "src/components/boq/boq-grid.tsx",
+        "src/components/price-analysis/pa-grid.tsx",
+        "src/components/price-analysis/pa-workspace-header.tsx",
+        "src/routes/_authenticated/boq-revision-compare.tsx",
+      ];
+      for (const rel of denseGrids) {
+        const code = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+        expect(code).not.toMatch(/(?<![:-])bg-slate-900\b/);
+        expect(code).not.toMatch(/(?<!dark:|dark:hover:)text-slate-300\b/);
+        expect(code).not.toMatch(/(?<!dark:|dark:hover:)text-emerald-400\b/);
+        expect(code).not.toMatch(/(?<!dark:|dark:hover:)text-amber-300\b/);
+      }
     });
   });
 });

@@ -269,7 +269,10 @@ function BoqPage() {
         .eq("id", projectId)
         .maybeSingle();
       if (error) throw error;
-      return data as (Record<string, any> & { id: string; name: string }) | null;
+      return data as Pick<
+        Database["public"]["Tables"]["projects"]["Row"],
+        "id" | "name" | "company_id" | "workspace_id" | "excel_headers" | "excel_pre_headers" | "excel_sheets_order"
+      > | null;
     },
   });
 
@@ -917,8 +920,8 @@ function BoqPage() {
             {!revisionFrozen && (
               <>
                 <ImportExcelDialog />
-                <NewBoqDialog isGroup parentOptions={tree} />
-                <NewBoqDialog parentOptions={tree} />
+                <NewBoqDialog isGroup parentOptions={tree} isFrozen={revisionFrozen} />
+                <NewBoqDialog parentOptions={tree} isFrozen={revisionFrozen} />
               </>
             )}
           </div>
@@ -965,7 +968,7 @@ function BoqPage() {
                 size="sm"
                 variant="outline"
                 className="h-7 gap-1.5 text-xs"
-                disabled={cloningToTender}
+                disabled={cloningToTender || revisionFrozen}
                 onClick={async () => {
                   setCloningToTender(true);
                   try {
@@ -1115,6 +1118,7 @@ function BoqPage() {
           flatRows={flatRows}
           expanded={expanded}
           onToggle={toggle}
+          isFrozen={revisionFrozen}
           onDelete={(n) => {
             if (revisionFrozen) {
               toast.error("لا يمكن حذف بنود في مراجعة معتمدة أو مجمّدة.");
@@ -1297,9 +1301,11 @@ function KpiCard({ label, value, accent, className }: { label: string; value: st
 function NewBoqDialog({
   isGroup = false,
   parentOptions,
+  isFrozen = false,
 }: {
   isGroup?: boolean;
   parentOptions: TreeNode[];
+  isFrozen?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [itemNo, setItemNo] = useState("");
@@ -1333,6 +1339,7 @@ function NewBoqDialog({
 
   const mut = useMutation({
     mutationFn: async () => {
+      if (isFrozen) throw new Error("لا يمكن إضافة بنود في مراجعة معتمدة أو مجمّدة.");
       if (!projectId) throw new Error("اختر مشروعاً أولاً");
       const { data: userData } = await estimationClient.auth.getUser();
       const user_id = userData.user?.id;

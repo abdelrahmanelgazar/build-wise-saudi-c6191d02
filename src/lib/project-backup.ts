@@ -297,7 +297,9 @@ export async function restoreProjectBackup(
     let resolvedWorkspaceId: string | null | undefined =
       options.targetWorkspaceId !== undefined
         ? options.targetWorkspaceId
-        : (snapshot.project.workspace_id ?? null);
+        : options.targetCompanyId !== undefined
+          ? null
+          : (snapshot.project.workspace_id ?? null);
     const resolvedCompanyId: string | null | undefined =
       options.targetCompanyId !== undefined
         ? options.targetCompanyId
@@ -315,77 +317,102 @@ export async function restoreProjectBackup(
     let resolvedCompanyName: string | null | undefined = snapshot.project.company_name ?? null;
     let resolvedClientName: string | null | undefined = snapshot.project.client_name ?? null;
 
-    if (resolvedCompanyId && !resolvedWorkspaceId) {
-      try {
-        const { data: compRow } = await db
-          .from("companies")
-          .select("workspace_id, name")
-          .eq("id", resolvedCompanyId)
-          .maybeSingle();
-        if ((compRow as any)?.workspace_id) {
-          resolvedWorkspaceId = String((compRow as any).workspace_id);
+    if (resolvedCompanyId) {
+      const { data: compRow, error: compErr } = await db
+        .from("companies")
+        .select("id, workspace_id, name")
+        .eq("id", resolvedCompanyId)
+        .maybeSingle();
+      if (compErr) throw compErr;
+
+      if (compRow) {
+        const compWs = (compRow as any).workspace_id ? String((compRow as any).workspace_id) : null;
+        if (!resolvedWorkspaceId) {
+          resolvedWorkspaceId = compWs ?? (snapshot.project.workspace_id ?? null);
+        } else if (compWs && compWs !== resolvedWorkspaceId) {
+          throw new Error(
+            "CROSS_WORKSPACE_VIOLATION: الشركة المستهدفة لا تنتمي إلى مساحة العمل المحددة.",
+          );
         }
-        if ((compRow as any)?.name) {
+        if ((compRow as any).name) {
           resolvedCompanyName = String((compRow as any).name);
         }
-      } catch {
-        // ignore if minimal mock does not define companies
+      } else if (!resolvedWorkspaceId) {
+        resolvedWorkspaceId = snapshot.project.workspace_id ?? null;
       }
     }
 
-    if (resolvedCompanyId && resolvedClientId && !resolvedLinkId) {
-      try {
-        const { data: existingLinks } = await db
-          .from("company_client_links")
-          .select("*")
-          .eq("company_id", resolvedCompanyId);
-        const matched = ((existingLinks as Array<Record<string, any>> | null) ?? []).find(
-          (l) => l["client_id"] === resolvedClientId && !l["archived_at"],
-        );
-        if (matched?.["id"]) {
-          resolvedLinkId = String(matched["id"]);
-        } else if (resolvedWorkspaceId) {
-          const { data: createdLink } = await db
-            .from("company_client_links")
-            .insert({
-              workspace_id: resolvedWorkspaceId,
-              company_id: resolvedCompanyId,
-              client_id: resolvedClientId,
-            })
-            .select("id")
-            .single();
-          if ((createdLink as any)?.id) {
-            resolvedLinkId = String((createdLink as any).id);
-          }
+    if (resolvedClientId) {
+      const { data: cliRow, error: cliErr } = await db
+        .from("clients")
+        .select("id, workspace_id, name")
+        .eq("id", resolvedClientId)
+        .maybeSingle();
+      if (cliErr) throw cliErr;
+
+      if (cliRow) {
+        const cliWs = (cliRow as any).workspace_id ? String((cliRow as any).workspace_id) : null;
+        if (cliWs && resolvedWorkspaceId && cliWs !== resolvedWorkspaceId) {
+          throw new Error(
+            "CROSS_WORKSPACE_VIOLATION: العميل المستهدف لا ينتمي إلى مساحة العمل المحددة.",
+          );
         }
-      } catch {
-        // ignore if minimal mock does not define company_client_links
+        if ((cliRow as any).name && options.targetClientId !== undefined) {
+          resolvedClientName = String((cliRow as any).name);
+        }
       }
     }
 
-    if (resolvedCompanyId && options.targetCompanyId !== undefined) {
-      try {
-        const { data: compRow } = await db
-          .from("companies")
-          .select("name")
-          .eq("id", resolvedCompanyId)
-          .maybeSingle();
-        if ((compRow as any)?.name) resolvedCompanyName = String((compRow as any).name);
-      } catch {
-        // ignore
-      }
-    }
+    if (resolvedLinkId) {
+      const { data: linkRow, error: linkErr } = await db
+        .from("company_client_links")
+        .select("id, workspace_id, company_id, client_id, archived_at")
+        .eq("id", resolvedLinkId)
+        .maybeSingle();
+      if (linkErr) throw linkErr;
 
-    if (resolvedClientId && options.targetClientId !== undefined) {
-      try {
-        const { data: cliRow } = await db
-          .from("clients")
-          .select("name")
-          .eq("id", resolvedClientId)
-          .maybeSingle();
-        if ((cliRow as any)?.name) resolvedClientName = String((cliRow as any).name);
-      } catch {
-        // ignore
+      if (options.targetCompanyClientLinkId !== undefined && !linkRow) {
+        throw new Error(
+          "CROSS_COMPANY_LINK_MISMATCH: علاقة الربط المحددة غير موجودة.",
+        );
+      }
+      if (linkRow) {
+        const l = linkRow as Record<string, any>;
+        if (
+          (resolvedCompanyId && l["company_id"] !== resolvedCompanyId) ||
+          (resolvedClientId && l["client_id"] !== resolvedClientId) ||
+          (resolvedWorkspaceId && l["workspace_id"] !== resolvedWorkspaceId)
+        ) {
+          throw new Error(
+            "CROSS_COMPANY_LINK_MISMATCH: علاقة الربط المحددة لا تتطابق مع الشركة والعميل ومساحة العمل المستهدفة.",
+          );
+        }
+      }
+    } else if (resolvedCompanyId && resolvedClientId) {
+      const { data: existingLinks, error: linksErr } = await db
+        .from("company_client_links")
+        .select("*")
+        .eq("company_id", resolvedCompanyId);
+      if (linksErr) throw linksErr;
+      const matched = ((existingLinks as Array<Record<string, any>> | null) ?? []).find(
+        (l) => l["client_id"] === resolvedClientId && !l["archived_at"],
+      );
+      if (matched?.["id"]) {
+        resolvedLinkId = String(matched["id"]);
+      } else if (resolvedWorkspaceId) {
+        const { data: createdLink, error: insLinkErr } = await db
+          .from("company_client_links")
+          .insert({
+            workspace_id: resolvedWorkspaceId,
+            company_id: resolvedCompanyId,
+            client_id: resolvedClientId,
+          })
+          .select("id")
+          .single();
+        if (insLinkErr) throw insLinkErr;
+        if ((createdLink as any)?.id) {
+          resolvedLinkId = String((createdLink as any).id);
+        }
       }
     }
 

@@ -48,6 +48,8 @@ import {
   type ResourceType,
 } from "@/lib/quote-document-service";
 import { translateQuoteLinesServer } from "@/lib/ai-estimation-fn";
+import { useActiveCompanyId } from "@/lib/active-project";
+import { resolveActiveWorkspaceContext } from "@/lib/workspace-company-service";
 import type { QuoteTranslationResult } from "@/lib/quote-translator";
 import type { Database } from "@/integrations/supabase/types";
 
@@ -57,15 +59,21 @@ type ResourceRow = Database["public"]["Tables"]["resources"]["Row"];
 
 export function SupplierQuotesPanel({
   projectId,
+  companyId: propCompanyId,
+  workspaceId: propWorkspaceId,
   resources,
   showRegister = true,
   attachmentLabel = "مرفق مستند عرض المورد (PDF / Excel / صورة)",
 }: {
   projectId: string;
+  companyId?: string | null;
+  workspaceId?: string | null;
   resources: ResourceRow[];
   showRegister?: boolean;
   attachmentLabel?: string;
 }) {
+  const activeCompanyId = useActiveCompanyId();
+  const effectiveCompanyId = propCompanyId !== undefined ? propCompanyId : activeCompanyId;
   const qc = useQueryClient();
   const [newQuoteOpen, setNewQuoteOpen] = useState(false);
   const [supplierName, setSupplierName] = useState("");
@@ -186,16 +194,22 @@ export function SupplierQuotesPanel({
   const [applyToDraftPa, setApplyToDraftPa] = useState<boolean>(true);
 
   const { data: quotes = [], isLoading } = useQuery({
-    queryKey: ["supplier_quotes_project", projectId],
+    queryKey: ["supplier_quotes_project", projectId, effectiveCompanyId ?? "all"],
     enabled: !!projectId && showRegister,
     queryFn: async () => {
-      const { data, error } = await estimationClient
+      let query = estimationClient
         .from("supplier_quotes")
         .select("*")
         .eq("project_id", projectId)
         .order("created_at", { ascending: false });
+      if (effectiveCompanyId) {
+        query = query.eq("company_id", effectiveCompanyId);
+      }
+      const { data, error } = await query;
       if (error) throw error;
-      return (data as SupplierQuote[]) ?? [];
+      return (((data as unknown) as Array<SupplierQuote & { archived_at?: string | null }> | null) ?? []).filter(
+        (q) => !q.archived_at,
+      );
     },
   });
 
@@ -247,9 +261,13 @@ export function SupplierQuotesPanel({
             )
           : [];
 
+      const resolvedWorkspaceId =
+        propWorkspaceId ?? (await resolveActiveWorkspaceContext()).workspaceId;
+
       const res = await saveUnifiedResourceAndQuote({
         projectId,
-        workspaceId: userId,
+        workspaceId: resolvedWorkspaceId,
+        companyId: effectiveCompanyId ?? null,
         userId,
         idempotencyKey: pendingOpKey,
         quote: {
@@ -408,6 +426,7 @@ export function SupplierQuotesPanel({
         .from("supplier_quotes")
         .insert({
           workspace_id: quote.workspace_id,
+          company_id: (quote as any).company_id ?? effectiveCompanyId ?? null,
           project_id: quote.project_id,
           supplier_name: quote.supplier_name,
           quote_no: quote.quote_no,
@@ -729,12 +748,12 @@ export function SupplierQuotesPanel({
                       <span>{q.supplier_name}</span>
                       <Badge variant="outline" className="font-mono text-[10px]">{q.quote_no ?? "—"} · v{q.version_no}</Badge>
                       {q.status === "quoted" && (
-                        <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 text-[10px] gap-1">
+                        <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] gap-1">
                           <CheckCircle2 className="h-3 w-3" /> عرض معتمد
                         </Badge>
                       )}
                       {q.status === "reference" && (
-                        <Badge className="bg-amber-500/15 text-amber-600 border-amber-500/30 text-[10px] gap-1">
+                        <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px] gap-1">
                           <AlertTriangle className="h-3 w-3" /> مرجعي
                         </Badge>
                       )}

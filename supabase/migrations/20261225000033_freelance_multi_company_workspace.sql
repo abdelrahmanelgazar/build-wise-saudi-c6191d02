@@ -1592,12 +1592,47 @@ CREATE POLICY companies_insert_scoped ON public.companies
 
 CREATE POLICY companies_update_scoped ON public.companies
   FOR UPDATE TO authenticated
-  USING (public.can_access_company(auth.uid(), id, true))
+  USING (
+    public.can_create_company_in_workspace(auth.uid(), workspace_id)
+    OR (
+      public.can_access_company(auth.uid(), id, true)
+      AND EXISTS (
+        SELECT 1
+        FROM private.approved_identities ai
+        JOIN private.company_access ca ON ca.identity_id = ai.id
+        WHERE ai.auth_user_id = auth.uid()
+          AND ai.status = 'active'
+          AND ai.disabled_at IS NULL
+          AND ca.company_id = companies.id
+          AND ca.workspace_role IN ('data_admin', 'approver')
+          AND ca.status = 'active'
+          AND ca.revoked_at IS NULL
+          AND ca.starts_at <= now()
+          AND (ca.expires_at IS NULL OR ca.expires_at > now())
+      )
+    )
+  )
   WITH CHECK (
     public.has_active_workspace_access(auth.uid(), workspace_id)
     AND (
       public.can_create_company_in_workspace(auth.uid(), workspace_id)
-      OR public.can_access_company(auth.uid(), id, true)
+      OR (
+        public.can_access_company(auth.uid(), id, true)
+        AND EXISTS (
+          SELECT 1
+          FROM private.approved_identities ai
+          JOIN private.company_access ca ON ca.identity_id = ai.id
+          WHERE ai.auth_user_id = auth.uid()
+            AND ai.status = 'active'
+            AND ai.disabled_at IS NULL
+            AND ca.company_id = companies.id
+            AND ca.workspace_role IN ('data_admin', 'approver')
+            AND ca.status = 'active'
+            AND ca.revoked_at IS NULL
+            AND ca.starts_at <= now()
+            AND (ca.expires_at IS NULL OR ca.expires_at > now())
+        )
+      )
     )
   );
 
@@ -1780,16 +1815,14 @@ CREATE POLICY resources_insert_scoped ON public.resources
   FOR INSERT TO authenticated
   WITH CHECK (
     CASE
-      WHEN company_id IS NOT NULL THEN public.can_access_company(auth.uid(), company_id, true)
-      WHEN project_id IS NOT NULL THEN public.can_access_project(auth.uid(), project_id, true)
-      ELSE (
-        public.can_create_company_in_workspace(auth.uid(), workspace_id)
-        OR public.has_active_workspace_access(
-          auth.uid(),
-          workspace_id,
-          ARRAY['procurement','pricing_engineer','approver','data_admin']::public.workspace_role[]
-        )
+      WHEN company_id IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM public.companies c
+        WHERE c.id = resources.company_id
+          AND c.workspace_id = resources.workspace_id
+          AND public.can_access_company(auth.uid(), resources.company_id, true)
       )
+      WHEN project_id IS NOT NULL THEN public.can_access_project(auth.uid(), project_id, true)
+      ELSE public.can_create_company_in_workspace(auth.uid(), workspace_id)
     END
   );
 
@@ -1804,7 +1837,12 @@ CREATE POLICY resources_update_scoped ON public.resources
   )
   WITH CHECK (
     CASE
-      WHEN company_id IS NOT NULL THEN public.can_access_company(auth.uid(), company_id, true)
+      WHEN company_id IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM public.companies c
+        WHERE c.id = resources.company_id
+          AND c.workspace_id = resources.workspace_id
+          AND public.can_access_company(auth.uid(), resources.company_id, true)
+      )
       WHEN project_id IS NOT NULL THEN public.can_access_project(auth.uid(), project_id, true)
       ELSE public.can_create_company_in_workspace(auth.uid(), workspace_id)
     END
@@ -1842,7 +1880,12 @@ CREATE POLICY supplier_quotes_insert_scoped ON public.supplier_quotes
   FOR INSERT TO authenticated
   WITH CHECK (
     CASE
-      WHEN company_id IS NOT NULL THEN public.can_access_company(auth.uid(), company_id, true)
+      WHEN company_id IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM public.companies c
+        WHERE c.id = supplier_quotes.company_id
+          AND c.workspace_id = supplier_quotes.workspace_id
+          AND public.can_access_company(auth.uid(), supplier_quotes.company_id, true)
+      )
       WHEN project_id IS NOT NULL THEN public.can_access_project(auth.uid(), project_id, true)
       ELSE public.can_create_company_in_workspace(auth.uid(), workspace_id)
     END
@@ -1859,7 +1902,12 @@ CREATE POLICY supplier_quotes_update_scoped ON public.supplier_quotes
   )
   WITH CHECK (
     CASE
-      WHEN company_id IS NOT NULL THEN public.can_access_company(auth.uid(), company_id, true)
+      WHEN company_id IS NOT NULL THEN EXISTS (
+        SELECT 1 FROM public.companies c
+        WHERE c.id = supplier_quotes.company_id
+          AND c.workspace_id = supplier_quotes.workspace_id
+          AND public.can_access_company(auth.uid(), supplier_quotes.company_id, true)
+      )
       WHEN project_id IS NOT NULL THEN public.can_access_project(auth.uid(), project_id, true)
       ELSE public.can_create_company_in_workspace(auth.uid(), workspace_id)
     END
@@ -2322,7 +2370,7 @@ AS $$
 DECLARE
   v_uid uuid := auth.uid();
   v_identity record;
-  v_ws record;
+  v_ws public.workspaces%ROWTYPE;
   v_scope_mode text := 'scoped_companies';
   v_role text := 'pricing_engineer';
   v_can_create boolean := false;
@@ -2353,7 +2401,7 @@ BEGIN
 
   -- Priority 2: Active workspace_memberships (preferring all_companies)
   IF NOT FOUND THEN
-    SELECT w.*, wm.scope_mode AS m_scope, wm.workspace_role::text AS m_role
+    SELECT w.*
       INTO v_ws
       FROM private.workspace_memberships wm
       JOIN public.workspaces w ON w.id = wm.workspace_id
@@ -3003,6 +3051,10 @@ DECLARE
   v_uid uuid := auth.uid();
   v_ws_id uuid;
   v_company_id uuid;
+  v_explicit_resource_company_id uuid;
+  v_resolved_resource_company_id uuid;
+  v_explicit_quote_company_id uuid;
+  v_resolved_quote_company_id uuid;
   v_existing public.supplier_quotes%ROWTYPE;
   v_quote_id uuid;
   v_doc_id uuid;
@@ -3025,6 +3077,44 @@ BEGIN
     INTO v_ws_id, v_company_id
     FROM public.projects
    WHERE id = p_project_id;
+
+  v_explicit_resource_company_id := CASE
+    WHEN p_resource IS NOT NULL THEN NULLIF(p_resource->>'company_id', '')::uuid
+    ELSE NULL
+  END;
+  v_explicit_quote_company_id := NULLIF(p_quote->>'company_id', '')::uuid;
+
+  IF p_resource IS NOT NULL AND NULLIF(trim(p_resource->>'name_ar'), '') IS NOT NULL THEN
+    IF v_company_id IS NOT NULL AND v_explicit_resource_company_id IS NOT NULL AND v_explicit_resource_company_id <> v_company_id THEN
+      RAISE EXCEPTION 'CROSS_COMPANY_VIOLATION: Resource company_id (%) does not match project company_id (%).', v_explicit_resource_company_id, v_company_id
+        USING ERRCODE = '42501';
+    END IF;
+    v_resolved_resource_company_id := COALESCE(v_explicit_resource_company_id, v_company_id);
+    IF v_resolved_resource_company_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM public.companies c
+      WHERE c.id = v_resolved_resource_company_id
+        AND c.workspace_id = v_ws_id
+        AND public.can_access_company(v_uid, v_resolved_resource_company_id, true)
+    ) THEN
+      RAISE EXCEPTION 'CROSS_COMPANY_VIOLATION: Unauthorized or cross-workspace resource company_id (%).', v_resolved_resource_company_id
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF v_company_id IS NOT NULL AND v_explicit_quote_company_id IS NOT NULL AND v_explicit_quote_company_id <> v_company_id THEN
+    RAISE EXCEPTION 'CROSS_COMPANY_VIOLATION: Quote company_id (%) does not match project company_id (%).', v_explicit_quote_company_id, v_company_id
+      USING ERRCODE = '42501';
+  END IF;
+  v_resolved_quote_company_id := COALESCE(v_explicit_quote_company_id, v_company_id);
+  IF v_resolved_quote_company_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.companies c
+    WHERE c.id = v_resolved_quote_company_id
+      AND c.workspace_id = v_ws_id
+      AND public.can_access_company(v_uid, v_resolved_quote_company_id, true)
+  ) THEN
+    RAISE EXCEPTION 'CROSS_COMPANY_VIOLATION: Unauthorized or cross-workspace quote company_id (%).', v_resolved_quote_company_id
+      USING ERRCODE = '42501';
+  END IF;
 
   v_payload_hash := COALESCE(
     NULLIF(trim(p_quote->>'request_payload_hash'), ''),
@@ -3064,7 +3154,7 @@ BEGIN
       v_resource_id,
       v_uid,
       v_ws_id,
-      COALESCE(NULLIF(p_resource->>'company_id', '')::uuid, v_company_id),
+      v_resolved_resource_company_id,
       p_project_id,
       COALESCE(NULLIF(p_resource->>'type', ''), 'material')::public.resource_type,
       NULLIF(p_resource->>'division', ''),
@@ -3085,7 +3175,7 @@ BEGIN
   ) VALUES (
     v_quote_id,
     v_ws_id,
-    COALESCE(NULLIF(p_quote->>'company_id', '')::uuid, v_company_id),
+    v_resolved_quote_company_id,
     p_project_id,
     COALESCE(NULLIF(trim(p_quote->>'supplier_name'), ''), 'مورد غير مسمى'),
     NULLIF(trim(p_quote->>'quote_no'), ''),

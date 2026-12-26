@@ -303,41 +303,55 @@ function ResourcesPage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  if (!projectId) {
-    return (
-      <div className="p-6">
-        <div className="rounded-lg border border-dashed border-border bg-card p-10 text-center">
-          <FolderPlus className="mx-auto h-10 w-10 text-muted-foreground opacity-50" />
-          <h2 className="mt-3 text-lg font-semibold">{t("resources.selectProjectPrompt", "اختر مشروعاً")}</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {t("resources.selectProjectDesc", "عروض الأسعار خاصة بكل مشروع. اختر مشروعاً من القائمة الجانبية للبدء.")}
-          </p>
-          <Link to="/projects" className="mt-4 inline-block">
-            <Button>{t("boq.goToProjects", "الذهاب للمشاريع")}</Button>
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
   const { data: supplierQuotesMeta = [] } = useQuery({
-    queryKey: ["supplier_quotes_counts", projectId, effectiveCompanyId ?? "all"],
+    queryKey: ["supplier_quotes_counts", projectId, effectiveWorkspaceId ?? "auto", effectiveCompanyId ?? "all"],
     enabled: !!projectId,
     queryFn: async () => {
       try {
         let query = estimationClient
           .from("supplier_quotes")
-          .select("id, scope, company_id, archived_at")
-          .eq("project_id", projectId!);
+          .select("id, scope, company_id, workspace_id, project_id, status, validity_date, archived_at");
         if (effectiveCompanyId) {
           query = query.eq("company_id", effectiveCompanyId);
+        } else if (effectiveWorkspaceId) {
+          query = query.eq("workspace_id", effectiveWorkspaceId);
+        } else {
+          query = query.eq("project_id", projectId!);
         }
         const { data } = await query;
-        return (((data as Array<{ id: string; scope?: string | null; archived_at?: string | null }>) ?? [])).filter(
-          (q) => !q.archived_at,
+        return (((data as Array<Record<string, any>>) ?? [])).filter(
+          (q) => !q["archived_at"] && (!effectiveCompanyId || q["company_id"] === effectiveCompanyId),
         );
       } catch {
-        return [] as Array<{ id: string; scope?: string | null }>;
+        return [] as Array<Record<string, any>>;
+      }
+    },
+  });
+
+  const { data: companyQuoteItems = [] } = useQuery({
+    queryKey: [
+      "supplier_quote_items_tier",
+      projectId,
+      effectiveCompanyId ?? "all",
+      supplierQuotesMeta.map((q) => String(q["id"])).join(","),
+    ],
+    enabled: !!projectId && supplierQuotesMeta.length > 0,
+    queryFn: async () => {
+      try {
+        const quoteIds = supplierQuotesMeta.map((q) => String(q["id"]));
+        const query = estimationClient
+          .from("supplier_quote_items")
+          .select("id, quote_id, resource_id, specification, pricing_unit, unit_price, original_unit_price");
+        const { data } =
+          typeof (query as any).in === "function"
+            ? await (query as any).in("quote_id", quoteIds)
+            : await query;
+        const idSet = new Set(quoteIds);
+        return (((data as Array<Record<string, any>>) ?? [])).filter((qi) =>
+          idSet.has(String(qi["quote_id"])),
+        );
+      } catch {
+        return [] as Array<Record<string, any>>;
       }
     },
   });
@@ -358,6 +372,11 @@ function ResourcesPage() {
     },
   });
 
+  const projectSupplierQuotesCount = useMemo(
+    () => supplierQuotesMeta.filter((q) => q["project_id"] === projectId).length,
+    [supplierQuotesMeta, projectId],
+  );
+
   const countsByTab = useMemo((): Record<QuotationTab, number> => {
     const localEvidence = listAllPriceEvidence();
     const seenIds = new Set<string>(localEvidence.map((e) => e.id));
@@ -370,14 +389,14 @@ function ResourcesPage() {
 
     return {
       all: resources.length,
-      supplier_quotes: supplierQuotesMeta.length,
+      supplier_quotes: projectSupplierQuotesCount,
       price_evidence: combinedEvidence.length,
       by_project:
         combinedEvidence.filter((e) => e.scope === "project" || e.project_id === projectId).length +
-        supplierQuotesMeta.filter((q) => (q.scope ?? "project") === "project").length,
+        supplierQuotesMeta.filter((q) => q["project_id"] === projectId && (q["scope"] ?? "project") === "project").length,
       typical_assembly_offers:
         combinedEvidence.filter((e) => e.scope === "typical_assembly").length +
-        supplierQuotesMeta.filter((q) => q.scope === "typical_assembly").length,
+        supplierQuotesMeta.filter((q) => q["project_id"] === projectId && q["scope"] === "typical_assembly").length,
       material: resources.filter((r) => r.type === "material").length,
       labor: resources.filter((r) => r.type === "labor").length,
       equipment: resources.filter((r) => r.type === "equipment").length,
@@ -386,10 +405,27 @@ function ResourcesPage() {
         (r) => csiDivisionCode(r.division) === "01" || r.code?.startsWith("01-"),
       ).length,
     };
-  }, [resources, supplierQuotesMeta, dbEvidenceRows, projectId]);
+  }, [resources, supplierQuotesMeta, projectSupplierQuotesCount, dbEvidenceRows, projectId]);
 
   const currentTabConfig = TAB_CONFIG[tab];
   const dir = language === "en" ? "ltr" : "rtl";
+
+  if (!projectId) {
+    return (
+      <div className="p-6">
+        <div className="rounded-lg border border-dashed border-border bg-card p-10 text-center">
+          <FolderPlus className="mx-auto h-10 w-10 text-muted-foreground opacity-50" />
+          <h2 className="mt-3 text-lg font-semibold">{t("resources.selectProjectPrompt", "اختر مشروعاً")}</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {t("resources.selectProjectDesc", "عروض الأسعار خاصة بكل مشروع. اختر مشروعاً من القائمة الجانبية للبدء.")}
+          </p>
+          <Link to="/projects" className="mt-4 inline-block">
+            <Button>{t("boq.goToProjects", "الذهاب للمشاريع")}</Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="p-4 sm:p-6 space-y-6 overflow-x-hidden" dir={dir}>
@@ -574,6 +610,8 @@ function ResourcesPage() {
                               companyId: effectiveCompanyId,
                               workspaceId: effectiveWorkspaceId,
                               resources: resources as any[],
+                              supplierQuotes: supplierQuotesMeta,
+                              supplierQuoteItems: companyQuoteItems,
                             });
                             const badgeCls =
                               tier.tier === "company_custom"

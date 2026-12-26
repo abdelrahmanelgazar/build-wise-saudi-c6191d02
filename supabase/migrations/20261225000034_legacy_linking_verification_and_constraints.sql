@@ -16,7 +16,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
-  v_baseline record;
+  v_baseline public.legacy_migration_audit%ROWTYPE;
   v_total_projects integer := 0;
   v_linked_projects integer := 0;
   v_unlinked_projects integer := 0;

@@ -70,10 +70,10 @@ export function openNewCompanyCommand(opts: {
       to: "/companies",
       search: (prev) => {
         const next: Record<string, unknown> = { ...(prev ?? {}) };
-        delete next.edit;
-        delete next.editCompany;
-        delete next.newCompany;
-        next.new = "1";
+        delete next["edit"];
+        delete next["editCompany"];
+        delete next["newCompany"];
+        next["new"] = "1";
         return next;
       },
     });
@@ -92,15 +92,15 @@ export function openNewClientCommand(opts: {
       to: "/clients",
       search: (prev) => {
         const next: Record<string, unknown> = { ...(prev ?? {}) };
-        delete next.newCompany;
-        delete next.editCompany;
-        delete next.edit;
-        delete next.clientId;
-        next.new = "1";
+        delete next["newCompany"];
+        delete next["editCompany"];
+        delete next["edit"];
+        delete next["clientId"];
+        next["new"] = "1";
         if (opts.companyId) {
-          next.companyId = opts.companyId;
+          next["companyId"] = opts.companyId;
         } else {
-          delete next.companyId;
+          delete next["companyId"];
         }
         return next;
       },
@@ -124,19 +124,19 @@ export function openNewProjectCommand(opts: {
       to: "/projects",
       search: (prev) => {
         const next: Record<string, unknown> = { ...(prev ?? {}) };
-        delete next.edit;
-        delete next.newCompany;
-        delete next.needsLinking;
-        next.new = "1";
+        delete next["edit"];
+        delete next["newCompany"];
+        delete next["needsLinking"];
+        next["new"] = "1";
         if (opts.companyId) {
-          next.companyId = opts.companyId;
+          next["companyId"] = opts.companyId;
         } else {
-          delete next.companyId;
+          delete next["companyId"];
         }
         if (opts.clientId) {
-          next.clientId = opts.clientId;
+          next["clientId"] = opts.clientId;
         } else {
-          delete next.clientId;
+          delete next["clientId"];
         }
         return next;
       },

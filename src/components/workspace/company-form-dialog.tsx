@@ -118,7 +118,16 @@ export function CompanyFormDialog({
     },
     onSuccess: async (saved) => {
       toast.success(isEdit ? `تم تحديث بيانات شركة "${saved.name}"` : `تمت إضافة شركة "${saved.name}" بنجاح`);
+      qc.setQueriesData<CompanyRecord[]>(
+        { queryKey: ["authorized-companies"] },
+        (prev) => {
+          if (!prev) return [saved];
+          const exists = prev.some((c) => c.id === saved.id);
+          return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved];
+        },
+      );
       await Promise.all([
+        qc.invalidateQueries({ queryKey: ["active-workspace-context"] }),
         qc.invalidateQueries({ queryKey: ["companies"] }),
         qc.invalidateQueries({ queryKey: ["authorized-companies"] }),
         qc.invalidateQueries({ queryKey: ["projects"] }),

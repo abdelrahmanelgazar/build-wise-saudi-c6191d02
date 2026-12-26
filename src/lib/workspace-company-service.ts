@@ -1096,8 +1096,45 @@ export function resolveResourcePriceTier(
   params: ResolveResourcePriceTierParams,
 ): ResourcePriceResolution {
   const matchKey = buildResourceMatchKey(params.resource);
+  const resourceNameUnitKey = buildResourceMatchKey({
+    name_ar: params.resource.name_ar ?? params.resource.specification ?? null,
+    unit: params.resource.unit ?? params.resource.pricing_unit ?? null,
+  });
+  const hasNonEmptyNameUnit = resourceNameUnitKey !== "nu:|";
   const resourceId = params.resource.id ?? null;
   const frozen = isRevisionFrozen(params.projectBoqRevisionState);
+
+  const matchesCandidate = (
+    candidate: Record<string, any>,
+    opts?: { allowNameUnitFallbackWhenCoded?: boolean },
+  ): boolean => {
+    const candKey = buildResourceMatchKey({
+      resource_code: candidate["resource_code"] ?? null,
+      code: candidate["code"] ?? null,
+      name_ar: candidate["name_ar"] ?? candidate["description_ar"] ?? candidate["specification"] ?? null,
+      unit: candidate["unit"] ?? candidate["pricing_unit"] ?? candidate["base_unit"] ?? null,
+    });
+    if (candKey === matchKey) return true;
+    if (!hasNonEmptyNameUnit) return false;
+    const candidateHasExplicitCode = Boolean(
+      normalizeTextKey(candidate["resource_code"]) || normalizeTextKey(candidate["code"]),
+    );
+    const resourceHasExplicitCode = Boolean(
+      normalizeTextKey(params.resource.resource_code) || normalizeTextKey(params.resource.code),
+    );
+    if (
+      !opts?.allowNameUnitFallbackWhenCoded &&
+      candidateHasExplicitCode &&
+      resourceHasExplicitCode
+    ) {
+      return false;
+    }
+    const candNuKey = buildResourceMatchKey({
+      name_ar: candidate["name_ar"] ?? candidate["description_ar"] ?? candidate["specification"] ?? null,
+      unit: candidate["unit"] ?? candidate["pricing_unit"] ?? candidate["base_unit"] ?? null,
+    });
+    return candNuKey === resourceNameUnitKey;
+  };
 
   // Tier 1: Frozen revision snapshot or active project rate
   if (frozen) {
@@ -1117,13 +1154,10 @@ export function resolveResourcePriceTier(
   const projectPaMatch = (params.paItems ?? []).find((pa) => {
     if (params.projectId && pa["project_id"] && pa["project_id"] !== params.projectId) return false;
     const idMatch = Boolean(resourceId && pa["resource_id"] === resourceId);
-    const keyMatch = buildResourceMatchKey({
-      resource_code: pa["resource_code"] ?? null,
-      code: pa["code"] ?? null,
-      name_ar: pa["description_ar"] ?? pa["name_ar"] ?? null,
-      unit: pa["unit"] ?? null,
-    }) === matchKey;
-    return (idMatch || keyMatch) && positivePriceOrNull(pa["unit_price"]) !== null;
+    return (
+      (idMatch || matchesCandidate(pa, { allowNameUnitFallbackWhenCoded: true })) &&
+      positivePriceOrNull(pa["unit_price"]) !== null
+    );
   });
 
   if (projectPaMatch) {
@@ -1143,8 +1177,7 @@ export function resolveResourcePriceTier(
       if (r["archived_at"]) return false;
       if (r["project_id"] !== params.projectId) return false;
       const idMatch = Boolean(resourceId && r["id"] === resourceId);
-      const keyMatch = buildResourceMatchKey(r) === matchKey;
-      return (idMatch || keyMatch) && positivePriceOrNull(r["unit_price"]) !== null;
+      return (idMatch || matchesCandidate(r)) && positivePriceOrNull(r["unit_price"]) !== null;
     });
     if (projResMatch) {
       return {
@@ -1170,6 +1203,16 @@ export function resolveResourcePriceTier(
         sourceRecordId: resourceId,
       };
     }
+    // Frozen revisions MUST NEVER pull live Tier 2 / Tier 3 catalog rates when frozen rate is unset.
+    return {
+      unitPrice: null,
+      tier: "needs_pricing",
+      sourceLabelAr: "بحاجة إلى تسعير",
+      sourceLabelEn: "Needs Pricing",
+      matchKey,
+      sourceRecordId: null,
+      warning: "بحاجة إلى تسعير — المراجعة المعتمدة مجمدة ولا يوجد سعر معتمد مسجل لها",
+    };
   }
 
   // Tier 2: Company custom resource or active non-expired company supplier quote
@@ -1178,8 +1221,7 @@ export function resolveResourcePriceTier(
       if (r["archived_at"]) return false;
       if (r["company_id"] !== params.companyId || r["project_id"] != null) return false;
       const idMatch = Boolean(resourceId && r["id"] === resourceId);
-      const keyMatch = buildResourceMatchKey(r) === matchKey;
-      return (idMatch || keyMatch) && positivePriceOrNull(r["unit_price"]) !== null;
+      return (idMatch || matchesCandidate(r)) && positivePriceOrNull(r["unit_price"]) !== null;
     });
     if (companyResMatch) {
       return {
@@ -1207,18 +1249,19 @@ export function resolveResourcePriceTier(
       const quoteItemMatch = (params.supplierQuoteItems ?? []).find((qi) => {
         if (!activeQuoteIds.has(String(qi["quote_id"]))) return false;
         const idMatch = Boolean(resourceId && qi["resource_id"] === resourceId);
-        const keyMatch = buildResourceMatchKey({
-          name_ar: qi["specification"] ?? null,
-          unit: qi["pricing_unit"] ?? qi["base_unit"] ?? null,
-        }) === matchKey;
-        const price = positivePriceOrNull(qi["unit_price"] ?? qi["original_unit_price"]);
-        return (idMatch || keyMatch) && price !== null;
+        const price =
+          positivePriceOrNull(qi["unit_price"]) ??
+          positivePriceOrNull(qi["original_unit_price"]);
+        return (
+          (idMatch || matchesCandidate(qi, { allowNameUnitFallbackWhenCoded: true })) &&
+          price !== null
+        );
       });
       if (quoteItemMatch) {
         return {
-          unitPrice: positivePriceOrNull(
-            quoteItemMatch["unit_price"] ?? quoteItemMatch["original_unit_price"],
-          ),
+          unitPrice:
+            positivePriceOrNull(quoteItemMatch["unit_price"]) ??
+            positivePriceOrNull(quoteItemMatch["original_unit_price"]),
           tier: "company_custom",
           sourceLabelAr: "مخصص للشركة (عرض مورد)",
           sourceLabelEn: "Company Custom (Supplier Quote)",
@@ -1236,8 +1279,7 @@ export function resolveResourcePriceTier(
       if (r["workspace_id"] !== params.workspaceId) return false;
       if (r["company_id"] != null || r["project_id"] != null) return false;
       const idMatch = Boolean(resourceId && r["id"] === resourceId);
-      const keyMatch = buildResourceMatchKey(r) === matchKey;
-      return (idMatch || keyMatch) && positivePriceOrNull(r["unit_price"]) !== null;
+      return (idMatch || matchesCandidate(r)) && positivePriceOrNull(r["unit_price"]) !== null;
     });
     if (wsResMatch) {
       return {

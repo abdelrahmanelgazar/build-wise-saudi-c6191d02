@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -52,6 +52,7 @@ export interface NewClientDialogProps {
   defaultCompanyId?: string | null;
   workspaceId?: string;
   onSuccess?: (client: Client, link?: CompanyClientLinkRecord) => void;
+  onCompanyCreated?: (company: CompanyRecord) => void;
   trigger?: React.ReactNode;
 }
 
@@ -85,6 +86,7 @@ export function NewClientDialog({
   defaultCompanyId,
   workspaceId: propWorkspaceId,
   onSuccess,
+  onCompanyCreated,
   trigger,
 }: NewClientDialogProps) {
   const qc = useQueryClient();
@@ -107,13 +109,21 @@ export function NewClientDialog({
 
   const [form, setForm] = useState<ClientDraftState>(EMPTY_CLIENT_DRAFT);
   const [duplicateMatches, setDuplicateMatches] = useState<WorkspaceClientMatch[]>([]);
+  const prevOpenRef = useRef<boolean>(false);
 
-  // Sync defaultCompanyId / activeCompanyId when dialog opens if not already picked
+  // Sync defaultCompanyId / activeCompanyId cleanly on open and reset on close
   useEffect(() => {
-    if (!open) return;
-    const preferred = defaultCompanyId ?? activeCompanyId ?? "";
-    if (preferred) {
-      setCompanyId((prev) => prev || preferred);
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = open;
+
+    if (open && !wasOpen) {
+      const preferred = defaultCompanyId ?? activeCompanyId ?? "";
+      setCompanyId(preferred);
+      setDuplicateMatches([]);
+    } else if (!open && wasOpen) {
+      setCompanyId("");
+      setCompanySearch("");
+      setDuplicateMatches([]);
     }
   }, [open, defaultCompanyId, activeCompanyId]);
 
@@ -131,7 +141,7 @@ export function NewClientDialog({
     queryFn: () =>
       listAuthorizedCompanies({
         ...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {}),
-        ...(workspaceCtx?.allowedCompanyIds
+        ...(workspaceCtx?.scopeMode === "scoped_companies" && workspaceCtx.allowedCompanyIds
           ? { allowedCompanyIds: workspaceCtx.allowedCompanyIds }
           : {}),
       }),
@@ -526,8 +536,12 @@ export function NewClientDialog({
         mode="create"
         {...(resolvedWorkspaceId ? { workspaceId: resolvedWorkspaceId } : {})}
         onSaved={(newCompany) => {
-          setExtraCompanies((prev) => [...prev, newCompany]);
+          setExtraCompanies((prev) => [
+            ...prev.filter((c) => c.id !== newCompany.id),
+            newCompany,
+          ]);
           setCompanyId(newCompany.id);
+          onCompanyCreated?.(newCompany);
           void checkDuplicates(form.name, newCompany.id);
         }}
       />

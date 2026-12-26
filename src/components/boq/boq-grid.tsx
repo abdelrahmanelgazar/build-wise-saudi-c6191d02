@@ -58,6 +58,18 @@ const DEFAULT_FIELD_WIDTHS: Record<FieldKey, number> = {
   note: 180,
 };
 
+export interface BoqGridProps {
+  flatRows: { node: TreeNode; depth: number }[];
+  expanded: Set<string>;
+  onToggle: (id: string) => void;
+  onDelete: (n: TreeNode) => void;
+  extraHeaders: RawHeader[];
+  projectId: string;
+  grandTotal?: number;
+  onDeleteColumn?: (field: string) => void;
+  isFrozen?: boolean;
+}
+
 export function BoqGrid({
   flatRows,
   expanded,
@@ -67,16 +79,8 @@ export function BoqGrid({
   projectId,
   grandTotal,
   onDeleteColumn,
-}: {
-  flatRows: { node: TreeNode; depth: number }[];
-  expanded: Set<string>;
-  onToggle: (id: string) => void;
-  onDelete: (n: TreeNode) => void;
-  extraHeaders: RawHeader[];
-  projectId: string;
-  grandTotal?: number;
-  onDeleteColumn?: (field: string) => void;
-}) {
+  isFrozen = false,
+}: BoqGridProps) {
   const qc = useQueryClient();
   const { t, language, direction } = useLanguage();
   const storageKey = `boq-grid:${projectId}`;
@@ -186,6 +190,9 @@ export function BoqGrid({
 
   const updateMut = useMutation({
     mutationFn: async (vars: { id: string; patch: Partial<BoqRow> }) => {
+      if (isFrozen) {
+        throw new Error("الإصدار المعتمد مجمّد ولا يمكن تعديله.");
+      }
       const { error } = await estimationClient.from("boq_items").update(vars.patch).eq("id", vars.id);
       if (error) throw error;
     },
@@ -280,9 +287,16 @@ export function BoqGrid({
                     baseClass={baseClass}
                     styleAttr={styleAttr}
                     isOpen={isOpen}
+                    isFrozen={isFrozen}
                     onToggle={onToggle}
-                    onDelete={onDelete}
-                    onPatch={(patch) => updateMut.mutate({ id: node.id, patch })}
+                    onDelete={(n) => {
+                      if (isFrozen) return;
+                      onDelete(n);
+                    }}
+                    onPatch={(patch) => {
+                      if (isFrozen) return;
+                      updateMut.mutate({ id: node.id, patch });
+                    }}
                     language={language}
                     direction={direction}
                   />
@@ -329,6 +343,7 @@ function CellRenderer({
   baseClass,
   styleAttr,
   isOpen,
+  isFrozen,
   onToggle,
   onDelete,
   onPatch,
@@ -343,6 +358,7 @@ function CellRenderer({
   baseClass: string;
   styleAttr: React.CSSProperties;
   isOpen: boolean;
+  isFrozen: boolean;
   onToggle: (id: string) => void;
   onDelete: (n: TreeNode) => void;
   onPatch: (patch: Partial<BoqRow>) => void;
@@ -355,8 +371,12 @@ function CellRenderer({
         <Button
           size="icon"
           variant="ghost"
-          className="h-6 w-6 text-muted-foreground hover:text-destructive"
-          onClick={() => onDelete(node)}
+          disabled={isFrozen}
+          className="h-6 w-6 text-muted-foreground hover:text-destructive disabled:opacity-40"
+          onClick={() => {
+            if (isFrozen) return;
+            onDelete(node);
+          }}
         >
           <Trash2 className="h-3 w-3" />
         </Button>
@@ -398,7 +418,9 @@ function CellRenderer({
           className={baseClass}
           style={styleAttr}
           value={noteVal}
+          disabled={isFrozen}
           onSave={(v) => {
+            if (isFrozen) return;
             const nextStyles = { ...styles, note: v };
             onPatch({ note: v, cell_styles: nextStyles as unknown as never });
           }}
@@ -444,7 +466,9 @@ function CellRenderer({
               className="flex-1 min-w-0"
               style={{}}
               value={displayDesc}
+              disabled={isFrozen}
               onSave={(v) => {
+                if (isFrozen) return;
                 if (isEn) {
                   onPatch({ description_en: v });
                 } else {
@@ -464,11 +488,17 @@ function CellRenderer({
                 )}
               </div>
             </EditableCell>
-            <FormatPopover
-              styles={styles}
-              colKey={col.key}
-              onChange={(next) => onPatch({ cell_styles: next as unknown as never })}
-            />
+            {!isFrozen && (
+              <FormatPopover
+                styles={styles}
+                colKey={col.key}
+                disabled={isFrozen}
+                onChange={(next) => {
+                  if (isFrozen) return;
+                  onPatch({ cell_styles: next as unknown as never });
+                }}
+              />
+            )}
           </div>
         </div>
       );
@@ -479,7 +509,11 @@ function CellRenderer({
           className={baseClass}
           style={styleAttr}
           value={node.unit ?? ""}
-          onSave={(v) => onPatch({ unit: v || null })}
+          disabled={isFrozen}
+          onSave={(v) => {
+            if (isFrozen) return;
+            onPatch({ unit: v || null });
+          }}
         >
           <span className="text-muted-foreground">{node.unit ?? "—"}</span>
         </EditableCell>
@@ -490,7 +524,11 @@ function CellRenderer({
           className={baseClass}
           style={styleAttr}
           value={String(node.quantity ?? "")}
-          onSave={(v) => onPatch({ quantity: Number(v) || 0 })}
+          disabled={isFrozen}
+          onSave={(v) => {
+            if (isFrozen) return;
+            onPatch({ quantity: Number(v) || 0 });
+          }}
           fixedLtr
         >
           <span>{node.is_group ? "—" : fmtNumber(node.quantity, 2)}</span>
@@ -560,6 +598,7 @@ function EditableCell({
   className,
   style,
   fixedLtr = false,
+  disabled = false,
 }: {
   value: string;
   onSave: (v: string) => void;
@@ -567,15 +606,19 @@ function EditableCell({
   className?: string;
   style?: React.CSSProperties;
   fixedLtr?: boolean;
+  disabled?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const { direction: appDir } = useLanguage();
   useEffect(() => setDraft(value), [value]);
+  useEffect(() => {
+    if (disabled && editing) setEditing(false);
+  }, [disabled, editing]);
 
   const cellDir = fixedLtr ? "ltr" : getTextDirection(draft, appDir) ?? appDir;
 
-  if (editing) {
+  if (editing && !disabled) {
     return (
       <div className={className} style={style}>
         <textarea
@@ -585,7 +628,7 @@ function EditableCell({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => {
             setEditing(false);
-            if (draft !== value) onSave(draft);
+            if (!disabled && draft !== value) onSave(draft);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -608,14 +651,16 @@ function EditableCell({
   }
   return (
     <div
-      className={cn(className, "cursor-text")}
+      className={cn(className, disabled ? "cursor-default" : "cursor-text")}
       style={{
         ...style,
         direction: cellDir,
         textAlign: cellDir === "rtl" ? "right" : cellDir === "ltr" ? "left" : undefined,
       }}
-      onDoubleClick={() => setEditing(true)}
-      title="انقر مرّتين للتحرير | Double-click to edit"
+      onDoubleClick={() => {
+        if (!disabled) setEditing(true);
+      }}
+      title={disabled ? undefined : "انقر مرّتين للتحرير | Double-click to edit"}
     >
       {children}
     </div>
@@ -626,16 +671,20 @@ function FormatPopover({
   styles,
   colKey,
   onChange,
+  disabled = false,
 }: {
   styles: CellStyles;
   colKey: string;
   onChange: (next: CellStyles) => void;
+  disabled?: boolean;
 }) {
   const cur = styles[colKey] ?? {};
   const set = (patch: Partial<CellStyles[string]>) => {
+    if (disabled) return;
     const next = { ...styles, [colKey]: { ...cur, ...patch } };
     onChange(next);
   };
+  if (disabled) return null;
   return (
     <Popover>
       <PopoverTrigger asChild>
