@@ -16,6 +16,8 @@ export * from "./engine/diffEngine";
 export * from "./engine/threeWay";
 export * from "./engine/multiFileCompare";
 export * from "./engine/workbookMetadataDiff";
+export * from "./engine/alignmentIndex";
+export * from "./engine/changeSet";
 export * from "./domain/boqClassifier";
 export * from "./domain/financialImpact";
 export * from "./domain/transferPolicy";

@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { FileDropZone } from "@/components/ui/file-drop-zone";
+import { ExcelCompareWorkspace } from "@/components/boq-compare/excel-workspace";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -142,7 +143,7 @@ function UnifiedCompareCenterPage() {
   const [keyColRight, setKeyColRight] = useState(0);
   const [result, setResult] = useState<CompareResult | null>(null);
   const [comparing, setComparing] = useState(false);
-  const [viewLayout, setViewLayout] = useState<"side_by_side" | "unified">("side_by_side");
+  const [viewLayout, setViewLayout] = useState<"excel_v3" | "side_by_side" | "unified">("excel_v3");
   const [statusFilter, setStatusFilter] = useState<DiffGroup["status"] | "all" | "diffs_only">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
@@ -1012,9 +1013,12 @@ function UnifiedCompareCenterPage() {
 
               {/* Toolbar: View Toggle & Search */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button size="sm" variant={viewLayout === "excel_v3" ? "default" : "outline"} className="h-7 text-[11px]" onClick={() => setViewLayout("excel_v3")}>
+                    <FileSpreadsheet className="h-3.5 w-3.5 ms-1" />مصنفات Excel التفاعلية (V3.0)
+                  </Button>
                   <Button size="sm" variant={viewLayout === "side_by_side" ? "default" : "outline"} className="h-7 text-[11px]" onClick={() => setViewLayout("side_by_side")}>
-                    <Columns2 className="h-3.5 w-3.5 ms-1" />متجاور
+                    <Columns2 className="h-3.5 w-3.5 ms-1" />متجاور (ملخص)
                   </Button>
                   <Button size="sm" variant={viewLayout === "unified" ? "default" : "outline"} className="h-7 text-[11px]" onClick={() => setViewLayout("unified")}>
                     <Rows3 className="h-3.5 w-3.5 ms-1" />موحد
@@ -1031,6 +1035,18 @@ function UnifiedCompareCenterPage() {
                 </div>
               </div>
 
+              {viewLayout === "excel_v3" ? (
+                <ExcelCompareWorkspace
+                  leftWorkbook={leftWb}
+                  rightWorkbook={rightWb}
+                  leftSheetName={leftSheetName}
+                  rightSheetName={rightSheetName}
+                  compareResult={result}
+                  onSelectLeftSheet={setLeftSheetName}
+                  onSelectRightSheet={setRightSheetName}
+                />
+              ) : (
+              <>
               {/* Diff Grid */}
               <Card className="overflow-hidden">
                 <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -1155,6 +1171,8 @@ function UnifiedCompareCenterPage() {
                   </CardContent>
                 </Card>
               ) : null}
+              </>
+              )}
 
               {/* Workbook Metadata Diffs (Comments / Defined Names / Formats / VBA) */}
               {metadataDiffs.length > 0 ? (
