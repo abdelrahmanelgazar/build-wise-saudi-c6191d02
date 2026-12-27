@@ -35,6 +35,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { ExcelCompareWorkspace } from "@/components/boq-compare/excel-workspace";
+import { computeBufferSha256 } from "@/modules/boq-compare/engine/changeSet";
+import type { ColumnMappingEntry } from "@/modules/boq-compare/types/config";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -138,6 +140,9 @@ function UnifiedCompareCenterPage() {
   const [rightRawBuffer, setRightRawBuffer] = useState<ArrayBuffer | null>(null);
   const [leftRawSourceName, setLeftRawSourceName] = useState<string | null>(null);
   const [rightRawSourceName, setRightRawSourceName] = useState<string | null>(null);
+  const [leftRawSha256, setLeftRawSha256] = useState<string | null>(null);
+  const [rightRawSha256, setRightRawSha256] = useState<string | null>(null);
+  const [activeColumnMappings, setActiveColumnMappings] = useState<ColumnMappingEntry[]>([]);
   const [leftMeta, setLeftMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [rightMeta, setRightMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [leftSheetName, setLeftSheetName] = useState("");
@@ -292,23 +297,27 @@ function UnifiedCompareCenterPage() {
       let wb: CanonicalWorkbook;
       let meta: WorkbookMetadataSnapshot | null = null;
       let rawBuf: ArrayBuffer | null = null;
+      let sha256: string | null = null;
       if (lower.endsWith(".xml") || lower.endsWith(".txt")) {
         wb = parseTextOrXmlToWorkbook({ text: await file.text(), fileName: file.name });
       } else {
         rawBuf = await file.arrayBuffer();
-        wb = parseWorkbookArrayBuffer({ buffer: rawBuf, fileName: file.name });
+        sha256 = await computeBufferSha256(rawBuf.slice(0));
+        wb = parseWorkbookArrayBuffer({ buffer: rawBuf, fileName: file.name, sha256 });
         meta = extractWorkbookMetadataFromBuffer({ buffer: rawBuf, fileName: file.name });
       }
       if (side === "left") {
         setLeftWb(wb);
         setLeftRawBuffer(rawBuf ? rawBuf.slice(0) : null);
         setLeftRawSourceName(rawBuf ? file.name : null);
+        setLeftRawSha256(sha256);
         setLeftMeta(meta);
         setLeftSheetName(wb.sheets[0]?.name ?? "");
       } else {
         setRightWb(wb);
         setRightRawBuffer(rawBuf ? rawBuf.slice(0) : null);
         setRightRawSourceName(rawBuf ? file.name : null);
+        setRightRawSha256(sha256);
         setRightMeta(meta);
         setRightSheetName(wb.sheets[0]?.name ?? "");
       }
@@ -333,12 +342,14 @@ function UnifiedCompareCenterPage() {
       setLeftWb(wb);
       setLeftRawBuffer(null);
       setLeftRawSourceName(null);
+      setLeftRawSha256(null);
       setLeftMeta(null);
       setLeftSheetName(wb.sheets[0]?.name ?? "");
     } else {
       setRightWb(wb);
       setRightRawBuffer(null);
       setRightRawSourceName(null);
+      setRightRawSha256(null);
       setRightMeta(null);
       setRightSheetName(wb.sheets[0]?.name ?? "");
     }
@@ -392,6 +403,8 @@ function UnifiedCompareCenterPage() {
     setRightRawBuffer(null);
     setLeftRawSourceName(null);
     setRightRawSourceName(null);
+    setLeftRawSha256(null);
+    setRightRawSha256(null);
     setLeftMeta(null);
     setRightMeta(null);
     setLeftSheetName(lw.sheets[0]?.name ?? "");
@@ -408,6 +421,7 @@ function UnifiedCompareCenterPage() {
     setComparing(true);
     try {
       const mappings = autoMapColumns(leftSheet, rightSheet);
+      setActiveColumnMappings(mappings);
       const config: CompareConfig = {
         ...DEFAULT_COMPARE_CONFIG,
         mode: mode === "multi_file" ? "file_vs_file" : mode,
@@ -470,6 +484,7 @@ function UnifiedCompareCenterPage() {
     const tmpWb = leftWb;
     const tmpBuf = leftRawBuffer;
     const tmpBufName = leftRawSourceName;
+    const tmpSha = leftRawSha256;
     const tmpSh = leftSheetName;
     const tmpKeys = keyColsLeft;
     setLeftWb(rightWb);
@@ -478,6 +493,8 @@ function UnifiedCompareCenterPage() {
     setRightRawBuffer(tmpBuf);
     setLeftRawSourceName(rightRawSourceName);
     setRightRawSourceName(tmpBufName);
+    setLeftRawSha256(rightRawSha256);
+    setRightRawSha256(tmpSha);
     setLeftSheetName(rightSheetName);
     setRightSheetName(tmpSh);
     setKeyColsLeft(keyColsRight);
@@ -1118,6 +1135,8 @@ function UnifiedCompareCenterPage() {
                   compareResult={result}
                   leftRawBuffer={leftRawBuffer}
                   leftRawSourceName={leftRawSourceName}
+                  leftRawSha256={leftRawSha256}
+                  columnMappings={activeColumnMappings}
                   onSelectLeftSheet={(name) => {
                     if (name !== leftSheetName) {
                       setLeftSheetName(name);

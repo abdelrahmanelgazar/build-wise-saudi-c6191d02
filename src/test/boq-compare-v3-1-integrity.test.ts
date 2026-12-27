@@ -5,6 +5,7 @@ import { buildAlignmentIndex } from "../modules/boq-compare/engine/alignmentInde
 import {
   applyMergeDecision,
   buildMergedXlsxBuffer,
+  computeBufferSha256,
   createEmptyChangeSet,
 } from "../modules/boq-compare/engine/changeSet";
 import { runCompareEngine } from "../modules/boq-compare/engine/diffEngine";
@@ -653,5 +654,182 @@ describe("Compare Center V3.1.1 — End-to-End XLSX Data Integrity Suite", () =>
       unresolvedConflictIds: ["c-1", "c-2"],
     });
     expect(out.byteLength).toBeGreaterThan(0);
+  });
+
+  it("13. V3.1.2 P0.1: Adds row with DIFFERENT column order using ColumnMapping (002 | Steel | 25)", async () => {
+    // Original: Item Code | Description | Quantity
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]);
+    lw.addRow(["001", "Concrete", 10]);
+
+    // Addendum: Quantity | Item Code | Description
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Quantity", "Item Code", "Description"]);
+    rw.addRow([10, "001", "Concrete"]);
+    rw.addRow([25, "002", "Steel"]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "Orig.xlsx", rBuf, "Add.xlsx", "BOQ");
+    const mappings = autoMapColumns(leftSheet, rightSheet);
+
+    const addDiff = alignment.diffItems.find((d) => d.visualKind === "added")!;
+    expect(addDiff).toBeDefined();
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: addDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[addDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+      columnMappings: mappings,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    expect(ws.getCell("A2").value).toBe("001");
+    expect(ws.getCell("B2").value).toBe("Concrete");
+    expect(ws.getCell("C2").value).toBe(10);
+    // CRITICAL REVIEWER ASSERTION:
+    expect(ws.getCell("A3").value).toBe("002");
+    expect(ws.getCell("B3").value).toBe("Steel");
+    expect(ws.getCell("C3").value).toBe(25);
+  });
+
+  it("14. V3.1.2 P0.2: Recalculates SUM(C2:C4) cached result from 60 -> 65 and sets fullCalcOnLoad", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["001", "Concrete", 10]);                 // R2
+    lw.addRow(["002", "Steel", 20]);                    // R3
+    lw.addRow(["003", "Brick", 30]);                    // R4
+    lw.addRow(["Total", "", { formula: "SUM(C2:C4)", result: 60 }]); // R5
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["001", "Concrete", 15]);
+    rw.addRow(["002", "Steel", 20]);
+    rw.addRow(["003", "Brick", 30]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C2")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 15,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    expect(ws.getCell("C2").value).toBe(15);
+    const totalCell = ws.getCell("C5").value as { formula: string; result?: number };
+    expect(totalCell.formula).toBe("SUM(C2:C4)");
+    expect(totalCell.result).toBe(65);
+    // Verify OOXML xl/workbook.xml actually carries fullCalcOnLoad="1" (ExcelJS skips hydrating it on load)
+    const JSZip = (await import("jszip")).default;
+    const zip = await JSZip.loadAsync(merged);
+    const workbookXml = await zip.file("xl/workbook.xml")!.async("string");
+    expect(workbookXml).toMatch(/<calcPr[^>]*fullCalcOnLoad="1"/);
+  });
+
+  it("15. V3.1.2 P0.2/P0.3: Recalculates AVERAGE/ROUND/multi-range SUM and strips stale cache on unsupported formulas", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["001", "A", 10]);                        // R2
+    lw.addRow(["002", "B", 20]);                        // R3
+    lw.addRow(["AVG", "", { formula: "AVERAGE($C$2:$C$3)", result: 15 }]); // R4
+    lw.addRow(["MULTI", "", { formula: "SUM(C2:C2,C3:C3)", result: 30 }]); // R5
+    lw.addRow(["RND", "", { formula: "ROUND(C2/3, 2)", result: 3.33 }]);   // R6
+    lw.addRow(["XSHEET", "", { formula: "OtherSheet!A1", result: 999 }]);  // R7
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["001", "A", 30]);
+    rw.addRow(["002", "B", 20]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C2")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 30,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    expect((ws.getCell("C4").value as { result?: number }).result).toBe(25); // (30+20)/2
+    expect((ws.getCell("C5").value as { result?: number }).result).toBe(50); // 30+20
+    expect((ws.getCell("C6").value as { result?: number }).result).toBe(10); // ROUND(30/3, 2)
+    // Unsupported cross-sheet formula MUST NOT keep stale cached result 999!
+    expect((ws.getCell("C7").value as { result?: number }).result).toBeUndefined();
+  });
+
+  it("16. V3.1.2 P0.4: Rejects two different files sharing the exact same filename via SHA-256 fingerprint", async () => {
+    const wbA = new ExcelJS.Workbook();
+    wbA.addWorksheet("BOQ").addRow(["Item Code", "Quantity"]);
+    const bufA = await toArrayBuffer(wbA);
+    const shaA = await computeBufferSha256(bufA);
+
+    const wbB = new ExcelJS.Workbook();
+    const wsB = wbB.addWorksheet("BOQ");
+    wsB.addRow(["Item Code", "Quantity"]);
+    wsB.addRow(["DIFFERENT", 999]);
+    const bufB = await toArrayBuffer(wbB);
+    const shaB = await computeBufferSha256(bufB);
+
+    expect(shaA).not.toBe(shaB);
+
+    const sheet = makeSimpleWorkbook("BOQ.xlsx", "BOQ", ["Item Code", "Quantity"], [["1", 10]]).sheets[0]!;
+    await expect(
+      buildMergedXlsxBuffer(sheet, sheet, createEmptyChangeSet(), {
+        originalWorkbookBuffer: bufB,
+        expectedWorkbookFileName: "BOQ.xlsx",
+        sourceWorkbookFileName: "BOQ.xlsx",
+        expectedWorkbookSha256: shaA,
+        sourceWorkbookSha256: shaB,
+      }),
+    ).rejects.toThrow(/SHA-256/);
   });
 });

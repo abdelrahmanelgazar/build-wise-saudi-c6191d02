@@ -30,6 +30,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { CanonicalCell, CanonicalSheet, CanonicalWorkbook } from "@/modules/boq-compare/types/canonical";
 import type { CompareResult } from "@/modules/boq-compare/types/diff";
+import type { ColumnMappingEntry } from "@/modules/boq-compare/types/config";
 import {
   buildAlignmentIndex,
   colIndexToLetter,
@@ -92,6 +93,10 @@ export interface ExcelCompareWorkspaceProps {
   leftRawBuffer?: ArrayBuffer | null;
   /** Exact fileName of the workbook from which `leftRawBuffer` was read (guards against stale buffers). */
   leftRawSourceName?: string | null;
+  /** SHA-256 content fingerprint of `leftRawBuffer` (detects two different files with same name). */
+  leftRawSha256?: string | null;
+  /** Explicit column mapping between left and right sheets for column-order-invariant row inserts. */
+  columnMappings?: ColumnMappingEntry[] | undefined;
   onSelectLeftSheet?: (sheetName: string) => void;
   onSelectRightSheet?: (sheetName: string) => void;
 }
@@ -104,6 +109,8 @@ export function ExcelCompareWorkspace({
   compareResult,
   leftRawBuffer = null,
   leftRawSourceName = null,
+  leftRawSha256 = null,
+  columnMappings,
   onSelectLeftSheet,
   onSelectRightSheet,
 }: ExcelCompareWorkspaceProps) {
@@ -404,6 +411,9 @@ export function ExcelCompareWorkspace({
         originalWorkbookBuffer: leftRawBuffer,
         expectedWorkbookFileName: leftWorkbook?.fileName ?? null,
         sourceWorkbookFileName: leftRawSourceName,
+        expectedWorkbookSha256: leftWorkbook?.sha256 ?? null,
+        sourceWorkbookSha256: leftRawSha256,
+        columnMappings,
         unresolvedConflictIds,
       });
       downloadMergedWorkbook(buf, `Taqdiri-Merged-${leftSheet.name}.xlsx`);
