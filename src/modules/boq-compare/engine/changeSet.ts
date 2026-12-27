@@ -1,5 +1,11 @@
 import type { CanonicalRow, CanonicalSheet } from "../types/canonical";
 import type { ColumnMappingEntry } from "../types/config";
+import {
+  translateFormulaForColumnMapping,
+  translateFormulaForRowDelete,
+  translateFormulaForRowInsert,
+} from "./formulaReferenceTranslator";
+import { recalculateWorksheetWithGraph } from "./formulaDependencyGraph";
 
 export type MergeDecisionAction = "accept_right" | "keep_left" | "delete_row" | "reject";
 
@@ -105,7 +111,6 @@ function toExcelJsValue(
 ): ExcelCellWriteValue {
   if (formula) {
     const clean = formula.replace(/^=/, "");
-    // Never carry forward a potentially stale cached result for formulas when copying
     return { formula: clean };
   }
   return value ?? null;
@@ -125,27 +130,39 @@ function isExcelRowTotal(row: { getCell: (c: number) => { value: unknown } }, co
 }
 
 /**
- * Maps an added row's cells from RIGHT workbook coordinates into LEFT workbook coordinates
- * using explicit `ColumnMapping[]`. Unmapped columns are NEVER copied blindly.
+ * Maps an added row's cells AND translates any formulas from RIGHT workbook coordinates
+ * into LEFT workbook coordinates using explicit `ColumnMappingEntry[]`.
  */
 function mapAddedRowValues(
   rRow: CanonicalRow,
   maxCols: number,
+  targetRowNo: number,
   columnMappings?: ColumnMappingEntry[] | undefined,
 ): ExcelCellWriteValue[] {
+  const sourceRowNo = rRow.sourceRowIndex + 1;
   const vals: ExcelCellWriteValue[] = Array.from({ length: maxCols }, () => null);
+
   if (columnMappings && columnMappings.length > 0) {
     for (const mapping of columnMappings) {
       if (mapping.leftColIndex === null || mapping.rightColIndex === null) continue;
       if (mapping.leftColIndex < 0 || mapping.leftColIndex >= maxCols) continue;
       const cell = rRow.cells[mapping.rightColIndex];
-      vals[mapping.leftColIndex] = cell
-        ? toExcelJsValue(cell.rawValue ?? cell.displayText, cell.formula)
-        : null;
+      if (!cell) continue;
+      if (cell.formula) {
+        const translated = translateFormulaForColumnMapping(
+          cell.formula,
+          columnMappings,
+          sourceRowNo,
+          targetRowNo,
+        );
+        vals[mapping.leftColIndex] = { formula: translated.formula };
+      } else {
+        vals[mapping.leftColIndex] = toExcelJsValue(cell.rawValue ?? cell.displayText, null);
+      }
     }
     return vals;
   }
-  // Fallback when caller did not supply ColumnMappings (same column order assumed)
+
   for (let c = 0; c < maxCols; c += 1) {
     const cell = rRow.cells[c];
     vals[c] = cell ? toExcelJsValue(cell.rawValue ?? cell.displayText, cell.formula) : null;
@@ -153,213 +170,22 @@ function mapAddedRowValues(
   return vals;
 }
 
-const AGG_FN_PATTERN = /\b(SUM|AVERAGE|MIN|MAX)\(([^()]+)\)/gi;
-const RANGE_REF_PATTERN = /(\$?[A-Z]+\$?)(\d+)\s*:\s*(\$?[A-Z]+\$?)(\d+)/gi;
-const SINGLE_CELL_REF_PATTERN = /^\$?([A-Z]+)\$?(\d+)$/i;
-
-function colLettersToNumber(letters: string): number {
-  let n = 0;
-  for (let i = 0; i < letters.length; i += 1) {
-    n = n * 26 + (letters.toUpperCase().charCodeAt(i) - 64);
-  }
-  return n;
-}
-
-/**
- * Adjusts same-sheet aggregate formula ranges (`SUM`, `AVERAGE`, `MIN`, `MAX`, including
- * multi-range calls and absolute `$` references) when a row is inserted at `insertRowNo` (1-based).
- */
-function adjustFormulaForInsert(formula: string, insertRowNo: number): string {
-  return formula.replace(AGG_FN_PATTERN, (_m, fnName: string, args: string) => {
-    const nextArgs = args.replace(
-      RANGE_REF_PATTERN,
-      (match, c1: string, r1Str: string, c2: string, r2Str: string) => {
-        const r1 = Number.parseInt(r1Str, 10);
-        const r2 = Number.parseInt(r2Str, 10);
-        if (!Number.isFinite(r1) || !Number.isFinite(r2)) return match;
-        if (r1 <= insertRowNo && insertRowNo <= r2 + 1) {
-          return `${c1}${r1}:${c2}${r2 + 1}`;
-        }
-        if (r1 >= insertRowNo) {
-          return `${c1}${r1 + 1}:${c2}${r2 + 1}`;
-        }
-        return match;
-      },
-    );
-    return `${fnName}(${nextArgs})`;
-  });
-}
-
-/**
- * Adjusts same-sheet aggregate formula ranges when a row is deleted at `deletedRowNo` (1-based).
- */
-function adjustFormulaForDelete(formula: string, deletedRowNo: number): string {
-  return formula.replace(AGG_FN_PATTERN, (_m, fnName: string, args: string) => {
-    const nextArgs = args.replace(
-      RANGE_REF_PATTERN,
-      (match, c1: string, r1Str: string, c2: string, r2Str: string) => {
-        const r1 = Number.parseInt(r1Str, 10);
-        const r2 = Number.parseInt(r2Str, 10);
-        if (!Number.isFinite(r1) || !Number.isFinite(r2)) return match;
-        if (deletedRowNo < r1) {
-          return `${c1}${r1 - 1}:${c2}${r2 - 1}`;
-        }
-        if (deletedRowNo >= r1 && deletedRowNo <= r2) {
-          if (r1 === r2) return "0";
-          return `${c1}${r1}:${c2}${r2 - 1}`;
-        }
-        return match;
-      },
-    );
-    return `${fnName}(${nextArgs})`;
-  });
-}
-
-function getNumericCellValue(ws: { getCell: (r: number, c: number) => { value: unknown } }, r: number, c: number): number | null {
-  const v = ws.getCell(r, c).value;
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (v && typeof v === "object" && "result" in v) {
-    const res = (v as { result: unknown }).result;
-    if (typeof res === "number" && Number.isFinite(res)) return res;
-  }
-  return null;
-}
-
-function collectRangeNumbers(
-  ws: { getCell: (r: number, c: number) => { value: unknown } },
-  rawArg: string,
-): number[] | null {
-  const trimmed = rawArg.trim();
-  const rangeMatch = trimmed.match(/^\$?([A-Z]+)\$?(\d+)\s*:\s*\$?([A-Z]+)\$?(\d+)$/i);
-  if (rangeMatch && rangeMatch[1] && rangeMatch[2] && rangeMatch[3] && rangeMatch[4]) {
-    const c1 = colLettersToNumber(rangeMatch[1]);
-    const r1 = Number.parseInt(rangeMatch[2], 10);
-    const c2 = colLettersToNumber(rangeMatch[3]);
-    const r2 = Number.parseInt(rangeMatch[4], 10);
-    const minC = Math.min(c1, c2);
-    const maxC = Math.max(c1, c2);
-    const minR = Math.min(r1, r2);
-    const maxR = Math.max(r1, r2);
-    const nums: number[] = [];
-    for (let r = minR; r <= maxR; r += 1) {
-      for (let c = minC; c <= maxC; c += 1) {
-        const n = getNumericCellValue(ws, r, c);
-        if (n !== null) nums.push(n);
-      }
-    }
-    return nums;
-  }
-  const singleMatch = trimmed.match(SINGLE_CELL_REF_PATTERN);
-  if (singleMatch && singleMatch[1] && singleMatch[2]) {
-    const n = getNumericCellValue(ws, Number.parseInt(singleMatch[2], 10), colLettersToNumber(singleMatch[1]));
-    return n !== null ? [n] : [];
-  }
-  const num = Number(trimmed);
-  if (Number.isFinite(num)) return [num];
-  return null;
-}
-
-function tryEvaluateFormula(
-  ws: { getCell: (r: number, c: number) => { value: unknown } },
-  rawFormula: string,
-): number | null {
-  const f = rawFormula.trim().replace(/^=/, "");
-  // Unsupported cross-sheet references (`Sheet2!A1`) -> return null so stale cache is invalidated
-  if (f.includes("!")) return null;
-
-  // ROUND(inner, digits)
-  const roundMatch = f.match(/^ROUND\((.+),\s*(-?\d+)\)$/i);
-  if (roundMatch && roundMatch[1] && roundMatch[2]) {
-    const inner = tryEvaluateFormula(ws, roundMatch[1]);
-    const digits = Number.parseInt(roundMatch[2], 10);
-    if (inner === null || !Number.isFinite(digits)) return null;
-    const factor = 10 ** digits;
-    return Math.round((inner + Number.EPSILON) * factor) / factor;
-  }
-
-  // SUM / AVERAGE / MIN / MAX (supports multiple comma-separated ranges)
-  const aggMatch = f.match(/^(SUM|AVERAGE|MIN|MAX)\(([^()]+)\)$/i);
-  if (aggMatch && aggMatch[1] && aggMatch[2]) {
-    const fn = aggMatch[1].toUpperCase();
-    const parts = aggMatch[2].split(",");
-    const allNums: number[] = [];
-    for (const part of parts) {
-      const nums = collectRangeNumbers(ws, part);
-      if (nums === null) return null;
-      allNums.push(...nums);
-    }
-    if (fn === "SUM") return allNums.reduce((acc, x) => acc + x, 0);
-    if (fn === "AVERAGE") return allNums.length > 0 ? allNums.reduce((acc, x) => acc + x, 0) / allNums.length : 0;
-    if (fn === "MIN") return allNums.length > 0 ? Math.min(...allNums) : 0;
-    if (fn === "MAX") return allNums.length > 0 ? Math.max(...allNums) : 0;
-  }
-
-  // Simple binary cell arithmetic: e.g. C2*D2, C2+C3, C2-C3, C2/D2
-  const binMatch = f.match(/^(\$?[A-Z]+\$?\d+|\d+(?:\.\d+)?)\s*([+\-*/])\s*(\$?[A-Z]+\$?\d+|\d+(?:\.\d+)?)$/i);
-  if (binMatch && binMatch[1] && binMatch[2] && binMatch[3]) {
-    const lhsNums = collectRangeNumbers(ws, binMatch[1]);
-    const rhsNums = collectRangeNumbers(ws, binMatch[3]);
-    if (!lhsNums || !rhsNums || lhsNums.length !== 1 || rhsNums.length !== 1) return null;
-    const a = lhsNums[0]!;
-    const b = rhsNums[0]!;
-    switch (binMatch[2]) {
-      case "+": return a + b;
-      case "-": return a - b;
-      case "*": return a * b;
-      case "/": return b === 0 ? null : a / b;
-    }
-  }
-
-  return null;
-}
-
-/**
- * Recalculates supported formulas in-place after merge edits. Any formula that cannot be
- * evaluated deterministically has its stale cached `result` STRIPPED (never left outdated!).
- */
-function recalculateOrInvalidateFormulas(ws: {
-  eachRow: (cb: (row: { eachCell: (cb2: (cell: { value: unknown }) => void) => void }) => void) => void;
-  getCell: (r: number, c: number) => { value: unknown };
-}): { recalculatedCount: number; invalidatedCount: number } {
-  let recalculatedCount = 0;
-  let invalidatedCount = 0;
-
-  ws.eachRow((row) => {
-    row.eachCell((cell) => {
-      const val = cell.value;
-      if (!val || typeof val !== "object" || !("formula" in val) || typeof (val as { formula: unknown }).formula !== "string") {
-        return;
-      }
-      const formula = (val as { formula: string }).formula;
-      const computed = tryEvaluateFormula(ws, formula);
-      if (computed !== null && Number.isFinite(computed)) {
-        cell.value = { formula, result: Math.round((computed + Number.EPSILON) * 1e6) / 1e6 };
-        recalculatedCount += 1;
-      } else {
-        // Strip stale cached result so readers never consume an outdated financial total
-        cell.value = { formula };
-        invalidatedCount += 1;
-      }
-    });
-  });
-
-  return { recalculatedCount, invalidatedCount };
-}
-
 /**
  * Generates a brand-new merged XLSX ArrayBuffer using ExcelJS without ever mutating
  * the original workbooks.
  *
- * V3.1.2 P0 Guarantees:
- * - Validates BOTH fileName AND SHA-256 content fingerprint when provided.
- * - Validates sheet identity strictly (NEVER silently falls back to worksheets[0]).
- * - Validates every decision's sheetName matches `baseSheet.name`.
- * - Applies explicit `ColumnMapping[]` when inserting added rows (column-order invariant!).
- * - Inserts accepted added rows BEFORE any detected Total/Summary row and expands ranges.
- * - Applies `delete_row` in descending order and shrinks ranges.
- * - Recalculates supported formulas (`SUM`, `AVERAGE`, `MIN`, `MAX`, `ROUND`, arithmetic),
- *   strips stale cached results on unsupported formulas, and sets `calcProperties.fullCalcOnLoad = true`.
- * - Blocks export when unresolved conflict diff IDs exist.
+ * V3.1.3 P0 Guarantees:
+ * - Validates fileName + SHA-256 content fingerprint + strict sheet identity.
+ * - Uses tokenizer-based `formulaReferenceTranslator`:
+ *   - Translates ALL formulas when deleting rows (`=C4*D4` -> `=C3*D3`, `SUM(E2:E4)` -> `SUM(E2:E3)`).
+ *   - Translates ALL formulas when inserting rows before Total rows.
+ *   - Translates added-row formulas across DIFFERENT column orders (`=A3*D3` -> `=C3*D3`).
+ * - Uses `formulaDependencyGraph`:
+ *   - Topologically sorts formulas so Totals ABOVE data rows still calculate accurately.
+ *   - Supports `SUM`, `AVERAGE`, `MIN`, `MAX`, `ROUND`, `IF`, comparisons, and arithmetic.
+ *   - Detects circular references explicitly.
+ *   - Poisons/invalidates dependent totals if ANY input formula cannot be evaluated (never emits silent partial totals!).
+ * - Sets `workbook.calcProperties.fullCalcOnLoad = true`.
  */
 export async function buildMergedXlsxBuffer(
   baseSheet: CanonicalSheet,
@@ -415,7 +241,7 @@ export async function buildMergedXlsxBuffer(
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
 
-  // Lossless path: load entire original workbook buffer so all sheets, headers & formatting survive
+  // Lossless path: load entire original workbook buffer
   if (options?.originalWorkbookBuffer) {
     await workbook.xlsx.load(options.originalWorkbookBuffer);
     const ws = workbook.getWorksheet(baseSheet.name);
@@ -437,13 +263,23 @@ export async function buildMergedXlsxBuffer(
 
       if (decision.leftRowIndex !== null && decision.colIndex !== null) {
         const cell = ws.getCell(decision.leftRowIndex + 1, decision.colIndex + 1);
-        cell.value = toExcelJsValue(decision.value, decision.formula);
+        if (decision.formula) {
+          const translated = translateFormulaForColumnMapping(
+            decision.formula,
+            options?.columnMappings,
+            (decision.rightRowIndex ?? decision.leftRowIndex) + 1,
+            decision.leftRowIndex + 1,
+          );
+          cell.value = { formula: translated.formula };
+        } else {
+          cell.value = toExcelJsValue(decision.value, null);
+        }
       } else if (decision.leftRowIndex === null && decision.rightRowIndex !== null) {
         rowsToAdd.push(decision.rightRowIndex);
       }
     }
 
-    // 1) Apply row deletions in descending order so earlier indices never shift
+    // 1) Apply row deletions in descending order and translate ALL remaining formulas
     const sortedDeletes = Array.from(rowDeletes).sort((a, b) => b - a);
     for (const excelRowNo of sortedDeletes) {
       ws.spliceRows(excelRowNo, 1);
@@ -451,16 +287,16 @@ export async function buildMergedXlsxBuffer(
         row.eachCell((cell) => {
           const val = cell.value;
           if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
-            const nextFormula = adjustFormulaForDelete(val.formula, excelRowNo);
-            if (nextFormula !== val.formula) {
-              cell.value = { formula: nextFormula };
+            const tr = translateFormulaForRowDelete(val.formula, excelRowNo);
+            if (tr.formula !== val.formula) {
+              cell.value = { formula: tr.formula };
             }
           }
         });
       });
     }
 
-    // 2) Insert accepted added rows BEFORE Total row using explicit ColumnMapping
+    // 2) Insert accepted added rows BEFORE Total row using explicit ColumnMapping + formula translation
     const uniqueAdds = Array.from(new Set(rowsToAdd)).sort((a, b) => a - b);
     if (uniqueAdds.length > 0) {
       const rightBySourceRow = new Map(targetSheet.rows.map((r) => [r.sourceRowIndex, r]));
@@ -478,16 +314,17 @@ export async function buildMergedXlsxBuffer(
       for (const srcRowIdx of uniqueAdds) {
         const rRow = rightBySourceRow.get(srcRowIdx);
         if (!rRow) continue;
-        const vals = mapAddedRowValues(rRow, maxCols, options?.columnMappings);
 
         if (totalRowNo !== null) {
           const insertAt = totalRowNo;
+          const vals = mapAddedRowValues(rRow, maxCols, insertAt, options?.columnMappings);
           ws.spliceRows(insertAt, 0, vals);
           ws.eachRow((row) => {
+            if (row.number === insertAt) return; // Don't double-shift the row we just inserted!
             row.eachCell((cell) => {
               const val = cell.value;
               if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
-                const nextFormula = adjustFormulaForInsert(val.formula, insertAt);
+                const nextFormula = translateFormulaForRowInsert(val.formula, insertAt);
                 if (nextFormula !== val.formula) {
                   cell.value = { formula: nextFormula };
                 }
@@ -496,17 +333,23 @@ export async function buildMergedXlsxBuffer(
           });
           totalRowNo += 1;
         } else {
+          const targetRowNo = ws.rowCount + 1;
+          const vals = mapAddedRowValues(rRow, maxCols, targetRowNo, options?.columnMappings);
           ws.addRow(vals);
         }
       }
     }
 
-    // 3) Recalculate supported formulas & strip stale cached results on unsupported formulas
-    recalculateOrInvalidateFormulas(ws);
-    // Invalidate cross-sheet stale cached results on other sheets too
+    // 3) Dependency-graph topological recalculation on ALL sheets
+    const mainReport = recalculateWorksheetWithGraph(ws);
+    if (mainReport.circularCells.length > 0) {
+      throw new Error(
+        `تم اكتشاف مرجع دائري في المعادلات (${mainReport.circularCells.join(", ")}). تم إيقاف التصدير لحماية سلامة الحسابات المالية.`,
+      );
+    }
     for (const otherWs of workbook.worksheets) {
       if (otherWs.name !== ws.name) {
-        recalculateOrInvalidateFormulas(otherWs);
+        recalculateWorksheetWithGraph(otherWs);
       }
     }
     workbook.calcProperties.fullCalcOnLoad = true;
@@ -563,10 +406,11 @@ export async function buildMergedXlsxBuffer(
       addedSeen.add(decision.rightRowIndex);
       const rRow = rightBySourceRow.get(decision.rightRowIndex);
       if (rRow) {
-        const values = mapAddedRowValues(rRow, maxCols, options?.columnMappings);
         const totalIdx = mergedRows.findIndex(
           (mr) => !mr.deleted && mr.values.some((v) => typeof v === "string" && TOTAL_ROW_PATTERN.test(v.trim())),
         );
+        const targetRowNo = totalIdx >= 0 ? totalIdx + 1 : mergedRows.length + 1;
+        const values = mapAddedRowValues(rRow, maxCols, targetRowNo, options?.columnMappings);
         const newEntry = { sourceRowIndex: rRow.sourceRowIndex, values, deleted: false };
         if (totalIdx >= 0) mergedRows.splice(totalIdx, 0, newEntry);
         else mergedRows.push(newEntry);
@@ -580,7 +424,12 @@ export async function buildMergedXlsxBuffer(
     }
   }
 
-  recalculateOrInvalidateFormulas(ws);
+  const fbReport = recalculateWorksheetWithGraph(ws);
+  if (fbReport.circularCells.length > 0) {
+    throw new Error(
+      `تم اكتشاف مرجع دائري في المعادلات (${fbReport.circularCells.join(", ")}). تم إيقاف التصدير.`,
+    );
+  }
   workbook.calcProperties.fullCalcOnLoad = true;
 
   const out = await workbook.xlsx.writeBuffer();

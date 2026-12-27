@@ -832,4 +832,220 @@ describe("Compare Center V3.1.1 — End-to-End XLSX Data Integrity Suite", () =>
       }),
     ).rejects.toThrow(/SHA-256/);
   });
+
+  it("17. V3.1.3: Deleting Steel row updates Masonry formula C4*D4 -> C3*D3 and Total 6,000 -> 4,000", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    lw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]); // R2
+    lw.addRow(["002", "Steel", 20, 100, { formula: "C3*D3", result: 2000 }]);    // R3
+    lw.addRow(["003", "Masonry", 30, 100, { formula: "C4*D4", result: 3000 }]);  // R4
+    lw.addRow(["Total", "", "", "", { formula: "SUM(E2:E4)", result: 6000 }]);   // R5
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const leftSheet = leftWb.sheets[0]!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: "del-steel",
+      action: "delete_row",
+      sheetName: "BOQ",
+      leftRowIndex: 2, // 0-based = Excel row 3 (Steel)
+      rightRowIndex: null,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, leftSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    expect((ws.getCell("E2").value as { formula: string; result?: number }).result).toBe(1000);
+    // Masonry shifted R4 -> R3, its formula MUST be C3*D3 = 3000!
+    const masonryTotal = ws.getCell("E3").value as { formula: string; result?: number };
+    expect(masonryTotal.formula).toBe("C3*D3");
+    expect(masonryTotal.result).toBe(3000);
+    // Grand total MUST be SUM(E2:E3) = 4000!
+    const grandTotal = ws.getCell("E4").value as { formula: string; result?: number };
+    expect(grandTotal.formula).toBe("SUM(E2:E3)");
+    expect(grandTotal.result).toBe(4000);
+  });
+
+  it("18. V3.1.3: Translates added-row formula A3*D3 -> C3*D3 = 2,500 across different column order", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]);
+    lw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]);
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Quantity", "Item Code", "Description", "Rate", "Total"]);
+    rw.addRow([10, "001", "Concrete", 100, { formula: "A2*D2", result: 1000 }]);
+    rw.addRow([25, "002", "Steel", 100, { formula: "A3*D3", result: 2500 }]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const mappings = autoMapColumns(leftSheet, rightSheet);
+
+    const addDiff = alignment.diffItems.find((d) => d.visualKind === "added")!;
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: addDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[addDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+      columnMappings: mappings,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    expect(ws.getCell("A3").value).toBe("002");
+    expect(ws.getCell("B3").value).toBe("Steel");
+    expect(ws.getCell("C3").value).toBe(25);
+    expect(ws.getCell("D3").value).toBe(100);
+    const total = ws.getCell("E3").value as { formula: string; result?: number };
+    expect(total.formula).toBe("C3*D3");
+    expect(total.result).toBe(2500);
+  });
+
+  it("19. V3.1.3: Evaluates IF(C2>0,20,0) inside SUM(C2:C4) to exact total 65", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["001", "Concrete", 10]);                 // R2
+    lw.addRow(["002", "Conditional", { formula: "IF(C2>0,20,0)", result: 20 }]); // R3
+    lw.addRow(["003", "Masonry", 30]);                  // R4
+    lw.addRow(["Total", "", { formula: "SUM(C2:C4)", result: 60 }]); // R5
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["001", "Concrete", 15]);
+    rw.addRow(["002", "Conditional", { formula: "IF(C2>0,20,0)", result: 20 }]);
+    rw.addRow(["003", "Masonry", 30]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C2")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 15,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect((ws.getCell("C3").value as { result?: number }).result).toBe(20);
+    expect((ws.getCell("C5").value as { result?: number }).result).toBe(65);
+  });
+
+  it("20. V3.1.3: Recalculates Total placed ABOVE its data rows via topological sort (50 -> 60)", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["Total", "", { formula: "SUM(C3:C4)", result: 50 }]); // R2 (ABOVE data!)
+    lw.addRow(["001", "Concrete", 20]);                 // R3
+    lw.addRow(["002", "Steel", 30]);                    // R4
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["Total", "", { formula: "SUM(C3:C4)", result: 60 }]);
+    rw.addRow(["001", "Concrete", 30]);
+    rw.addRow(["002", "Steel", 30]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C3")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 30,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect((ws.getCell("C2").value as { result?: number }).result).toBe(60);
+  });
+
+  it("21. V3.1.3: Unsupported formula inside SUM POISONS total (never emits silent partial total 45)", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["001", "Concrete", 15]);                 // R2
+    lw.addRow(["002", "Magic", { formula: "UNSUPPORTED_FN(C2)", result: 20 }]); // R3
+    lw.addRow(["003", "Masonry", 30]);                  // R4
+    lw.addRow(["Total", "", { formula: "SUM(C2:C4)", result: 65 }]); // R5
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const leftSheet = leftWb.sheets[0]!;
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, leftSheet, createEmptyChangeSet(), {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    // Both C3 (unsupported) AND C5 (SUM depending on C3) MUST have result stripped (undefined)!
+    expect((ws.getCell("C3").value as { result?: number }).result).toBeUndefined();
+    expect((ws.getCell("C5").value as { result?: number }).result).toBeUndefined();
+  });
+
+  it("22. V3.1.3: Detects circular reference and blocks export with explicit error", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Value"]);
+    lw.addRow(["A", { formula: "B3+1", result: 1 }]);
+    lw.addRow(["B", { formula: "B2+1", result: 2 }]);
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const leftSheet = leftWb.sheets[0]!;
+
+    await expect(
+      buildMergedXlsxBuffer(leftSheet, leftSheet, createEmptyChangeSet(), {
+        originalWorkbookBuffer: lBuf,
+      }),
+    ).rejects.toThrow(/مرجع دائري/);
+  });
 });
