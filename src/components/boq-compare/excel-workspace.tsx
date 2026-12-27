@@ -88,6 +88,8 @@ export interface ExcelCompareWorkspaceProps {
   leftSheetName: string;
   rightSheetName: string;
   compareResult: CompareResult | null;
+  /** Optional raw XLSX ArrayBuffer of left workbook for lossless full-workbook ExcelJS merge. */
+  leftRawBuffer?: ArrayBuffer | null;
   onSelectLeftSheet?: (sheetName: string) => void;
   onSelectRightSheet?: (sheetName: string) => void;
 }
@@ -98,6 +100,7 @@ export function ExcelCompareWorkspace({
   leftSheetName,
   rightSheetName,
   compareResult,
+  leftRawBuffer = null,
   onSelectLeftSheet,
   onSelectRightSheet,
 }: ExcelCompareWorkspaceProps) {
@@ -146,18 +149,22 @@ export function ExcelCompareWorkspace({
   const isSyncingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Windowed row height for smooth performance on large sheets
-  const ROW_HEIGHT = Math.round(28 * (zoomPct / 100));
-  const [scrollTop, setScrollTop] = useState(0);
+  // Windowed row height for smooth performance on large sheets (independent scroll per pane!)
+  const [rowHeightBase, setRowHeightBase] = useState(28);
+  const ROW_HEIGHT = Math.round(rowHeightBase * (zoomPct / 100));
+  const [leftScrollTop, setLeftScrollTop] = useState(0);
+  const [rightScrollTop, setRightScrollTop] = useState(0);
   const viewportHeight = 460;
   const overscan = 12;
 
-  const visibleStart = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - overscan);
-  const visibleEnd = Math.min(
-    alignment.slots.length,
-    Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + overscan,
-  );
-  const visibleSlots = alignment.slots.slice(visibleStart, visibleEnd);
+  const getVisibleWindow = (paneScrollTop: number) => {
+    const start = Math.max(0, Math.floor(paneScrollTop / ROW_HEIGHT) - overscan);
+    const end = Math.min(
+      alignment.slots.length,
+      Math.ceil((paneScrollTop + viewportHeight) / ROW_HEIGHT) + overscan,
+    );
+    return { start, end, slots: alignment.slots.slice(start, end) };
+  };
 
   const resolvedIds = useMemo(() => getResolvedDiffIds(changeSet), [changeSet]);
   const filteredDiffs = useMemo(
@@ -202,7 +209,8 @@ export function ExcelCompareWorkspace({
   const scrollToSlot = useCallback(
     (slotIdx: number) => {
       const targetTop = Math.max(0, slotIdx * ROW_HEIGHT - ROW_HEIGHT * 2);
-      setScrollTop(targetTop);
+      setLeftScrollTop(targetTop);
+      setRightScrollTop(targetTop);
       if (leftScrollRef.current) leftScrollRef.current.scrollTop = targetTop;
       if (rightScrollRef.current) rightScrollRef.current.scrollTop = targetTop;
     },
@@ -214,11 +222,14 @@ export function ExcelCompareWorkspace({
       const srcEl = source === "left" ? leftScrollRef.current : rightScrollRef.current;
       const dstEl = source === "left" ? rightScrollRef.current : leftScrollRef.current;
       if (!srcEl) return;
-      setScrollTop(srcEl.scrollTop);
+      if (source === "left") setLeftScrollTop(srcEl.scrollTop);
+      else setRightScrollTop(srcEl.scrollTop);
       if (!syncScroll || !dstEl || isSyncingRef.current) return;
       isSyncingRef.current = true;
       dstEl.scrollTop = srcEl.scrollTop;
       dstEl.scrollLeft = srcEl.scrollLeft;
+      if (source === "left") setRightScrollTop(srcEl.scrollTop);
+      else setLeftScrollTop(srcEl.scrollTop);
       requestAnimationFrame(() => {
         isSyncingRef.current = false;
       });
@@ -351,9 +362,19 @@ export function ExcelCompareWorkspace({
     if (!leftSheet || !rightSheet) return;
     setExportingMerge(true);
     try {
-      const buf = await buildMergedXlsxBuffer(leftSheet, rightSheet, changeSet);
+      const unresolvedConflictIds = alignment.diffItems
+        .filter((d) => d.visualKind === "conflict")
+        .map((d) => d.id);
+      const buf = await buildMergedXlsxBuffer(leftSheet, rightSheet, changeSet, {
+        originalWorkbookBuffer: leftRawBuffer,
+        unresolvedConflictIds,
+      });
       downloadMergedWorkbook(buf, `Taqdiri-Merged-${leftSheet.name}.xlsx`);
-      toast.success("تم تصدير مصنف Excel مدمج مستقل مع الحفاظ على الملفات الأصلية.");
+      toast.success(
+        leftRawBuffer
+          ? "تم تصدير مصنف Excel مدمج كامل مع الحفاظ على جميع الأوراق والتنسيقات والأصل."
+          : "تم تصدير مصنف Excel مدمج مستقل مع الحفاظ على الملفات الأصلية.",
+      );
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "تعذر تصدير المصنف المدمج.");
     } finally {
@@ -387,9 +408,10 @@ export function ExcelCompareWorkspace({
     const scrollRef = side === "left" ? leftScrollRef : rightScrollRef;
     const onSelectSheet = side === "left" ? onSelectLeftSheet : onSelectRightSheet;
 
+    const win = getVisibleWindow(side === "left" ? leftScrollTop : rightScrollTop);
     const totalHeight = alignment.slots.length * ROW_HEIGHT;
-    const topPad = visibleStart * ROW_HEIGHT;
-    const bottomPad = Math.max(0, totalHeight - visibleEnd * ROW_HEIGHT);
+    const topPad = win.start * ROW_HEIGHT;
+    const bottomPad = Math.max(0, totalHeight - win.end * ROW_HEIGHT);
 
     return (
       <div className="flex h-full flex-col bg-card border rounded-md overflow-hidden">
@@ -467,7 +489,7 @@ export function ExcelCompareWorkspace({
                   <td colSpan={colIndices.length + 1} style={{ height: topPad, padding: 0, border: 0 }} />
                 </tr>
               ) : null}
-              {visibleSlots.map((slot) => {
+              {win.slots.map((slot) => {
                 const row = side === "left" ? slot.leftRow : slot.rightRow;
                 const isPlaceholder = side === "left" ? slot.leftPlaceholder : slot.rightPlaceholder;
                 const isRowSelected = slot.slotIndex === selectedSlot;
@@ -639,6 +661,18 @@ export function ExcelCompareWorkspace({
               <ZoomIn className="h-3 w-3" />
             </Button>
           </div>
+
+          {/* Row Height */}
+          <select
+            aria-label="ارتفاع الصف"
+            value={rowHeightBase}
+            onChange={(e) => setRowHeightBase(Number(e.target.value) || 28)}
+            className="h-7 rounded border bg-background px-1.5 text-[10px]"
+          >
+            <option value={24}>مضغوط (24px)</option>
+            <option value={28}>عادي (28px)</option>
+            <option value={36}>واسع (36px)</option>
+          </select>
 
           {/* Jump to cell address */}
           <form onSubmit={handleJumpSubmit} className="inline-flex items-center gap-1">

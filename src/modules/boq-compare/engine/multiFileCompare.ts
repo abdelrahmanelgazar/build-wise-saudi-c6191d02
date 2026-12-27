@@ -1,7 +1,9 @@
 /**
- * Multi-File Comparison Engine (V2.0):
+ * Multi-File Comparison Engine (V3.1):
  * - One-to-Many (1 reference BOQ/sheet vs N supplier quote files)
  * - All-to-All pairwise comparison matrix
+ * - Composite keys (`keyCols: number[]`), sheet selection (`sheetName`), and
+ *   duplicate-key occurrence preservation (NEVER silently drops duplicate rows!).
  */
 
 import type { CanonicalWorkbook } from "../types/canonical";
@@ -15,6 +17,8 @@ export interface MultiFileOfferCell {
 
 export interface MultiFileComparisonRow {
   key: string;
+  /** True when the same key appeared more than once in any source (suffixed `#2`, `#3`, ...). */
+  isDuplicateKey?: boolean;
   description: string;
   refValue: number | null;
   offers: MultiFileOfferCell[];
@@ -22,39 +26,77 @@ export interface MultiFileComparisonRow {
   lowestValue: number | null;
 }
 
+function buildCompositeKey(
+  cells: Record<number, { rawValue: string | number | boolean | null; displayText: string } | undefined>,
+  keyCols: number[],
+): string {
+  if (keyCols.length <= 1) {
+    const c = keyCols[0] ?? 0;
+    return String(cells[c]?.rawValue ?? cells[c]?.displayText ?? "").trim();
+  }
+  const parts = keyCols.map((c) => String(cells[c]?.rawValue ?? cells[c]?.displayText ?? "").trim());
+  if (parts.every((p) => !p)) return "";
+  return parts.join(" | ");
+}
+
+function extractSafeOfferMap(
+  wb: CanonicalWorkbook,
+  keyCols: number[],
+  descCol: number,
+  valueCol: number,
+  sheetName?: string,
+) {
+  const map = new Map<string, { desc: string; value: number | null; isDuplicate: boolean }>();
+  const occurrenceCounts = new Map<string, number>();
+  const sh = sheetName ? wb.sheets.find((s) => s.name === sheetName) ?? wb.sheets[0] : wb.sheets[0];
+  if (!sh) return map;
+
+  for (const r of sh.rows) {
+    const baseKey = buildCompositeKey(r.cells, keyCols);
+    if (!baseKey) continue;
+    const normKey = baseKey.toLowerCase();
+    const nextCount = (occurrenceCounts.get(normKey) ?? 0) + 1;
+    occurrenceCounts.set(normKey, nextCount);
+
+    // Preserve every row even when item code repeats across sections
+    const uniqueKey = nextCount === 1 ? baseKey : `${baseKey} #${nextCount}`;
+    const desc = String(r.cells[descCol]?.rawValue ?? r.cells[descCol]?.displayText ?? "");
+    const rawV = r.cells[valueCol]?.rawValue;
+    const num =
+      rawV === null || rawV === undefined || rawV === ""
+        ? null
+        : typeof rawV === "number"
+          ? rawV
+          : Number(String(rawV).replace(/,/g, ""));
+
+    map.set(uniqueKey, {
+      desc,
+      value: num !== null && Number.isFinite(num) ? num : null,
+      isDuplicate: nextCount > 1,
+    });
+  }
+  return map;
+}
+
 export function compareOneToMany(params: {
   reference: CanonicalWorkbook;
   targets: CanonicalWorkbook[];
   keyCol?: number;
+  keyCols?: number[];
   descCol?: number;
   valueCol?: number;
+  sheetName?: string;
 }): MultiFileComparisonRow[] {
-  const keyCol = params.keyCol ?? 0;
+  const keyCols = params.keyCols && params.keyCols.length > 0 ? params.keyCols : [params.keyCol ?? 0];
   const descCol = params.descCol ?? 1;
   const valueCol = params.valueCol ?? 4;
 
-  const extractMap = (wb: CanonicalWorkbook) => {
-    const map = new Map<string, { desc: string; value: number | null }>();
-    const sh = wb.sheets[0];
-    if (!sh) return map;
-    for (const r of sh.rows) {
-      const k = String(r.cells[keyCol]?.rawValue ?? "").trim();
-      if (!k) continue;
-      const desc = String(r.cells[descCol]?.rawValue ?? "");
-      const rawV = r.cells[valueCol]?.rawValue;
-      const num =
-        rawV === null || rawV === undefined || rawV === ""
-          ? null
-          : typeof rawV === "number"
-            ? rawV
-            : Number(String(rawV).replace(/,/g, ""));
-      map.set(k, { desc, value: num !== null && Number.isFinite(num) ? num : null });
-    }
-    return map;
-  };
+  const refMap = extractSafeOfferMap(params.reference, keyCols, descCol, valueCol, params.sheetName);
+  const targetMaps = params.targets.map((t) => ({
+    name: t.fileName,
+    map: extractSafeOfferMap(t, keyCols, descCol, valueCol, params.sheetName),
+  }));
 
-  const refMap = extractMap(params.reference);
-  const targetMaps = params.targets.map((t) => ({ name: t.fileName, map: extractMap(t) }));
   const allKeys = new Set<string>([...refMap.keys()]);
   for (const tm of targetMaps) for (const k of tm.map.keys()) allKeys.add(k);
 
@@ -63,8 +105,11 @@ export function compareOneToMany(params: {
     const refEntry = refMap.get(key);
     const refValue = refEntry?.value ?? null;
     let desc = refEntry?.desc ?? "";
+    let isDuplicateKey = Boolean(refEntry?.isDuplicate);
+
     const vals = targetMaps.map((tm) => {
       const e = tm.map.get(key);
+      if (e?.isDuplicate) isDuplicateKey = true;
       if (!desc && e?.desc) desc = e.desc;
       return { name: tm.name, value: e?.value ?? null };
     });
@@ -89,6 +134,7 @@ export function compareOneToMany(params: {
 
     rows.push({
       key,
+      isDuplicateKey,
       description: desc || key,
       refValue,
       offers,
@@ -106,27 +152,28 @@ export interface AllToAllPairSummary {
   differentKeys: number;
 }
 
-export function computeAllToAllMatrix(workbooks: CanonicalWorkbook[], keyCol = 0, valueCol = 4): AllToAllPairSummary[] {
+export function computeAllToAllMatrix(
+  workbooks: CanonicalWorkbook[],
+  keyCol = 0,
+  valueCol = 4,
+  options?: { keyCols?: number[]; sheetName?: string },
+): AllToAllPairSummary[] {
+  const keyCols = options?.keyCols && options.keyCols.length > 0 ? options.keyCols : [keyCol];
   const summaries: AllToAllPairSummary[] = [];
-  const maps = workbooks.map((wb) => {
-    const m = new Map<string, number | null>();
-    for (const r of wb.sheets[0]?.rows ?? []) {
-      const k = String(r.cells[keyCol]?.rawValue ?? "").trim();
-      if (!k) continue;
-      const v = r.cells[valueCol]?.rawValue;
-      m.set(k, typeof v === "number" ? v : v == null || v === "" ? null : Number(v));
-    }
-    return { name: wb.fileName, map: m };
-  });
+  const maps = workbooks.map((wb) => ({
+    name: wb.fileName,
+    map: extractSafeOfferMap(wb, keyCols, 1, valueCol, options?.sheetName),
+  }));
 
   for (let i = 0; i < maps.length; i++) {
     for (let j = i + 1; j < maps.length; j++) {
       let sharedKeys = 0;
       let differentKeys = 0;
       for (const [k, lv] of maps[i]!.map) {
-        if (!maps[j]!.map.has(k)) continue;
+        const rv = maps[j]!.map.get(k);
+        if (!rv) continue;
         sharedKeys++;
-        if (lv !== maps[j]!.map.get(k)) differentKeys++;
+        if (lv.value !== rv.value) differentKeys++;
       }
       summaries.push({
         leftName: maps[i]!.name,

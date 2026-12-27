@@ -134,13 +134,15 @@ function UnifiedCompareCenterPage() {
   const workerRef = useRef<Worker | null>(null);
   const [leftWb, setLeftWb] = useState<CanonicalWorkbook | null>(null);
   const [rightWb, setRightWb] = useState<CanonicalWorkbook | null>(null);
+  const [leftRawBuffer, setLeftRawBuffer] = useState<ArrayBuffer | null>(null);
+  const [rightRawBuffer, setRightRawBuffer] = useState<ArrayBuffer | null>(null);
   const [leftMeta, setLeftMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [rightMeta, setRightMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [leftSheetName, setLeftSheetName] = useState("");
   const [rightSheetName, setRightSheetName] = useState("");
   const [formulaMode, setFormulaMode] = useState<FormulaCompareMode>("r1c1");
-  const [keyColLeft, setKeyColLeft] = useState(0);
-  const [keyColRight, setKeyColRight] = useState(0);
+  const [keyColsLeft, setKeyColsLeft] = useState<number[]>([0]);
+  const [keyColsRight, setKeyColsRight] = useState<number[]>([0]);
   const [result, setResult] = useState<CompareResult | null>(null);
   const [comparing, setComparing] = useState(false);
   const [viewLayout, setViewLayout] = useState<"excel_v3" | "side_by_side" | "unified">("excel_v3");
@@ -287,19 +289,22 @@ function UnifiedCompareCenterPage() {
       const lower = file.name.toLowerCase();
       let wb: CanonicalWorkbook;
       let meta: WorkbookMetadataSnapshot | null = null;
+      let rawBuf: ArrayBuffer | null = null;
       if (lower.endsWith(".xml") || lower.endsWith(".txt")) {
         wb = parseTextOrXmlToWorkbook({ text: await file.text(), fileName: file.name });
       } else {
-        const buf = await file.arrayBuffer();
-        wb = parseWorkbookArrayBuffer({ buffer: buf, fileName: file.name });
-        meta = extractWorkbookMetadataFromBuffer({ buffer: buf, fileName: file.name });
+        rawBuf = await file.arrayBuffer();
+        wb = parseWorkbookArrayBuffer({ buffer: rawBuf, fileName: file.name });
+        meta = extractWorkbookMetadataFromBuffer({ buffer: rawBuf, fileName: file.name });
       }
       if (side === "left") {
         setLeftWb(wb);
+        setLeftRawBuffer(rawBuf ? rawBuf.slice(0) : null);
         setLeftMeta(meta);
         setLeftSheetName(wb.sheets[0]?.name ?? "");
       } else {
         setRightWb(wb);
+        setRightRawBuffer(rawBuf ? rawBuf.slice(0) : null);
         setRightMeta(meta);
         setRightSheetName(wb.sheets[0]?.name ?? "");
       }
@@ -337,7 +342,7 @@ function UnifiedCompareCenterPage() {
     const wb = side === "left" ? leftWb : rightWb;
     const sh = side === "left" ? leftSheet : rightSheet;
     if (!wb || !sh) return;
-    const keyIdx = side === "left" ? [keyColLeft] : [keyColRight];
+    const keyIdx = side === "left" ? keyColsLeft : keyColsRight;
     let nextSheet = sh;
     if (action === "trim") {
       const r = trimSheetWhitespace(sh);
@@ -392,8 +397,8 @@ function UnifiedCompareCenterPage() {
         mode: mode === "multi_file" ? "file_vs_file" : mode,
         leftSheetName: leftSheet.name,
         rightSheetName: rightSheet.name,
-        keyColIndicesLeft: [keyColLeft],
-        keyColIndicesRight: [keyColRight],
+        keyColIndicesLeft: keyColsLeft,
+        keyColIndicesRight: keyColsRight,
         columnMappings: mappings,
         formulaMode,
       };
@@ -447,14 +452,17 @@ function UnifiedCompareCenterPage() {
 
   const reverseSides = () => {
     const tmpWb = leftWb;
+    const tmpBuf = leftRawBuffer;
     const tmpSh = leftSheetName;
-    const tmpKey = keyColLeft;
+    const tmpKeys = keyColsLeft;
     setLeftWb(rightWb);
     setRightWb(tmpWb);
+    setLeftRawBuffer(rightRawBuffer);
+    setRightRawBuffer(tmpBuf);
     setLeftSheetName(rightSheetName);
     setRightSheetName(tmpSh);
-    setKeyColLeft(keyColRight);
-    setKeyColRight(tmpKey);
+    setKeyColsLeft(keyColsRight);
+    setKeyColsRight(tmpKeys);
     setResult(null);
   };
 
@@ -790,7 +798,17 @@ function UnifiedCompareCenterPage() {
               const sh = side === "left" ? leftSheet : rightSheet;
               const fileRef = side === "left" ? leftFileRef : rightFileRef;
               const sheetName = side === "left" ? leftSheetName : rightSheetName;
-              const keyIdx = side === "left" ? keyColLeft : keyColRight;
+              const keyIdxs = side === "left" ? keyColsLeft : keyColsRight;
+              const setKeyIdxs = side === "left" ? setKeyColsLeft : setKeyColsRight;
+              const toggleKeyCol = (colIdx: number) => {
+                setKeyIdxs((prev) => {
+                  if (prev.includes(colIdx)) {
+                    return prev.length > 1 ? prev.filter((c) => c !== colIdx) : prev;
+                  }
+                  return [...prev, colIdx].sort((a, b) => a - b);
+                });
+                setResult(null);
+              };
               return (
                 <Card key={side} className="border-border/70">
                   <CardHeader className="py-2.5 px-3 border-b bg-muted/20 flex flex-row items-center justify-between space-y-0">
@@ -829,11 +847,16 @@ function UnifiedCompareCenterPage() {
                           <span className="font-mono text-[11px] truncate max-w-[200px]">{wb.fileName}</span>
                           <Badge variant="outline" className="font-mono text-[10px]">{sh?.rowCount ?? 0} صف</Badge>
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <select
                             className="h-7 rounded border bg-background px-1.5 text-[11px]"
                             value={sheetName}
-                            onChange={(e) => (side === "left" ? setLeftSheetName(e.target.value) : setRightSheetName(e.target.value))}
+                            onChange={(e) => {
+                              const nextName = e.target.value;
+                              if (side === "left") setLeftSheetName(nextName);
+                              else setRightSheetName(nextName);
+                              setResult(null);
+                            }}
                           >
                             {wb.sheets.map((s) => (
                               <option key={s.name} value={s.name}>
@@ -843,14 +866,46 @@ function UnifiedCompareCenterPage() {
                           </select>
                           <select
                             className="h-7 rounded border bg-background px-1.5 text-[11px]"
-                            value={keyIdx}
-                            onChange={(e) => (side === "left" ? setKeyColLeft(Number(e.target.value)) : setKeyColRight(Number(e.target.value)))}
+                            value={keyIdxs[0] ?? 0}
+                            onChange={(e) => {
+                              const primary = Number(e.target.value);
+                              setKeyIdxs([primary]);
+                              setResult(null);
+                            }}
                           >
                             {(sh?.headers ?? []).map((h, i) => (
                               <option key={i} value={i}>KEY: {h}</option>
                             ))}
                           </select>
+                          {keyIdxs.length > 1 && (
+                            <Badge variant="secondary" className="text-[10px]">
+                              مفتاح مركب ({keyIdxs.length})
+                            </Badge>
+                          )}
                         </div>
+                        {(sh?.headers ?? []).length > 1 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <span className="text-[10px] text-muted-foreground ms-1">مفاتيح مركبة:</span>
+                            {(sh?.headers ?? []).slice(0, 8).map((h, i) => {
+                              const active = keyIdxs.includes(i);
+                              return (
+                                <button
+                                  key={i}
+                                  type="button"
+                                  onClick={() => toggleKeyCol(i)}
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] transition-colors ${
+                                    active
+                                      ? "bg-primary text-primary-foreground border-primary font-semibold"
+                                      : "bg-background hover:bg-muted text-muted-foreground border-border"
+                                  }`}
+                                  title={active ? "إزالة من المفتاح المركب" : "إضافة للمفتاح المركب"}
+                                >
+                                  {h || `Col ${i + 1}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {/* Hygiene toolbar */}
                         <div className="flex flex-wrap gap-1 pt-1">
                           <Button size="sm" variant="ghost" className="h-6 text-[10px] px-2" onClick={() => applyHygiene(side, "trim")}>
@@ -1042,8 +1097,21 @@ function UnifiedCompareCenterPage() {
                   leftSheetName={leftSheetName}
                   rightSheetName={rightSheetName}
                   compareResult={result}
-                  onSelectLeftSheet={setLeftSheetName}
-                  onSelectRightSheet={setRightSheetName}
+                  leftRawBuffer={leftRawBuffer}
+                  onSelectLeftSheet={(name) => {
+                    if (name !== leftSheetName) {
+                      setLeftSheetName(name);
+                      setResult(null);
+                      toast.info(`تم تغيير الورقة المرجعية إلى «${name}» — اضغط مقارنة لتحديث الفروق.`);
+                    }
+                  }}
+                  onSelectRightSheet={(name) => {
+                    if (name !== rightSheetName) {
+                      setRightSheetName(name);
+                      setResult(null);
+                      toast.info(`تم تغيير الورقة المقارنة إلى «${name}» — اضغط مقارنة لتحديث الفروق.`);
+                    }
+                  }}
                 />
               ) : (
               <>
@@ -1194,7 +1262,7 @@ function UnifiedCompareCenterPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {metadataDiffs.slice(0, 100).map((md, idx) => (
+                        {metadataDiffs.map((md, idx) => (
                           <tr key={idx}>
                             <td className="p-1.5 font-mono">{md.kind}</td>
                             <td className="p-1.5 font-mono">{md.key}</td>

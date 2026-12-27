@@ -11,6 +11,7 @@ import {
   Users,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { isLocalDevelopment } from "@/lib/local-development";
 import { estimationClient } from "@/lib/estimation-client";
 import {
   useActiveCompanyId,
@@ -91,7 +92,7 @@ export function ContextBar({ pathname }: { pathname: string }) {
 
   const { data: activeRevision = null } = useQuery({
     queryKey: ["context-bar-revision", activeProjectId, activeTenderId, activeRevisionId],
-    enabled: visible && Boolean(activeProjectId),
+    enabled: visible && Boolean(activeProjectId) && !isLocalDevelopment(),
     queryFn: async () => {
       if (!activeProjectId) return null;
       try {

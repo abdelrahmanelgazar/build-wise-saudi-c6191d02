@@ -1,13 +1,16 @@
 import type { CanonicalSheet } from "../types/canonical";
 
-export type MergeDecisionAction = "accept_right" | "keep_left" | "reject";
+export type MergeDecisionAction = "accept_right" | "keep_left" | "delete_row" | "reject";
 
 export interface MergeDecisionEntry {
   diffId: string;
   action: MergeDecisionAction;
   sheetName: string;
+  /** Original 0-based Excel row index (matches CanonicalRow.sourceRowIndex). */
   leftRowIndex: number | null;
+  /** Original 0-based Excel row index (matches CanonicalRow.sourceRowIndex). */
   rightRowIndex: number | null;
+  /** Original 0-based Excel column index. */
   colIndex: number | null;
   value: string | number | boolean | null;
   formula: string | null;
@@ -80,76 +83,167 @@ export function getResolvedDiffIds(state: ChangeSetState): Set<string> {
   return new Set(Object.keys(state.decisions));
 }
 
+function toExcelJsValue(
+  value: string | number | boolean | null | undefined,
+  formula?: string | null,
+): string | number | boolean | null | { formula: string; result?: string | number | boolean } {
+  if (formula) {
+    const clean = formula.replace(/^=/, "");
+    return value !== null && value !== undefined
+      ? { formula: clean, result: value }
+      : { formula: clean };
+  }
+  return value ?? null;
+}
+
 /**
  * Generates a brand-new merged XLSX ArrayBuffer using ExcelJS without ever mutating
- * the original left/right CanonicalSheet objects.
+ * the original workbooks.
+ *
+ * P0 Fixes (V3.1):
+ * - Maps `sourceRowIndex` via an explicit Map (never indexes `mergedRows[sourceRowIndex]` blindly!).
+ * - When `originalWorkbookBuffer` is supplied, loads the FULL original workbook (preserving ALL
+ *   worksheets, header rows, styles, borders, merged cells, defined names, and print settings)
+ *   and patches only the targeted cells/rows.
+ * - Supports `delete_row` actions (applied in descending row order so coordinates stay accurate).
+ * - Blocks export when unresolved conflict diff IDs exist (unless caller explicitly overrides).
  */
 export async function buildMergedXlsxBuffer(
   baseSheet: CanonicalSheet,
   targetSheet: CanonicalSheet,
   state: ChangeSetState,
+  options?: {
+    originalWorkbookBuffer?: ArrayBuffer | null;
+    unresolvedConflictIds?: string[];
+  },
 ): Promise<ArrayBuffer> {
+  const unresolvedConflicts = (options?.unresolvedConflictIds ?? []).filter(
+    (id) => !Object.prototype.hasOwnProperty.call(state.decisions, id),
+  );
+  if (unresolvedConflicts.length > 0) {
+    throw new Error(
+      `لا يمكن تصدير المصنف المدمج لوجود (${unresolvedConflicts.length}) تعارضات غير محسومة. احسم التعارضات أولاً.`,
+    );
+  }
+
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
+
+  // Lossless path: load entire original workbook buffer so all sheets, headers & formatting survive
+  if (options?.originalWorkbookBuffer) {
+    await workbook.xlsx.load(options.originalWorkbookBuffer);
+    const ws = workbook.getWorksheet(baseSheet.name) ?? workbook.worksheets[0];
+    if (!ws) {
+      throw new Error(`تعذر العثور على ورقة العمل "${baseSheet.name}" داخل المصنف الأصلي.`);
+    }
+
+    const rowDeletes = new Set<number>();
+    const rowsToAdd: number[] = [];
+
+    for (const decision of Object.values(state.decisions)) {
+      if (decision.action === "delete_row" && decision.leftRowIndex !== null) {
+        rowDeletes.add(decision.leftRowIndex + 1); // ExcelJS is 1-based
+        continue;
+      }
+      if (decision.action !== "accept_right") continue;
+
+      if (decision.leftRowIndex !== null && decision.colIndex !== null) {
+        // Exact 1-based Excel cell coordinate from preserved sourceRowIndex
+        const cell = ws.getCell(decision.leftRowIndex + 1, decision.colIndex + 1);
+        cell.value = toExcelJsValue(decision.value, decision.formula);
+      } else if (decision.leftRowIndex === null && decision.rightRowIndex !== null) {
+        rowsToAdd.push(decision.rightRowIndex);
+      }
+    }
+
+    // Apply row deletions in descending order so earlier indices never shift
+    const sortedDeletes = Array.from(rowDeletes).sort((a, b) => b - a);
+    for (const excelRowNo of sortedDeletes) {
+      ws.spliceRows(excelRowNo, 1);
+    }
+
+    // Append accepted added rows from targetSheet (deduplicated)
+    const uniqueAdds = Array.from(new Set(rowsToAdd)).sort((a, b) => a - b);
+    const rightBySourceRow = new Map(targetSheet.rows.map((r) => [r.sourceRowIndex, r]));
+    const maxCols = Math.max(baseSheet.colCount, targetSheet.colCount);
+    for (const srcRowIdx of uniqueAdds) {
+      const rRow = rightBySourceRow.get(srcRowIdx);
+      if (!rRow) continue;
+      const vals: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }> = [];
+      for (let c = 0; c < maxCols; c += 1) {
+        const cell = rRow.cells[c];
+        vals.push(cell ? toExcelJsValue(cell.rawValue ?? cell.displayText, cell.formula) : "");
+      }
+      ws.addRow(vals);
+    }
+
+    const out = await workbook.xlsx.writeBuffer();
+    return out instanceof ArrayBuffer ? out : new Uint8Array(out as ArrayBufferLike).slice().buffer;
+  }
+
+  // Fallback path (e.g. pasted/synthetic workbooks without raw XLSX bytes):
+  // Build an explicit sourceRowIndex -> arrayIndex map so edits ALWAYS hit the right item!
   const ws = workbook.addWorksheet(baseSheet.name || "Merged");
+  const maxCols = Math.max(baseSheet.colCount, targetSheet.colCount);
 
-  // Clone rows from baseSheet (immutable copy)
-  const mergedRows: Array<Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }>> =
-    baseSheet.rows.map((row) => {
-      const arr: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }> = [];
-      for (let c = 0; c < Math.max(baseSheet.colCount, targetSheet.colCount); c += 1) {
-        const cell = row.cells[c];
-        if (!cell) {
-          arr.push("");
-        } else if (cell.formula) {
-          arr.push({
-            formula: cell.formula.replace(/^=/, ""),
-            ...(cell.rawValue !== null ? { result: cell.rawValue } : {}),
-          });
-        } else {
-          arr.push(cell.rawValue ?? cell.displayText);
-        }
-      }
-      return arr;
-    });
+  const sourceRowToArrayIdx = new Map<number, number>();
+  const mergedRows: Array<{
+    sourceRowIndex: number;
+    values: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }>;
+    deleted: boolean;
+  }> = baseSheet.rows.map((row, idx) => {
+    sourceRowToArrayIdx.set(row.sourceRowIndex, idx);
+    const values: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }> = [];
+    for (let c = 0; c < maxCols; c += 1) {
+      const cell = row.cells[c];
+      values.push(cell ? toExcelJsValue(cell.rawValue ?? cell.displayText, cell.formula) : "");
+    }
+    return { sourceRowIndex: row.sourceRowIndex, values, deleted: false };
+  });
 
-  // Apply accepted right-side decisions onto the draft clone
+  const rightBySourceRow = new Map(targetSheet.rows.map((r) => [r.sourceRowIndex, r]));
+  const addedSeen = new Set<number>();
+
   for (const decision of Object.values(state.decisions)) {
-    if (decision.action !== "accept_right") continue;
-    if (decision.leftRowIndex !== null && decision.colIndex !== null) {
-      const targetRow = mergedRows[decision.leftRowIndex];
-      if (targetRow) {
-        targetRow[decision.colIndex] = decision.formula
-          ? {
-              formula: decision.formula.replace(/^=/, ""),
-              ...(decision.value !== null ? { result: decision.value } : {}),
-            }
-          : decision.value;
+    if (decision.action === "delete_row" && decision.leftRowIndex !== null) {
+      const arrIdx = sourceRowToArrayIdx.get(decision.leftRowIndex);
+      if (arrIdx !== undefined && mergedRows[arrIdx]) {
+        mergedRows[arrIdx]!.deleted = true;
       }
-    } else if (decision.leftRowIndex === null && decision.rightRowIndex !== null) {
-      // Added row transferred from right sheet
-      const rRow = targetSheet.rows.find((r) => r.sourceRowIndex === decision.rightRowIndex);
+      continue;
+    }
+
+    if (decision.action !== "accept_right") continue;
+
+    if (decision.leftRowIndex !== null && decision.colIndex !== null) {
+      const arrIdx = sourceRowToArrayIdx.get(decision.leftRowIndex);
+      if (arrIdx === undefined) continue;
+      const targetRow = mergedRows[arrIdx];
+      if (targetRow && !targetRow.deleted) {
+        targetRow.values[decision.colIndex] = toExcelJsValue(decision.value, decision.formula);
+      }
+    } else if (
+      decision.leftRowIndex === null &&
+      decision.rightRowIndex !== null &&
+      !addedSeen.has(decision.rightRowIndex)
+    ) {
+      addedSeen.add(decision.rightRowIndex);
+      const rRow = rightBySourceRow.get(decision.rightRowIndex);
       if (rRow) {
-        const arr: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }> = [];
-        for (let c = 0; c < Math.max(baseSheet.colCount, targetSheet.colCount); c += 1) {
+        const values: Array<string | number | boolean | null | { formula: string; result?: string | number | boolean }> = [];
+        for (let c = 0; c < maxCols; c += 1) {
           const cell = rRow.cells[c];
-          if (!cell) arr.push("");
-          else if (cell.formula) {
-            arr.push({
-              formula: cell.formula.replace(/^=/, ""),
-              ...(cell.rawValue !== null ? { result: cell.rawValue } : {}),
-            });
-          } else {
-            arr.push(cell.rawValue ?? cell.displayText);
-          }
+          values.push(cell ? toExcelJsValue(cell.rawValue ?? cell.displayText, cell.formula) : "");
         }
-        mergedRows.push(arr);
+        mergedRows.push({ sourceRowIndex: rRow.sourceRowIndex, values, deleted: false });
       }
     }
   }
 
-  for (const rowVals of mergedRows) {
-    ws.addRow(rowVals);
+  for (const row of mergedRows) {
+    if (!row.deleted) {
+      ws.addRow(row.values);
+    }
   }
 
   const out = await workbook.xlsx.writeBuffer();
