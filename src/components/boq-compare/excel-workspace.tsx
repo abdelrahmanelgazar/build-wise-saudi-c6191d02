@@ -90,6 +90,8 @@ export interface ExcelCompareWorkspaceProps {
   compareResult: CompareResult | null;
   /** Optional raw XLSX ArrayBuffer of left workbook for lossless full-workbook ExcelJS merge. */
   leftRawBuffer?: ArrayBuffer | null;
+  /** Exact fileName of the workbook from which `leftRawBuffer` was read (guards against stale buffers). */
+  leftRawSourceName?: string | null;
   onSelectLeftSheet?: (sheetName: string) => void;
   onSelectRightSheet?: (sheetName: string) => void;
 }
@@ -101,6 +103,7 @@ export function ExcelCompareWorkspace({
   rightSheetName,
   compareResult,
   leftRawBuffer = null,
+  leftRawSourceName = null,
   onSelectLeftSheet,
   onSelectRightSheet,
 }: ExcelCompareWorkspaceProps) {
@@ -323,7 +326,25 @@ export function ExcelCompareWorkspace({
   const handleAcceptRightForDiff = (item: UnifiedDiffItem) => {
     const slot = alignment.slots[item.slotIndex];
     if (!slot) return;
-    const rightCell = item.colIndex !== null ? slot.rightRow?.cells[item.colIndex] : null;
+    if (item.visualKind === "deleted") {
+      setChangeSet((prev) =>
+        applyMergeDecision(prev, {
+          diffId: item.id,
+          action: "delete_row",
+          sheetName: item.sheetName,
+          leftRowIndex: slot.leftRow?.sourceRowIndex ?? null,
+          rightRowIndex: null,
+          colIndex: null,
+          value: null,
+          formula: null,
+        }),
+      );
+      toast.success(`تم اعتماد حذف الصف (${item.cellAddress}) داخل مسودة الدمج.`);
+      return;
+    }
+    const readCol = item.rightColIndex ?? item.colIndex;
+    const writeCol = item.leftColIndex ?? item.colIndex;
+    const rightCell = readCol !== null ? slot.rightRow?.cells[readCol] : null;
     setChangeSet((prev) =>
       applyMergeDecision(prev, {
         diffId: item.id,
@@ -331,7 +352,7 @@ export function ExcelCompareWorkspace({
         sheetName: item.sheetName,
         leftRowIndex: slot.leftRow?.sourceRowIndex ?? null,
         rightRowIndex: slot.rightRow?.sourceRowIndex ?? null,
-        colIndex: item.colIndex,
+        colIndex: writeCol,
         value: rightCell?.rawValue ?? item.newValue,
         formula: rightCell?.formula ?? item.newFormula,
       }),
@@ -342,14 +363,28 @@ export function ExcelCompareWorkspace({
   const handleAcceptAllFiltered = () => {
     const entries = filteredDiffs.map((item) => {
       const slot = alignment.slots[item.slotIndex];
-      const rightCell = item.colIndex !== null ? slot?.rightRow?.cells[item.colIndex] : null;
+      if (item.visualKind === "deleted") {
+        return {
+          diffId: item.id,
+          action: "delete_row" as const,
+          sheetName: item.sheetName,
+          leftRowIndex: slot?.leftRow?.sourceRowIndex ?? null,
+          rightRowIndex: null,
+          colIndex: null,
+          value: null,
+          formula: null,
+        };
+      }
+      const readCol = item.rightColIndex ?? item.colIndex;
+      const writeCol = item.leftColIndex ?? item.colIndex;
+      const rightCell = readCol !== null ? slot?.rightRow?.cells[readCol] : null;
       return {
         diffId: item.id,
         action: "accept_right" as const,
         sheetName: item.sheetName,
         leftRowIndex: slot?.leftRow?.sourceRowIndex ?? null,
         rightRowIndex: slot?.rightRow?.sourceRowIndex ?? null,
-        colIndex: item.colIndex,
+        colIndex: writeCol,
         value: rightCell?.rawValue ?? item.newValue,
         formula: rightCell?.formula ?? item.newFormula,
       };
@@ -367,6 +402,8 @@ export function ExcelCompareWorkspace({
         .map((d) => d.id);
       const buf = await buildMergedXlsxBuffer(leftSheet, rightSheet, changeSet, {
         originalWorkbookBuffer: leftRawBuffer,
+        expectedWorkbookFileName: leftWorkbook?.fileName ?? null,
+        sourceWorkbookFileName: leftRawSourceName,
         unresolvedConflictIds,
       });
       downloadMergedWorkbook(buf, `Taqdiri-Merged-${leftSheet.name}.xlsx`);

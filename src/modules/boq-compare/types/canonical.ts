@@ -48,6 +48,10 @@ export interface CanonicalSheet {
   colCount: number;
   headers: string[];
   headerRowIndex: number;
+  /** Original 0-based Excel start row of ws["!ref"] (0 when starting at A1). */
+  originRowIndex?: number;
+  /** Original 0-based Excel start column of ws["!ref"] (0 when starting at A1). */
+  originColIndex?: number;
   rows: CanonicalRow[];
   mergedRanges: string[];
   warnings: string[];

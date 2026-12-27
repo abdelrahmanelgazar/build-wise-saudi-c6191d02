@@ -136,6 +136,8 @@ function UnifiedCompareCenterPage() {
   const [rightWb, setRightWb] = useState<CanonicalWorkbook | null>(null);
   const [leftRawBuffer, setLeftRawBuffer] = useState<ArrayBuffer | null>(null);
   const [rightRawBuffer, setRightRawBuffer] = useState<ArrayBuffer | null>(null);
+  const [leftRawSourceName, setLeftRawSourceName] = useState<string | null>(null);
+  const [rightRawSourceName, setRightRawSourceName] = useState<string | null>(null);
   const [leftMeta, setLeftMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [rightMeta, setRightMeta] = useState<WorkbookMetadataSnapshot | null>(null);
   const [leftSheetName, setLeftSheetName] = useState("");
@@ -300,11 +302,13 @@ function UnifiedCompareCenterPage() {
       if (side === "left") {
         setLeftWb(wb);
         setLeftRawBuffer(rawBuf ? rawBuf.slice(0) : null);
+        setLeftRawSourceName(rawBuf ? file.name : null);
         setLeftMeta(meta);
         setLeftSheetName(wb.sheets[0]?.name ?? "");
       } else {
         setRightWb(wb);
         setRightRawBuffer(rawBuf ? rawBuf.slice(0) : null);
+        setRightRawSourceName(rawBuf ? file.name : null);
         setRightMeta(meta);
         setRightSheetName(wb.sheets[0]?.name ?? "");
       }
@@ -327,9 +331,15 @@ function UnifiedCompareCenterPage() {
     });
     if (pasteTarget === "left") {
       setLeftWb(wb);
+      setLeftRawBuffer(null);
+      setLeftRawSourceName(null);
+      setLeftMeta(null);
       setLeftSheetName(wb.sheets[0]?.name ?? "");
     } else {
       setRightWb(wb);
+      setRightRawBuffer(null);
+      setRightRawSourceName(null);
+      setRightMeta(null);
       setRightSheetName(wb.sheets[0]?.name ?? "");
     }
     setPasteTarget(null);
@@ -378,6 +388,12 @@ function UnifiedCompareCenterPage() {
     const rw = parsePastedTextToWorkbook({ text: EXAMPLE_RIGHT_TSV, label: "مثال_REV01.xlsx" });
     setLeftWb(lw);
     setRightWb(rw);
+    setLeftRawBuffer(null);
+    setRightRawBuffer(null);
+    setLeftRawSourceName(null);
+    setRightRawSourceName(null);
+    setLeftMeta(null);
+    setRightMeta(null);
     setLeftSheetName(lw.sheets[0]?.name ?? "");
     setRightSheetName(rw.sheets[0]?.name ?? "");
     setResult(null);
@@ -453,12 +469,15 @@ function UnifiedCompareCenterPage() {
   const reverseSides = () => {
     const tmpWb = leftWb;
     const tmpBuf = leftRawBuffer;
+    const tmpBufName = leftRawSourceName;
     const tmpSh = leftSheetName;
     const tmpKeys = keyColsLeft;
     setLeftWb(rightWb);
     setRightWb(tmpWb);
     setLeftRawBuffer(rightRawBuffer);
     setRightRawBuffer(tmpBuf);
+    setLeftRawSourceName(rightRawSourceName);
+    setRightRawSourceName(tmpBufName);
     setLeftSheetName(rightSheetName);
     setRightSheetName(tmpSh);
     setKeyColsLeft(keyColsRight);
@@ -1098,6 +1117,7 @@ function UnifiedCompareCenterPage() {
                   rightSheetName={rightSheetName}
                   compareResult={result}
                   leftRawBuffer={leftRawBuffer}
+                  leftRawSourceName={leftRawSourceName}
                   onSelectLeftSheet={(name) => {
                     if (name !== leftSheetName) {
                       setLeftSheetName(name);

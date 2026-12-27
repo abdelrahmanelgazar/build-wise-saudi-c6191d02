@@ -66,7 +66,12 @@ export interface UnifiedDiffItem {
   rightAddress: string | null;
   itemLabel: string;
   colLabel: string;
+  /** Target column index in LEFT workbook (0-based Excel column). */
   colIndex: number | null;
+  /** Explicit 0-based Excel column index in LEFT workbook for column-order-invariant merge. */
+  leftColIndex?: number | null;
+  /** Explicit 0-based Excel column index in RIGHT workbook for reading the new value. */
+  rightColIndex?: number | null;
   visualKind: V3DiffVisualKind;
   symbol: string;
   oldValue: string;
@@ -331,18 +336,22 @@ export function buildAlignmentIndex(
         cellBadges.set(`right:${group.rightRow.sourceRowIndex}:${cd.rightCell.colIndex}`, badge);
       }
 
-      const colIndex = cd.rightCell?.colIndex ?? cd.leftCell?.colIndex ?? null;
+      const leftColIndex = cd.leftCell?.colIndex ?? null;
+      const rightColIndex = cd.rightCell?.colIndex ?? null;
+      const colIndex = leftColIndex ?? rightColIndex ?? null;
       diffItems.push({
         id: `${group.id}:cell:${idx}:${cd.leftAddress ?? cd.rightAddress ?? idx}`,
         groupId: group.id,
         slotIndex,
         sheetName,
-        cellAddress: cd.rightAddress ?? cd.leftAddress ?? "—",
+        cellAddress: cd.leftAddress ?? cd.rightAddress ?? "—",
         leftAddress: cd.leftAddress,
         rightAddress: cd.rightAddress,
         itemLabel,
         colLabel: cd.colLabel,
         colIndex,
+        leftColIndex,
+        rightColIndex,
         visualKind: cKind,
         symbol: V3_DIFF_SYMBOL[cKind],
         oldValue: cd.leftCell?.displayText ?? "",

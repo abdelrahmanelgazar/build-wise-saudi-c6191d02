@@ -1,344 +1,657 @@
 import ExcelJS from "exceljs";
 import { describe, expect, it } from "vitest";
+import { parseWorkbookArrayBuffer } from "../modules/boq-compare/adapters/excelAdapter";
+import { buildAlignmentIndex } from "../modules/boq-compare/engine/alignmentIndex";
 import {
   applyMergeDecision,
   buildMergedXlsxBuffer,
   createEmptyChangeSet,
 } from "../modules/boq-compare/engine/changeSet";
+import { runCompareEngine } from "../modules/boq-compare/engine/diffEngine";
 import {
   compareOneToMany,
   computeAllToAllMatrix,
 } from "../modules/boq-compare/engine/multiFileCompare";
-import { colIndexToLetter } from "../modules/boq-compare/engine/alignmentIndex";
-import type { CanonicalCell, CanonicalRow, CanonicalSheet, CanonicalWorkbook } from "../modules/boq-compare/types/canonical";
+import { autoMapColumns } from "../modules/boq-compare";
+import { DEFAULT_COMPARE_CONFIG } from "../modules/boq-compare/types/config";
+import type { CanonicalSheet, CanonicalWorkbook } from "../modules/boq-compare/types/canonical";
 
-function makeCell(colIndex: number, rowIndex: number, raw: string | number, formula?: string): CanonicalCell {
-  return {
-    address: `${colIndexToLetter(colIndex)}${rowIndex + 1}`,
-    colIndex,
-    rowIndex,
-    kind: formula ? "formula" : typeof raw === "number" ? "number" : "string",
-    rawValue: raw,
-    displayText: String(raw),
-    ...(formula ? { formula, cachedResultState: "cached" } : {}),
-  };
+async function toArrayBuffer(wb: ExcelJS.Workbook): Promise<ArrayBuffer> {
+  const raw = await wb.xlsx.writeBuffer();
+  return raw instanceof ArrayBuffer
+    ? raw
+    : new Uint8Array(raw as ArrayBufferLike).slice().buffer;
 }
 
-function makeRow(sourceRowIndex: number, values: Array<string | number>): CanonicalRow {
-  return {
-    sourceRowIndex,
-    cells: Object.fromEntries(values.map((v, c) => [c, makeCell(c, sourceRowIndex, v)])),
-  };
+function compareAndAlign(
+  leftBuf: ArrayBuffer,
+  leftName: string,
+  rightBuf: ArrayBuffer,
+  rightName: string,
+  sheetName: string,
+  keyRole: "item_code" = "item_code",
+) {
+  const leftWb = parseWorkbookArrayBuffer({ buffer: leftBuf, fileName: leftName });
+  const rightWb = parseWorkbookArrayBuffer({ buffer: rightBuf, fileName: rightName });
+  const leftSheet = leftWb.sheets.find((s) => s.name === sheetName)!;
+  const rightSheet = rightWb.sheets.find((s) => s.name === sheetName)!;
+  const mappings = autoMapColumns(leftSheet, rightSheet);
+  const keyMap = mappings.find((m) => m.canonicalRole === keyRole)!;
+  const result = runCompareEngine({
+    leftWorkbook: leftWb,
+    rightWorkbook: rightWb,
+    config: {
+      ...DEFAULT_COMPARE_CONFIG,
+      leftSheetName: sheetName,
+      rightSheetName: sheetName,
+      keyColIndicesLeft: [keyMap.leftColIndex!],
+      keyColIndicesRight: [keyMap.rightColIndex!],
+      columnMappings: mappings,
+    },
+  });
+  const alignment = buildAlignmentIndex(leftSheet, rightSheet, result);
+  return { leftWb, rightWb, leftSheet, rightSheet, result, alignment };
 }
 
-function makeSheet(
-  name: string,
+function makeSimpleWorkbook(
+  fileName: string,
+  sheetName: string,
   headers: string[],
-  rows: CanonicalRow[],
-  headerRowIndex = 0,
-): CanonicalSheet {
-  return {
-    name,
+  dataRows: Array<Array<string | number>>,
+): CanonicalWorkbook {
+  const sheet: CanonicalSheet = {
+    name: sheetName,
     orderIndex: 0,
     isHidden: false,
-    rowCount: rows.length,
+    rowCount: dataRows.length,
     colCount: headers.length,
     headers,
-    headerRowIndex,
-    rows,
+    headerRowIndex: 0,
+    rows: dataRows.map((arr, r) => ({
+      sourceRowIndex: r + 1,
+      cells: Object.fromEntries(
+        arr.map((v, c) => [
+          c,
+          {
+            address: `${String.fromCharCode(65 + c)}${r + 2}`,
+            colIndex: c,
+            rowIndex: r + 1,
+            kind: typeof v === "number" ? "number" : "string",
+            rawValue: v,
+            displayText: String(v),
+          },
+        ]),
+      ),
+    })),
     mergedRanges: [],
     warnings: [],
   };
-}
-
-function makeWorkbook(fileName: string, sheets: CanonicalSheet[]): CanonicalWorkbook {
   return {
     id: fileName,
     sourceKind: "excel",
     fileName,
-    sheets,
+    sheets: [sheet],
     warnings: [],
     rowLimitWarning: false,
     createdAt: new Date().toISOString(),
   };
 }
 
-describe("Compare Center V3.1 — Data Integrity Acceptance Tests", () => {
-  it("patches the exact row via sourceRowIndex when header is at row 14 and data starts at row 15 (fallback path)", async () => {
-    // 0-based sourceRowIndex: 13 = Excel row 14 (header), 14 = Excel row 15 (Concrete), 15 = Excel row 16 (Steel)
-    const baseSheet = makeSheet(
-      "BOQ",
-      ["Code", "Item", "Qty", "Rate"],
-      [
-        makeRow(14, ["1.1", "Concrete", 10, 250]),
-        makeRow(15, ["1.2", "Steel", 20, 2800]),
-        makeRow(16, ["1.3", "Paint", 50, 35]),
-      ],
-      13,
-    );
-    const targetSheet = makeSheet(
-      "BOQ",
-      ["Code", "Item", "Qty", "Rate"],
-      [
-        makeRow(14, ["1.1", "Concrete", 10, 270]),
-        makeRow(15, ["1.2", "Steel", 20, 2800]),
-        makeRow(16, ["1.3", "Paint", 50, 35]),
-      ],
-      13,
-    );
+describe("Compare Center V3.1.1 — End-to-End XLSX Data Integrity Suite", () => {
+  it("1. Range starting at A1 patches exact cell and leaves untouched cells intact", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]);
+    lw.addRow(["001", "Concrete", 10]);
+    lw.addRow(["002", "Steel", 20]);
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["001", "Concrete", 15]);
+    rw.addRow(["002", "Steel", 20]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C2")!;
+    expect(qtyDiff).toBeDefined();
 
     let cs = createEmptyChangeSet();
     cs = applyMergeDecision(cs, {
-      diffId: "d-concrete-rate",
+      diffId: qtyDiff.id,
       action: "accept_right",
       sheetName: "BOQ",
-      leftRowIndex: 14, // Excel row 15 (array index 0!)
-      rightRowIndex: 14,
-      colIndex: 3, // Rate column
-      value: 270,
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 15,
       formula: null,
     });
 
-    const outBuf = await buildMergedXlsxBuffer(baseSheet, targetSheet, cs);
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(outBuf);
-    const ws = wb.getWorksheet("BOQ")!;
-
-    // Row 1 = Concrete (patched), Row 2 = Steel (untouched!), Row 3 = Paint (untouched!)
-    expect(ws.getCell(1, 2).value).toBe("Concrete");
-    expect(ws.getCell(1, 4).value).toBe(270);
-    expect(ws.getCell(2, 2).value).toBe("Steel");
-    expect(ws.getCell(2, 4).value).toBe(2800);
-    expect(ws.getCell(3, 2).value).toBe("Paint");
-    expect(ws.getCell(3, 4).value).toBe(35);
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+      expectedWorkbookFileName: "L.xlsx",
+      sourceWorkbookFileName: "L.xlsx",
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("C2").value).toBe(15);
+    expect(ws.getCell("C3").value).toBe(20);
+    expect(ws.getCell("B2").value).toBe("Concrete");
   });
 
-  it("preserves ALL 3 sheets, formulas, styles, and untouched cells in lossless ExcelJS round-trip merge", async () => {
-    const src = new ExcelJS.Workbook();
+  it("2. Range starting at A14 preserves row offset across parse -> compare -> merge -> reload", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.getCell("A14").value = "Item Code";
+    lw.getCell("B14").value = "Description";
+    lw.getCell("C14").value = "Quantity";
+    lw.getCell("A15").value = "001";
+    lw.getCell("B15").value = "Concrete";
+    lw.getCell("C15").value = 10;
 
-    const s1 = src.addWorksheet("Summary");
-    s1.getCell("A1").value = "Project Total";
-    s1.getCell("B1").value = { formula: "SUM(BOQ!D15:D16)", result: 58500 };
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.getCell("A14").value = "Item Code";
+    rw.getCell("B14").value = "Description";
+    rw.getCell("C14").value = "Quantity";
+    rw.getCell("A15").value = "001";
+    rw.getCell("B15").value = "Concrete";
+    rw.getCell("C15").value = 15;
 
-    const s2 = src.addWorksheet("BOQ");
-    s2.getCell("A14").value = "Code";
-    s2.getCell("B14").value = "Item";
-    s2.getCell("C14").value = "Qty";
-    s2.getCell("D14").value = "Rate";
-    s2.getCell("A14").font = { bold: true };
-    s2.getCell("A15").value = "1.1";
-    s2.getCell("B15").value = "Concrete";
-    s2.getCell("C15").value = 10;
-    s2.getCell("D15").value = 250;
-    s2.getCell("A16").value = "1.2";
-    s2.getCell("B16").value = "Steel";
-    s2.getCell("C16").value = 20;
-    s2.getCell("D16").value = 2800;
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
 
-    const s3 = src.addWorksheet("Notes");
-    s3.getCell("A1").value = "Keep this sheet intact";
-
-    const rawBytes = await src.xlsx.writeBuffer();
-    const originalBuffer =
-      rawBytes instanceof ArrayBuffer
-        ? rawBytes
-        : new Uint8Array(rawBytes as ArrayBufferLike).slice().buffer;
-
-    const baseSheet = makeSheet(
-      "BOQ",
-      ["Code", "Item", "Qty", "Rate"],
-      [
-        makeRow(14, ["1.1", "Concrete", 10, 250]),
-        makeRow(15, ["1.2", "Steel", 20, 2800]),
-      ],
-      13,
-    );
-    const targetSheet = makeSheet(
-      "BOQ",
-      ["Code", "Item", "Qty", "Rate"],
-      [
-        makeRow(14, ["1.1", "Concrete", 10, 295]),
-        makeRow(15, ["1.2", "Steel", 20, 2800]),
-      ],
-      13,
-    );
+    expect(leftSheet.headerRowIndex).toBe(13);
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "C15")!;
+    expect(qtyDiff).toBeDefined();
 
     let cs = createEmptyChangeSet();
     cs = applyMergeDecision(cs, {
-      diffId: "d-patch-1",
+      diffId: qtyDiff.id,
       action: "accept_right",
       sheetName: "BOQ",
-      leftRowIndex: 14, // Excel row 15
-      rightRowIndex: 14,
-      colIndex: 3, // Col D
-      value: 295,
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 15,
       formula: null,
     });
 
-    const mergedBuf = await buildMergedXlsxBuffer(baseSheet, targetSheet, cs, {
-      originalWorkbookBuffer: originalBuffer,
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
     });
-
-    const reloaded = new ExcelJS.Workbook();
-    await reloaded.xlsx.load(mergedBuf);
-
-    // ALL 3 sheets survived
-    expect(reloaded.worksheets.map((w) => w.name)).toEqual(["Summary", "BOQ", "Notes"]);
-
-    // Formula in Summary survived
-    const summaryCell = reloaded.getWorksheet("Summary")!.getCell("B1").value as { formula: string };
-    expect(summaryCell.formula).toBe("SUM(BOQ!D15:D16)");
-
-    // Notes sheet survived
-    expect(reloaded.getWorksheet("Notes")!.getCell("A1").value).toBe("Keep this sheet intact");
-
-    // Target cell in BOQ row 15 col D updated, header style & row 16 untouched
-    const boq = reloaded.getWorksheet("BOQ")!;
-    expect(boq.getCell("A14").font?.bold).toBe(true);
-    expect(boq.getCell("D15").value).toBe(295);
-    expect(boq.getCell("D16").value).toBe(2800);
-    expect(boq.getCell("B16").value).toBe("Steel");
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("C15").value).toBe(15);
+    expect(ws.getCell("C2").value).toBeNull();
   });
 
-  it("blocks merged workbook export when unresolved conflicts exist", async () => {
-    const sheet = makeSheet("BOQ", ["Code", "Rate"], [makeRow(1, ["1", 100])]);
+  it("3. Range starting at C14:E15 (reviewer reproduction!) writes 15 to E15 and leaves C2 EMPTY", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.getCell("C14").value = "Item Code";
+    lw.getCell("D14").value = "Description";
+    lw.getCell("E14").value = "Quantity";
+    lw.getCell("C15").value = "001";
+    lw.getCell("D15").value = "Concrete";
+    lw.getCell("E15").value = 10;
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.getCell("C14").value = "Item Code";
+    rw.getCell("D14").value = "Description";
+    rw.getCell("E14").value = "Quantity";
+    rw.getCell("C15").value = "001";
+    rw.getCell("D15").value = "Concrete";
+    rw.getCell("E15").value = 15;
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+
+    expect(leftSheet.originRowIndex).toBe(13);
+    expect(leftSheet.originColIndex).toBe(2);
+    expect(leftSheet.headerRowIndex).toBe(13);
+    expect(leftSheet.rows[0]!.sourceRowIndex).toBe(14);
+    expect(leftSheet.rows[0]!.cells[4]?.address).toBe("E15");
+
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "E15")!;
+    expect(qtyDiff).toBeDefined();
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex ?? qtyDiff.colIndex,
+      value: 15,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    // CRITICAL REVIEWER ASSERTIONS:
+    expect(ws.getCell("E15").value).toBe(15);
+    expect(ws.getCell("C2").value).toBeNull();
+    expect(ws.getCell("C15").value).toBe("001");
+    expect(ws.getCell("D15").value).toBe("Concrete");
+  });
+
+  it("4. Range starting at H50 detects header at row 50 and patches J51 accurately", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.getCell("H50").value = "Item Code";
+    lw.getCell("I50").value = "Description";
+    lw.getCell("J50").value = "Quantity";
+    lw.getCell("H51").value = "A-01";
+    lw.getCell("I51").value = "Excavation";
+    lw.getCell("J51").value = 100;
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.getCell("H50").value = "Item Code";
+    rw.getCell("I50").value = "Description";
+    rw.getCell("J50").value = "Quantity";
+    rw.getCell("H51").value = "A-01";
+    rw.getCell("I51").value = "Excavation";
+    rw.getCell("J51").value = 250;
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+
+    expect(leftSheet.headerRowIndex).toBe(49);
+    const diff = alignment.diffItems.find((d) => d.leftAddress === "J51")!;
+    expect(diff).toBeDefined();
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: diff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[diff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[diff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: diff.leftColIndex ?? diff.colIndex,
+      value: 250,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("J51").value).toBe(250);
+    expect(ws.getCell("H51").value).toBe("A-01");
+    expect(ws.getCell("C2").value).toBeNull();
+  });
+
+  it("5. Multi-row title banner above table is preserved untouched", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.getCell("A1").value = "MINISTRY OF HEALTH";
+    lw.getCell("A2").value = "RIYADH HOSPITAL BOQ";
+    lw.getCell("A3").value = "REV.00";
+    lw.getCell("A5").value = "Item Code";
+    lw.getCell("B5").value = "Description";
+    lw.getCell("C5").value = "Quantity";
+    lw.getCell("A6").value = "1";
+    lw.getCell("B6").value = "Concrete";
+    lw.getCell("C6").value = 50;
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.getCell("A1").value = "MINISTRY OF HEALTH";
+    rw.getCell("A2").value = "RIYADH HOSPITAL BOQ";
+    rw.getCell("A3").value = "REV.01";
+    rw.getCell("A5").value = "Item Code";
+    rw.getCell("B5").value = "Description";
+    rw.getCell("C5").value = "Quantity";
+    rw.getCell("A6").value = "1";
+    rw.getCell("B6").value = "Concrete";
+    rw.getCell("C6").value = 75;
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const diff = alignment.diffItems.find((d) => d.leftAddress === "C6")!;
+    expect(diff).toBeDefined();
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: diff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[diff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[diff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: diff.leftColIndex ?? diff.colIndex,
+      value: 75,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("A1").value).toBe("MINISTRY OF HEALTH");
+    expect(ws.getCell("A2").value).toBe("RIYADH HOSPITAL BOQ");
+    expect(ws.getCell("C6").value).toBe(75);
+  });
+
+  it("6. Preserves ALL 5 sheets, formulas, bold styles, and untouched cells", async () => {
+    const l = new ExcelJS.Workbook();
+    l.addWorksheet("Cover").getCell("A1").value = "Cover Page";
+    const sSum = l.addWorksheet("Summary");
+    sSum.getCell("B1").value = { formula: "SUM(BOQ!C2:C3)", result: 30 };
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]);
+    lw.getCell("A1").font = { bold: true };
+    lw.addRow(["001", "Concrete", 10]);
+    lw.addRow(["002", "Steel", 20]);
+    l.addWorksheet("Rates").getCell("A1").value = 2800;
+    l.addWorksheet("Notes").getCell("A1").value = "Keep me intact";
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["001", "Concrete", 12]);
+    rw.addRow(["002", "Steel", 20]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const diff = alignment.diffItems.find((d) => d.leftAddress === "C2")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: diff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[diff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[diff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: diff.leftColIndex ?? diff.colIndex,
+      value: 12,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    expect(out.worksheets.map((w) => w.name)).toEqual(["Cover", "Summary", "BOQ", "Rates", "Notes"]);
+    expect((out.getWorksheet("Summary")!.getCell("B1").value as { formula: string }).formula).toBe(
+      "SUM(BOQ!C2:C3)",
+    );
+    expect(out.getWorksheet("BOQ")!.getCell("A1").font?.bold).toBe(true);
+    expect(out.getWorksheet("BOQ")!.getCell("C2").value).toBe(12);
+    expect(out.getWorksheet("BOQ")!.getCell("C3").value).toBe(20);
+    expect(out.getWorksheet("Rates")!.getCell("A1").value).toBe(2800);
+    expect(out.getWorksheet("Notes")!.getCell("A1").value).toBe("Keep me intact");
+  });
+
+  it("7. Deletes row between two items and shrinks SUM formula range", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["A", "First", 10]);                      // R2
+    lw.addRow(["B", "DeleteMe", 20]);                   // R3
+    lw.addRow(["C", "Third", 30]);                      // R4
+    lw.addRow(["Total", "", { formula: "SUM(C2:C4)", result: 60 }]); // R5
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const leftSheet = leftWb.sheets[0]!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: "del-B",
+      action: "delete_row",
+      sheetName: "BOQ",
+      leftRowIndex: 2, // 0-based = Excel row 3 ("B", "DeleteMe")
+      rightRowIndex: null,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, leftSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("A2").value).toBe("A");
+    expect(ws.getCell("A3").value).toBe("C");
+    expect(ws.getCell("A4").value).toBe("Total");
+    expect((ws.getCell("C4").value as { formula: string }).formula).toBe("SUM(C2:C3)");
+  });
+
+  it("8. Inserts added row BEFORE Total row and expands SUM formula range", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity"]); // R1
+    lw.addRow(["A", "First", 10]);                      // R2
+    lw.addRow(["B", "Second", 20]);                     // R3
+    lw.addRow(["Total", "", { formula: "SUM(C2:C3)", result: 30 }]); // R4
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity"]);
+    rw.addRow(["A", "First", 10]);
+    rw.addRow(["B", "Second", 20]);
+    rw.addRow(["C", "Added Item", 50]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const addDiff = alignment.diffItems.find((d) => d.visualKind === "added")!;
+    expect(addDiff).toBeDefined();
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: addDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[addDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    // Added row MUST be inserted at R4 BEFORE Total (now R5)!
+    expect(ws.getCell("A4").value).toBe("C");
+    expect(ws.getCell("C4").value).toBe(50);
+    expect(ws.getCell("A5").value).toBe("Total");
+    expect((ws.getCell("C5").value as { formula: string }).formula).toBe("SUM(C2:C4)");
+  });
+
+  it("9. Reordered duplicate item codes in multiFileCompare are NEVER auto-matched by position", () => {
+    const oldWb = makeSimpleWorkbook("Old.xlsx", "BOQ", ["Code", "Desc", "Qty"], [
+      ["001", "Concrete", 10],
+      ["001", "Steel", 20],
+    ]);
+    const newWb = makeSimpleWorkbook("New.xlsx", "BOQ", ["Code", "Desc", "Qty"], [
+      ["001", "Steel", 20],
+      ["001", "Concrete", 15],
+    ]);
+
+    const rows = compareOneToMany({
+      reference: oldWb,
+      targets: [newWb],
+      keyCol: 0,
+      descCol: 1,
+      valueCol: 2,
+    });
+
+    // Zero row loss (all 4 rows preserved for manual review!)
+    expect(rows).toHaveLength(4);
+    expect(rows.every((r) => r.needsManualReview === true)).toBe(true);
+    expect(rows.every((r) => r.lowestSource === null)).toBe(true);
+    expect(rows.every((r) => r.offers.every((o) => o.status === "ambiguous"))).toBe(true);
+
+    // With composite key [0, 1] (Code | Desc) -> unambiguous exact match!
+    const composite = compareOneToMany({
+      reference: oldWb,
+      targets: [newWb],
+      keyCols: [0, 1],
+      descCol: 1,
+      valueCol: 2,
+    });
+    expect(composite).toHaveLength(2);
+    expect(composite.every((r) => r.needsManualReview === false)).toBe(true);
+    const concrete = composite.find((r) => r.key === "001 | Concrete")!;
+    expect(concrete.refValue).toBe(10);
+    expect(concrete.offers[0]!.value).toBe(15);
+
+    const matrix = computeAllToAllMatrix([oldWb, newWb], 0, 2);
+    expect(matrix[0]!.ambiguousKeys).toBe(1);
+    expect(matrix[0]!.sharedKeys).toBe(0);
+  });
+
+  it("10. Rejects missing sheet, mismatched workbook identity, and wrong-sheet decisions", async () => {
+    const l = new ExcelJS.Workbook();
+    l.addWorksheet("ActualSheet").addRow(["Item Code", "Quantity"]);
+    const lBuf = await toArrayBuffer(l);
+    const fakeSheet = makeSimpleWorkbook("L.xlsx", "WrongSheet", ["Item Code", "Quantity"], [["1", 10]]).sheets[0]!;
+
+    // Missing sheet MUST throw (never silently fall back to worksheets[0])
+    await expect(
+      buildMergedXlsxBuffer(fakeSheet, fakeSheet, createEmptyChangeSet(), {
+        originalWorkbookBuffer: lBuf,
+      }),
+    ).rejects.toThrow(/WrongSheet/);
+
+    // Stale workbook identity MUST throw
+    await expect(
+      buildMergedXlsxBuffer(fakeSheet, fakeSheet, createEmptyChangeSet(), {
+        originalWorkbookBuffer: lBuf,
+        expectedWorkbookFileName: "NewPaste.xlsx",
+        sourceWorkbookFileName: "OldFile.xlsx",
+      }),
+    ).rejects.toThrow(/عدم تطابق هوية المصنف/);
+
+    // Decision for a different sheet MUST throw
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: "bad-sheet",
+      action: "accept_right",
+      sheetName: "OtherSheet",
+      leftRowIndex: 1,
+      rightRowIndex: 1,
+      colIndex: 1,
+      value: 99,
+      formula: null,
+    });
+    await expect(buildMergedXlsxBuffer(fakeSheet, fakeSheet, cs)).rejects.toThrow(/OtherSheet/);
+  });
+
+  it("11. Different column order between Left and Right writes to LEFT's matching column", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.getCell("C14").value = "Item Code";
+    lw.getCell("D14").value = "Description";
+    lw.getCell("E14").value = "Quantity";
+    lw.getCell("C15").value = "001";
+    lw.getCell("D15").value = "Concrete";
+    lw.getCell("E15").value = 10;
+
+    // Right workbook has DIFFERENT column order: [Quantity, Item Code, Description] at A1
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Quantity", "Item Code", "Description"]);
+    rw.addRow([99, "001", "Concrete"]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+
+    const qtyDiff = alignment.diffItems.find((d) => d.leftAddress === "E15")!;
+    expect(qtyDiff).toBeDefined();
+    expect(qtyDiff.leftColIndex).toBe(4); // Col E
+    expect(qtyDiff.rightColIndex).toBe(0); // Col A
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: qtyDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: alignment.slots[qtyDiff.slotIndex]!.leftRow!.sourceRowIndex,
+      rightRowIndex: alignment.slots[qtyDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: qtyDiff.leftColIndex!,
+      value: 99,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+    expect(ws.getCell("E15").value).toBe(99);
+    expect(ws.getCell("C15").value).toBe("001");
+    expect(ws.getCell("A15").value).toBeNull();
+  });
+
+  it("12. Blocks export when unresolved conflicts exist and unblocks once resolved", async () => {
+    const wb = makeSimpleWorkbook("L.xlsx", "BOQ", ["Item Code", "Quantity"], [["1", 10]]);
+    const sheet = wb.sheets[0]!;
     const cs = createEmptyChangeSet();
 
     await expect(
       buildMergedXlsxBuffer(sheet, sheet, cs, {
-        unresolvedConflictIds: ["conflict-1", "conflict-2"],
+        unresolvedConflictIds: ["c-1", "c-2"],
       }),
     ).rejects.toThrow(/تعارضات غير محسومة/);
 
-    // Resolving both conflicts unblocks export
     let resolved = applyMergeDecision(cs, {
-      diffId: "conflict-1",
+      diffId: "c-1",
       action: "keep_left",
       sheetName: "BOQ",
       leftRowIndex: 1,
       rightRowIndex: 1,
       colIndex: 1,
-      value: 100,
+      value: 10,
       formula: null,
     });
     resolved = applyMergeDecision(resolved, {
-      diffId: "conflict-2",
+      diffId: "c-2",
       action: "keep_left",
       sheetName: "BOQ",
       leftRowIndex: 1,
       rightRowIndex: 1,
       colIndex: 1,
-      value: 100,
+      value: 10,
       formula: null,
     });
-
     const out = await buildMergedXlsxBuffer(sheet, sheet, resolved, {
-      unresolvedConflictIds: ["conflict-1", "conflict-2"],
+      unresolvedConflictIds: ["c-1", "c-2"],
     });
     expect(out.byteLength).toBeGreaterThan(0);
-  });
-
-  it("applies delete_row actions in descending order without shifting remaining targeted rows", async () => {
-    const src = new ExcelJS.Workbook();
-    const ws = src.addWorksheet("BOQ");
-    ws.addRow(["Code", "Item"]); // Row 1 (0-based 0)
-    ws.addRow(["A", "First"]);   // Row 2 (0-based 1)
-    ws.addRow(["B", "Second"]);  // Row 3 (0-based 2)
-    ws.addRow(["C", "Third"]);   // Row 4 (0-based 3)
-    ws.addRow(["D", "Fourth"]);  // Row 5 (0-based 4)
-
-    const rawBytes = await src.xlsx.writeBuffer();
-    const originalBuffer =
-      rawBytes instanceof ArrayBuffer
-        ? rawBytes
-        : new Uint8Array(rawBytes as ArrayBufferLike).slice().buffer;
-
-    const sheet = makeSheet("BOQ", ["Code", "Item"], [
-      makeRow(1, ["A", "First"]),
-      makeRow(2, ["B", "Second"]),
-      makeRow(3, ["C", "Third"]),
-      makeRow(4, ["D", "Fourth"]),
-    ]);
-
-    // Delete Row 2 (index 1: "First") AND Row 4 (index 3: "Third")
-    let cs = createEmptyChangeSet();
-    cs = applyMergeDecision(cs, {
-      diffId: "del-1",
-      action: "delete_row",
-      sheetName: "BOQ",
-      leftRowIndex: 1,
-      rightRowIndex: null,
-      colIndex: null,
-      value: null,
-      formula: null,
-    });
-    cs = applyMergeDecision(cs, {
-      diffId: "del-3",
-      action: "delete_row",
-      sheetName: "BOQ",
-      leftRowIndex: 3,
-      rightRowIndex: null,
-      colIndex: null,
-      value: null,
-      formula: null,
-    });
-
-    const out = await buildMergedXlsxBuffer(sheet, sheet, cs, {
-      originalWorkbookBuffer: originalBuffer,
-    });
-    const reloaded = new ExcelJS.Workbook();
-    await reloaded.xlsx.load(out);
-    const outSheet = reloaded.getWorksheet("BOQ")!;
-
-    expect(outSheet.getCell("A1").value).toBe("Code");
-    expect(outSheet.getCell("A2").value).toBe("B");
-    expect(outSheet.getCell("A3").value).toBe("D");
-    expect(outSheet.rowCount).toBe(3);
-  });
-
-  it("multiFileCompare preserves duplicate keys (#2, #3) with zero row loss and supports composite keys", () => {
-    const refSheet = makeSheet("Civil", ["Sec", "Code", "Desc", "Qty", "Rate"], [
-      makeRow(1, ["01", "100", "Concrete Section A", 10, 250]),
-      makeRow(2, ["02", "100", "Concrete Section B", 20, 250]),
-    ]);
-    const supASheet = makeSheet("Civil", ["Sec", "Code", "Desc", "Qty", "Rate"], [
-      makeRow(1, ["01", "100", "Concrete Section A", 10, 240]),
-      makeRow(2, ["02", "100", "Concrete Section B", 20, 260]),
-    ]);
-    const refWb = makeWorkbook("Owner.xlsx", [refSheet]);
-    const supAWb = makeWorkbook("SupplierA.xlsx", [supASheet]);
-
-    // Single key col (1 = Code) where "100" repeats twice -> MUST preserve both rows!
-    const singleKeyRows = compareOneToMany({
-      reference: refWb,
-      targets: [supAWb],
-      keyCol: 1,
-      descCol: 2,
-      valueCol: 4,
-      sheetName: "Civil",
-    });
-    expect(singleKeyRows).toHaveLength(2);
-    expect(singleKeyRows.some((r) => r.key === "100 #2" && r.isDuplicateKey === true)).toBe(true);
-
-    // Composite key cols [0, 1] (Sec | Code) -> both keys are unique!
-    const compositeRows = compareOneToMany({
-      reference: refWb,
-      targets: [supAWb],
-      keyCols: [0, 1],
-      descCol: 2,
-      valueCol: 4,
-      sheetName: "Civil",
-    });
-    expect(compositeRows).toHaveLength(2);
-    expect(compositeRows.map((r) => r.key)).toEqual(["01 | 100", "02 | 100"]);
-    expect(compositeRows.every((r) => !r.isDuplicateKey)).toBe(true);
-
-    const matrix = computeAllToAllMatrix([refWb, supAWb], 1, 4, {
-      keyCols: [0, 1],
-      sheetName: "Civil",
-    });
-    expect(matrix).toEqual([
-      { leftName: "Owner.xlsx", rightName: "SupplierA.xlsx", sharedKeys: 2, differentKeys: 2 },
-    ]);
   });
 });
