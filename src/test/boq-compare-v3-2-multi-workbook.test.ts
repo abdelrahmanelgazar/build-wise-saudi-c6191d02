@@ -140,4 +140,93 @@ describe("Compare Center V3.2 — Multi-Workbook Alignment Engine", () => {
     expect(res.counters.totalSlots).toBe(5000);
     expect(elapsed).toBeLessThan(1500);
   });
+
+  it("V3.2.1: Detects formula differences even when calculated values are equal (=C2*D2 vs =100*10)", () => {
+    const mkWithFormula = (name: string, formula: string) => {
+      const wb = makeWorkbook(name, ["Code", "Desc", "Qty", "Rate", "Total"], [["001", "Concrete", 10, 100, 1000]]);
+      wb.sheets[0]!.rows[0]!.cells[4] = {
+        address: "E2",
+        colIndex: 4,
+        rowIndex: 1,
+        kind: "formula",
+        rawValue: 1000,
+        displayText: "1000",
+        formula,
+      };
+      return wb;
+    };
+
+    const res = buildMultiWorkbookAlignment([
+      { id: "0", workbook: mkWithFormula("A.xlsx", "=C2*D2"), sheetName: "BOQ", keyCols: [0], valueCol: 4 },
+      { id: "1", workbook: mkWithFormula("B.xlsx", "=C2*D2"), sheetName: "BOQ", keyCols: [0], valueCol: 4 },
+      { id: "2", workbook: mkWithFormula("C.xlsx", "=100*10"), sheetName: "BOQ", keyCols: [0], valueCol: 4 },
+    ], 0);
+
+    expect(res.counters.identical).toBe(0);
+    expect(res.counters.modified).toBe(1);
+    expect(res.counters.formulaDiffs).toBe(1);
+    expect(res.diffItems[0]!.kind).toBe("formula");
+    expect(res.diffItems[0]!.formulas).toEqual(["=C2*D2", "=C2*D2", "=100*10"]);
+  });
+
+  it("V3.2.1: Changing ONLY C2 reports C2 and [10, 10, 15] (NOT valueCol D2)", () => {
+    const wb1 = makeWorkbook("Ref.xlsx", ["Code", "Desc", "Qty", "Rate"], [["001", "Concrete", 10, 100]]);
+    const wb2 = makeWorkbook("B.xlsx", ["Code", "Desc", "Qty", "Rate"], [["001", "Concrete", 10, 100]]);
+    const wb3 = makeWorkbook("C.xlsx", ["Code", "Desc", "Qty", "Rate"], [["001", "Concrete", 15, 100]]);
+
+    const res = buildMultiWorkbookAlignment([
+      { id: "0", workbook: wb1, sheetName: "BOQ", keyCols: [0], valueCol: 3 },
+      { id: "1", workbook: wb2, sheetName: "BOQ", keyCols: [0], valueCol: 3 },
+      { id: "2", workbook: wb3, sheetName: "BOQ", keyCols: [0], valueCol: 3 },
+    ], 0);
+
+    expect(res.diffItems).toHaveLength(1);
+    expect(res.diffItems[0]!.cellAddresses).toEqual(["C2", "C2", "C2"]);
+    expect(res.diffItems[0]!.displayValues).toEqual(["10", "10", "15"]);
+  });
+
+  it("V3.2.1: Changing 3 cells in the same item emits 3 separate cell diff items & preserves all 5,000+ diffs", () => {
+    const wb1 = makeWorkbook("Ref.xlsx", ["Code", "Desc", "Qty", "Rate"], [["001", "Old", 10, 100]]);
+    const wb2 = makeWorkbook("New.xlsx", ["Code", "Desc", "Qty", "Rate"], [["001", "New", 20, 200]]);
+    const r3 = buildMultiWorkbookAlignment([
+      { id: "0", workbook: wb1, sheetName: "BOQ", keyCols: [0], valueCol: 3 },
+      { id: "1", workbook: wb2, sheetName: "BOQ", keyCols: [0], valueCol: 3 },
+    ], 0);
+    expect(r3.diffItems).toHaveLength(3);
+
+    // 5,000 diffs with ZERO truncation
+    const big1 = makeWorkbook("B1.xlsx", ["Code", "Val"], Array.from({ length: 5000 }, (_, i) => [`K${i}`, i]));
+    const big2 = makeWorkbook("B2.xlsx", ["Code", "Val"], Array.from({ length: 5000 }, (_, i) => [`K${i}`, i + 1]));
+    const rBig = buildMultiWorkbookAlignment([
+      { id: "0", workbook: big1, sheetName: "BOQ", keyCols: [0], valueCol: 1 },
+      { id: "1", workbook: big2, sheetName: "BOQ", keyCols: [0], valueCol: 1 },
+    ], 0);
+    expect(rBig.diffItems).toHaveLength(5000);
+  });
+
+  it("V3.2.1: Aligns 5 workbooks simultaneously and distinguishes blank vs 0 vs absent", () => {
+    const wbs = [1, 2, 3, 4, 5].map((n) =>
+      makeWorkbook(`F${n}.xlsx`, ["Code", "Val"], [["001", n * 100]]),
+    );
+    const res5 = buildMultiWorkbookAlignment(
+      wbs.map((wb, i) => ({ id: String(i), workbook: wb, sheetName: "BOQ", keyCols: [0], valueCol: 1 })),
+      0,
+    );
+    expect(res5.diffItems).toHaveLength(1);
+    expect(res5.diffItems[0]!.displayValues).toEqual(["100", "200", "300", "400", "500"]);
+
+    // Blank vs 0 vs absent
+    const wBlank = makeWorkbook("Blank.xlsx", ["Code", "Val"], [["001", ""]]);
+    const wZero = makeWorkbook("Zero.xlsx", ["Code", "Val"], [["001", 0]]);
+    const wAbs = makeWorkbook("Abs.xlsx", ["Code", "Val"], [["001", 0]]);
+    delete wAbs.sheets[0]!.rows[0]!.cells[1];
+
+    const rDist = buildMultiWorkbookAlignment([
+      { id: "0", workbook: wBlank, sheetName: "BOQ", keyCols: [0], valueCol: 1 },
+      { id: "1", workbook: wZero, sheetName: "BOQ", keyCols: [0], valueCol: 1 },
+      { id: "2", workbook: wAbs, sheetName: "BOQ", keyCols: [0], valueCol: 1 },
+    ], 0);
+    expect(rDist.counters.modified).toBe(1);
+    expect(rDist.diffItems[0]!.displayValues).toEqual(["فارغ", "0", "غائب"]);
+  });
 });

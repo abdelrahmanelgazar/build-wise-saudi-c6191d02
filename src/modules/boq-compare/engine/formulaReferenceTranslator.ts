@@ -267,9 +267,10 @@ export function translateFormulaForColumnMapping(
   sourceRowNo: number,
   targetRowNo: number,
   rightToLeftRowMap?: Map<number, number>,
-): { formula: string; unmappedRef: boolean } {
+  options?: { minDataRowNo?: number },
+): { formula: string; unmappedRef: boolean; unmappedRowRef: boolean; missingSourceRows: number[] } {
   if (!columnMappings || columnMappings.length === 0) {
-    return { formula: formula.replace(/^=/, ""), unmappedRef: false };
+    return { formula: formula.replace(/^=/, ""), unmappedRef: false, unmappedRowRef: false, missingSourceRows: [] };
   }
 
   const rightToLeftCol = new Map<number, number>();
@@ -280,6 +281,9 @@ export function translateFormulaForColumnMapping(
   }
 
   let unmappedRef = false;
+  let unmappedRowRef = false;
+  const missingSourceRows: number[] = [];
+  const minDataRowNo = options?.minDataRowNo ?? 2;
   const rowDelta = targetRowNo - sourceRowNo;
   const tokens = tokenizeFormula(formula);
 
@@ -294,6 +298,17 @@ export function translateFormulaForColumnMapping(
       nextRow = targetRowNo;
     } else if (rightToLeftRowMap && rightToLeftRowMap.has(ref.rowNo)) {
       nextRow = rightToLeftRowMap.get(ref.rowNo)!;
+    } else if (rightToLeftRowMap && ref.rowNo >= minDataRowNo) {
+      // CRITICAL (V3.2.1 P0): Formula points to another data row that has NO verified target row mapping!
+      // NEVER silently keep the source row number (it may point to a completely different item!).
+      unmappedRowRef = true;
+      if (!missingSourceRows.includes(ref.rowNo)) missingSourceRows.push(ref.rowNo);
+      return formatSingleRef({
+        ...ref,
+        colIndex: mappedCol,
+        colLetters: colIndexToLetters(mappedCol),
+        rowNo: ref.rowNo,
+      });
     } else if (!ref.rowAbs && ref.rowNo === sourceRowNo) {
       nextRow = ref.rowNo + rowDelta;
     }
@@ -323,7 +338,7 @@ export function translateFormulaForColumnMapping(
     })
     .join("");
 
-  return { formula: translated, unmappedRef };
+  return { formula: translated, unmappedRef, unmappedRowRef, missingSourceRows };
 }
 
 /**

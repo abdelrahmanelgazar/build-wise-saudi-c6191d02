@@ -141,6 +141,7 @@ function mapAddedRowValues(
   targetRowNo: number,
   columnMappings?: ColumnMappingEntry[] | undefined,
   rightToLeftRowMap?: Map<number, number> | undefined,
+  minDataRowNo?: number,
 ): ExcelCellWriteValue[] {
   const sourceRowNo = rRow.sourceRowIndex + 1;
   const vals: ExcelCellWriteValue[] = Array.from({ length: maxCols }, () => null);
@@ -158,10 +159,16 @@ function mapAddedRowValues(
           sourceRowNo,
           targetRowNo,
           rightToLeftRowMap,
+          minDataRowNo !== undefined ? { minDataRowNo } : undefined,
         );
         if (translated.unmappedRef) {
           throw new Error(
             `تعذر نقل المعادلة (${cell.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة. اربط جميع الأعمدة أو عدّلها يدويًا.`,
+          );
+        }
+        if (translated.unmappedRowRef) {
+          throw new Error(
+            `تعذر نقل المعادلة (${cell.formula}) لأنها تشير إلى صف غير موجود أو غير مربوط في المصنف المستهدف (صف ${translated.missingSourceRows.join(", ")}). تم إيقاف التصدير لمنع استخدام سعر أو بند خاطئ.`,
           );
         }
         vals[mapping.leftColIndex] = { formula: translated.formula };
@@ -281,10 +288,16 @@ export async function buildMergedXlsxBuffer(
             (decision.rightRowIndex ?? decision.leftRowIndex) + 1,
             decision.leftRowIndex + 1,
             options?.rightToLeftRowMap,
+            { minDataRowNo: (baseSheet.headerRowIndex ?? 0) + 2 },
           );
           if (translated.unmappedRef) {
             throw new Error(
               `تعذر نقل المعادلة (${decision.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة.`,
+            );
+          }
+          if (translated.unmappedRowRef) {
+            throw new Error(
+              `تعذر نقل المعادلة (${decision.formula}) لأنها تشير إلى صف غير مربوط في المصنف المستهدف (صف ${translated.missingSourceRows.join(", ")}).`,
             );
           }
           cell.value = { formula: translated.formula };
@@ -353,6 +366,22 @@ export async function buildMergedXlsxBuffer(
         }
       }
 
+      const effectiveRowMap = new Map<number, number>(options?.rightToLeftRowMap ?? []);
+      const minDataRowNo = startDataRow;
+      let plannedTotalRowNo = totalRowNo;
+      let plannedAppendRowNo = ws.rowCount + 1;
+
+      // Pre-register ALL newly added rows in the same batch so formulas between added rows resolve cleanly
+      for (const srcRowIdx of uniqueAdds) {
+        if (plannedTotalRowNo !== null) {
+          effectiveRowMap.set(srcRowIdx + 1, plannedTotalRowNo);
+          plannedTotalRowNo += 1;
+        } else {
+          effectiveRowMap.set(srcRowIdx + 1, plannedAppendRowNo);
+          plannedAppendRowNo += 1;
+        }
+      }
+
       for (const srcRowIdx of uniqueAdds) {
         const rRow = rightBySourceRow.get(srcRowIdx);
         if (!rRow) continue;
@@ -364,7 +393,8 @@ export async function buildMergedXlsxBuffer(
             maxCols,
             insertAt,
             options?.columnMappings,
-            options?.rightToLeftRowMap,
+            effectiveRowMap,
+            minDataRowNo,
           );
           ws.spliceRows(insertAt, 0, vals);
           ws.eachRow((row) => {
@@ -402,7 +432,8 @@ export async function buildMergedXlsxBuffer(
             maxCols,
             targetRowNo,
             options?.columnMappings,
-            options?.rightToLeftRowMap,
+            effectiveRowMap,
+            minDataRowNo,
           );
           ws.addRow(vals);
         }

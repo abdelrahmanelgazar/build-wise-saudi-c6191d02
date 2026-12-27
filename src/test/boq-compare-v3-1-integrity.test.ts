@@ -1221,4 +1221,53 @@ describe("Compare Center V3.1.1 — End-to-End XLSX Data Integrity Suite", () =>
       }),
     ).rejects.toThrow(/الصف المحذوف/);
   });
+
+  it("28. V3.2.1 P0: Blocks export when added row formula references a row missing from target workbook", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    lw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]); // R2
+    lw.addRow(["002", "Steel", 20, 200, { formula: "C3*D3", result: 4000 }]);    // R3 (200 SAR, NOT the 300 SAR item!)
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    rw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]); // R2
+    rw.addRow(["099", "Special Mix", 1, 300, { formula: "C3*D3", result: 300 }]); // R3 ONLY in new workbook!
+    rw.addRow(["003", "Extra", 5, 0, { formula: "C4*D3", result: 1500 }]); // R4 references R3 (missing from target!)
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const mappings = autoMapColumns(leftSheet, rightSheet);
+
+    const rightToLeftRowMap = new Map<number, number>();
+    for (const slot of alignment.slots) {
+      if (slot.leftRow && slot.rightRow) {
+        rightToLeftRowMap.set(slot.rightRow.sourceRowIndex + 1, slot.leftRow.sourceRowIndex + 1);
+      }
+    }
+
+    // User accepts ONLY row "003" (leaving "099" unmerged!)
+    const extraDiff = alignment.diffItems.find((d) => d.visualKind === "added" && d.itemLabel === "003")!;
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: extraDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[extraDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    await expect(
+      buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+        originalWorkbookBuffer: lBuf,
+        columnMappings: mappings,
+        rightToLeftRowMap,
+      }),
+    ).rejects.toThrow(/صف غير موجود أو غير مربوط/);
+  });
 });

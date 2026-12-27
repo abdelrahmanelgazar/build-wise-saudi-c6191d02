@@ -1,12 +1,15 @@
 /**
- * Multi-Workbook Alignment Engine (V3.2):
- * Aligns 2, 3, 4+ Excel workbooks side-by-side using single or composite keys per pane.
- * - Preserves ALL original row indices & cell addresses per pane.
+ * Multi-Workbook Alignment Engine (V3.2.1):
+ * Aligns 2, 3, 4, 5+ Excel workbooks side-by-side using single or composite keys per pane.
+ * - Compares EVERY aligned cell across ALL workbooks: detects value changes, formula changes
+ *   (even when cached results are equal, e.g. `=C2*D2` vs `=100*10`!), and blank vs 0 vs absent.
+ * - Emits an independent `MultiWorkbookDiffItem` record for EACH changed cell with its ACTUAL
+ *   cell address (`C2`, NOT a hardcoded `valueCol`), display value, and formula string.
+ * - ZERO truncation: every single difference is returned in `diffItems`.
  * - NEVER silently merges or drops duplicate/blank keys (flags `needsManualReview: true`).
- * - Enables instant cross-pane selection sync even when items sit at different row numbers.
  */
 
-import type { CanonicalRow, CanonicalSheet, CanonicalWorkbook } from "../types/canonical";
+import type { CanonicalCell, CanonicalRow, CanonicalSheet, CanonicalWorkbook } from "../types/canonical";
 
 export interface MultiWorkbookPaneConfig {
   id: string;
@@ -23,6 +26,13 @@ export type MultiWorkbookSlotStatus =
   | "missing"
   | "ambiguous";
 
+export type MultiWorkbookDiffKind =
+  | "value"
+  | "formula"
+  | "added"
+  | "missing"
+  | "ambiguous";
+
 export interface MultiWorkbookSlot {
   slotIndex: number;
   keyValue: string;
@@ -31,18 +41,25 @@ export interface MultiWorkbookSlot {
   needsManualReview: boolean;
   rowsByPane: Array<CanonicalRow | null>;
   changedCols: Set<number>;
+  formulaChangedCols: Set<number>;
   paneValues: Array<number | null>;
   lowestPaneIdx: number | null;
   highestPaneIdx: number | null;
 }
 
 export interface MultiWorkbookDiffItem {
+  id: string;
   slotIndex: number;
   keyValue: string;
   itemLabel: string;
   status: MultiWorkbookSlotStatus;
+  kind: MultiWorkbookDiffKind;
+  colIndex: number | null;
+  colLabel: string;
+  formulaChanged: boolean;
   cellAddresses: Array<string | null>;
   displayValues: string[];
+  formulas: Array<string | null>;
   lowestPaneIdx: number | null;
   highestPaneIdx: number | null;
 }
@@ -59,6 +76,8 @@ export interface MultiWorkbookAlignment {
     added: number;
     missing: number;
     ambiguous: number;
+    totalDiffItems: number;
+    formulaDiffs: number;
   };
   elapsedMs: number;
 }
@@ -84,12 +103,46 @@ function parseNumericCell(row: CanonicalRow | null, colIdx: number): number | nu
   return Number.isFinite(n) ? n : null;
 }
 
+function normalizeFormula(cell: CanonicalCell | undefined): string {
+  if (!cell?.formula) return "";
+  return cell.formula.trim().replace(/^=/, "").replace(/\s+/g, "").toUpperCase();
+}
+
+/**
+ * Distinct token for value comparison so blank (""), zero (0), and absent (undefined) NEVER collide!
+ */
+function valueSignature(cell: CanonicalCell | undefined): string {
+  if (!cell) return "__ABSENT__";
+  if (cell.rawValue === null || cell.rawValue === undefined || cell.rawValue === "") return "__EMPTY__";
+  if (typeof cell.rawValue === "number") return `N:${cell.rawValue}`;
+  if (typeof cell.rawValue === "boolean") return `B:${cell.rawValue}`;
+  return `S:${cell.rawValue.trim()}`;
+}
+
+function formatCellDisplay(cell: CanonicalCell | undefined): string {
+  if (!cell) return "غائب";
+  if (cell.rawValue === null || cell.rawValue === undefined || cell.rawValue === "") {
+    return cell.formula ? cell.formula : "فارغ";
+  }
+  return cell.displayText;
+}
+
 function pickRowLabel(row: CanonicalRow | null, keyValue: string): string {
   if (!row) return keyValue || "—";
   const textCell = Object.values(row.cells).find(
     (c) => c && typeof c.rawValue === "string" && c.rawValue.trim().length > 1 && c.rawValue.trim() !== keyValue,
   );
   return textCell ? textCell.displayText.slice(0, 50) : keyValue || `Row ${row.sourceRowIndex + 1}`;
+}
+
+function colIndexToLetterLocal(idx: number): string {
+  let n = idx;
+  let result = "";
+  do {
+    result = String.fromCharCode(65 + (n % 26)) + result;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return result;
 }
 
 export function buildMultiWorkbookAlignment(
@@ -99,7 +152,8 @@ export function buildMultiWorkbookAlignment(
   const t0 = performance.now();
   const paneCount = panes.length;
   const paneRowToSlot: Array<Map<number, number>> = Array.from({ length: paneCount }, () => new Map());
-  const maxColsPerPane = panes.map((p) => getPaneSheet(p)?.colCount ?? 1);
+  const sheets = panes.map((p) => getPaneSheet(p));
+  const maxColsPerPane = sheets.map((sh) => sh?.colCount ?? 1);
 
   if (paneCount === 0) {
     return {
@@ -107,14 +161,23 @@ export function buildMultiWorkbookAlignment(
       diffItems: [],
       paneRowToSlot,
       maxColsPerPane,
-      counters: { totalSlots: 0, identical: 0, modified: 0, added: 0, missing: 0, ambiguous: 0 },
+      counters: {
+        totalSlots: 0,
+        identical: 0,
+        modified: 0,
+        added: 0,
+        missing: 0,
+        ambiguous: 0,
+        totalDiffItems: 0,
+        formulaDiffs: 0,
+      },
       elapsedMs: 0,
     };
   }
 
   const refIdx = Math.max(0, Math.min(paneCount - 1, referencePaneIdx));
+  const refSheet = sheets[refIdx];
 
-  // Extract unique maps + detect duplicate/blank keys per pane
   const paneUniqueMaps: Array<Map<string, { key: string; row: CanonicalRow }>> = [];
   const paneDuplicates: Array<Set<string>> = [];
   const paneAmbiguousRows: Array<Array<{ key: string; row: CanonicalRow; isBlank: boolean }>> = [];
@@ -123,7 +186,7 @@ export function buildMultiWorkbookAlignment(
 
   for (let p = 0; p < paneCount; p += 1) {
     const cfg = panes[p]!;
-    const sh = getPaneSheet(cfg);
+    const sh = sheets[p];
     const counts = new Map<string, number>();
     const entries: Array<{ key: string; norm: string; isBlank: boolean; row: CanonicalRow }> = [];
 
@@ -162,47 +225,28 @@ export function buildMultiWorkbookAlignment(
     paneAmbiguousRows.push(ambigRows);
   }
 
-  // Union of any keys duplicated in ANY pane — must NEVER auto-align across panes!
   const globalDuplicateNorms = new Set<string>();
   for (const s of paneDuplicates) for (const k of s) globalDuplicateNorms.add(k);
 
   const slots: MultiWorkbookSlot[] = [];
   const diffItems: MultiWorkbookDiffItem[] = [];
-  const counters = { totalSlots: 0, identical: 0, modified: 0, added: 0, missing: 0, ambiguous: 0 };
-
-  const pushSlot = (slot: MultiWorkbookSlot) => {
-    slots.push(slot);
-    counters.totalSlots += 1;
-    counters[slot.status] += 1;
-    slot.rowsByPane.forEach((r, pIdx) => {
-      if (r) paneRowToSlot[pIdx]!.set(r.sourceRowIndex, slot.slotIndex);
-    });
-    if (slot.status !== "identical") {
-      diffItems.push({
-        slotIndex: slot.slotIndex,
-        keyValue: slot.keyValue,
-        itemLabel: slot.itemLabel,
-        status: slot.status,
-        cellAddresses: slot.rowsByPane.map((r, pIdx) => {
-          if (!r) return null;
-          const vCol = panes[pIdx]!.valueCol;
-          return r.cells[vCol]?.address ?? `R${r.sourceRowIndex + 1}`;
-        }),
-        displayValues: slot.rowsByPane.map((r, pIdx) => {
-          if (!r) return "—";
-          const vCol = panes[pIdx]!.valueCol;
-          return r.cells[vCol]?.displayText ?? "—";
-        }),
-        lowestPaneIdx: slot.lowestPaneIdx,
-        highestPaneIdx: slot.highestPaneIdx,
-      });
-    }
+  const counters = {
+    totalSlots: 0,
+    identical: 0,
+    modified: 0,
+    added: 0,
+    missing: 0,
+    ambiguous: 0,
+    totalDiffItems: 0,
+    formulaDiffs: 0,
   };
 
   // 1) Safely aligned unique keys
   for (const norm of orderedUniqueKeys) {
     if (globalDuplicateNorms.has(norm)) continue;
-    const rowsByPane: Array<CanonicalRow | null> = panes.map((_, pIdx) => paneUniqueMaps[pIdx]!.get(norm)?.row ?? null);
+    const rowsByPane: Array<CanonicalRow | null> = panes.map(
+      (_, pIdx) => paneUniqueMaps[pIdx]!.get(norm)?.row ?? null,
+    );
     const keyValue =
       panes.map((_, pIdx) => paneUniqueMaps[pIdx]!.get(norm)?.key).find(Boolean) ?? norm;
     const firstRow = rowsByPane[refIdx] ?? rowsByPane.find(Boolean) ?? null;
@@ -227,76 +271,169 @@ export function buildMultiWorkbookAlignment(
     const refRow = rowsByPane[refIdx];
     const hasAll = rowsByPane.every(Boolean);
     const changedCols = new Set<number>();
+    const formulaChangedCols = new Set<number>();
+    const slotIndex = slots.length;
 
     let status: MultiWorkbookSlotStatus = "identical";
     if (!refRow && rowsByPane.some(Boolean)) {
       status = "added";
+      diffItems.push({
+        id: `s${slotIndex}:added`,
+        slotIndex,
+        keyValue,
+        itemLabel,
+        status: "added",
+        kind: "added",
+        colIndex: null,
+        colLabel: "صف كامل",
+        formulaChanged: false,
+        cellAddresses: rowsByPane.map((r) => (r ? `R${r.sourceRowIndex + 1}` : null)),
+        displayValues: rowsByPane.map((r, pIdx) =>
+          r ? r.cells[panes[pIdx]!.valueCol]?.displayText ?? "موجود" : "غائب",
+        ),
+        formulas: rowsByPane.map(() => null),
+        lowestPaneIdx,
+        highestPaneIdx,
+      });
     } else if (refRow && !hasAll) {
       status = "missing";
+      diffItems.push({
+        id: `s${slotIndex}:missing`,
+        slotIndex,
+        keyValue,
+        itemLabel,
+        status: "missing",
+        kind: "missing",
+        colIndex: null,
+        colLabel: "صف كامل",
+        formulaChanged: false,
+        cellAddresses: rowsByPane.map((r) => (r ? `R${r.sourceRowIndex + 1}` : null)),
+        displayValues: rowsByPane.map((r, pIdx) =>
+          r ? r.cells[panes[pIdx]!.valueCol]?.displayText ?? "موجود" : "مفقود",
+        ),
+        formulas: rowsByPane.map(() => null),
+        lowestPaneIdx,
+        highestPaneIdx,
+      });
     } else {
-      // Check value column & other columns across panes
+      // Compare EVERY cell across ALL panes — value, formula, empty vs 0 vs absent!
       const maxC = Math.max(...maxColsPerPane);
       for (let c = 0; c < maxC; c += 1) {
-        const vals = rowsByPane.map((r) => String(r?.cells[c]?.rawValue ?? "").trim());
-        if (vals.some((v) => v !== vals[0])) {
-          changedCols.add(c);
+        const cells = rowsByPane.map((r) => r?.cells[c]);
+        const valueSigs = cells.map(valueSignature);
+        const formulaSigs = cells.map(normalizeFormula);
+        const valueDiff = valueSigs.some((sig) => sig !== valueSigs[0]);
+        const formulaDiff = formulaSigs.some((f) => f !== formulaSigs[0]);
+        if (!valueDiff && !formulaDiff) continue;
+
+        changedCols.add(c);
+        if (formulaDiff) {
+          formulaChangedCols.add(c);
+          counters.formulaDiffs += 1;
         }
+
+        const isValCol = c === panes[refIdx]!.valueCol;
+        const colLabel = refSheet?.headers[c] ?? colIndexToLetterLocal(c);
+        diffItems.push({
+          id: `s${slotIndex}:c${c}`,
+          slotIndex,
+          keyValue,
+          itemLabel,
+          status: "modified",
+          kind: formulaDiff ? "formula" : "value",
+          colIndex: c,
+          colLabel,
+          formulaChanged: formulaDiff,
+          cellAddresses: rowsByPane.map((r) =>
+            r ? r.cells[c]?.address ?? `${colIndexToLetterLocal(c)}${r.sourceRowIndex + 1}` : null,
+          ),
+          displayValues: cells.map(formatCellDisplay),
+          formulas: cells.map((cell) => cell?.formula ?? null),
+          lowestPaneIdx: isValCol ? lowestPaneIdx : null,
+          highestPaneIdx: isValCol ? highestPaneIdx : null,
+        });
       }
-      if (changedCols.size > 0 || lowestPaneIdx !== null) {
+
+      if (changedCols.size > 0 || formulaChangedCols.size > 0) {
         status = "modified";
       }
     }
 
-    pushSlot({
-      slotIndex: slots.length,
+    const slot: MultiWorkbookSlot = {
+      slotIndex,
       keyValue,
       itemLabel,
       status,
       needsManualReview: false,
       rowsByPane,
       changedCols,
+      formulaChangedCols,
       paneValues,
       lowestPaneIdx,
       highestPaneIdx,
+    };
+    slots.push(slot);
+    counters.totalSlots += 1;
+    counters[slot.status] += 1;
+    slot.rowsByPane.forEach((r, pIdx) => {
+      if (r) paneRowToSlot[pIdx]!.set(r.sourceRowIndex, slot.slotIndex);
     });
   }
 
-  // 2) Emit any globally duplicated unique entries + ambiguous rows as manual-review slots
-  for (const pIdx of Array.from({ length: paneCount }, (_, i) => i)) {
+  // 2) Ambiguous duplicate / blank keys — NEVER auto-merged!
+  const emitAmbiguous = (pIdx: number, keyLabel: string, row: CanonicalRow) => {
+    const slotIndex = slots.length;
+    const rowsByPane: Array<CanonicalRow | null> = Array.from({ length: paneCount }, () => null);
+    rowsByPane[pIdx] = row;
+    const slot: MultiWorkbookSlot = {
+      slotIndex,
+      keyValue: `${keyLabel} [${panes[pIdx]!.workbook.fileName} صف ${row.sourceRowIndex + 1}]`,
+      itemLabel: pickRowLabel(row, keyLabel),
+      status: "ambiguous",
+      needsManualReview: true,
+      rowsByPane,
+      changedCols: new Set(),
+      formulaChangedCols: new Set(),
+      paneValues: rowsByPane.map((r, i) => parseNumericCell(r, panes[i]!.valueCol)),
+      lowestPaneIdx: null,
+      highestPaneIdx: null,
+    };
+    slots.push(slot);
+    counters.totalSlots += 1;
+    counters.ambiguous += 1;
+    paneRowToSlot[pIdx]!.set(row.sourceRowIndex, slotIndex);
+    diffItems.push({
+      id: `s${slotIndex}:ambig`,
+      slotIndex,
+      keyValue: slot.keyValue,
+      itemLabel: slot.itemLabel,
+      status: "ambiguous",
+      kind: "ambiguous",
+      colIndex: null,
+      colLabel: "مراجعة يدوية",
+      formulaChanged: false,
+      cellAddresses: rowsByPane.map((r) => (r ? `R${r.sourceRowIndex + 1}` : null)),
+      displayValues: rowsByPane.map((r, i) =>
+        r ? r.cells[panes[i]!.valueCol]?.displayText ?? "—" : "—",
+      ),
+      formulas: rowsByPane.map(() => null),
+      lowestPaneIdx: null,
+      highestPaneIdx: null,
+    });
+  };
+
+  for (let pIdx = 0; pIdx < paneCount; pIdx += 1) {
     for (const [norm, entry] of paneUniqueMaps[pIdx]!.entries()) {
-      if (!globalDuplicateNorms.has(norm)) continue;
-      const rowsByPane: Array<CanonicalRow | null> = Array.from({ length: paneCount }, () => null);
-      rowsByPane[pIdx] = entry.row;
-      pushSlot({
-        slotIndex: slots.length,
-        keyValue: `${entry.key} [${panes[pIdx]!.workbook.fileName} صف ${entry.row.sourceRowIndex + 1}]`,
-        itemLabel: pickRowLabel(entry.row, entry.key),
-        status: "ambiguous",
-        needsManualReview: true,
-        rowsByPane,
-        changedCols: new Set(),
-        paneValues: rowsByPane.map((r, i) => parseNumericCell(r, panes[i]!.valueCol)),
-        lowestPaneIdx: null,
-        highestPaneIdx: null,
-      });
+      if (globalDuplicateNorms.has(norm)) {
+        emitAmbiguous(pIdx, entry.key, entry.row);
+      }
     }
     for (const amb of paneAmbiguousRows[pIdx]!) {
-      const rowsByPane: Array<CanonicalRow | null> = Array.from({ length: paneCount }, () => null);
-      rowsByPane[pIdx] = amb.row;
-      pushSlot({
-        slotIndex: slots.length,
-        keyValue: `${amb.key} [${panes[pIdx]!.workbook.fileName} صف ${amb.row.sourceRowIndex + 1}]`,
-        itemLabel: pickRowLabel(amb.row, amb.key),
-        status: "ambiguous",
-        needsManualReview: true,
-        rowsByPane,
-        changedCols: new Set(),
-        paneValues: rowsByPane.map((r, i) => parseNumericCell(r, panes[i]!.valueCol)),
-        lowestPaneIdx: null,
-        highestPaneIdx: null,
-      });
+      emitAmbiguous(pIdx, amb.key, amb.row);
     }
   }
+
+  counters.totalDiffItems = diffItems.length;
 
   return {
     slots,
