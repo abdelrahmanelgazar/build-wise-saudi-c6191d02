@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Color-coded report exports (ExcelJS styled .xlsx, self-contained HTML, and TSV clipboard).
  * ExcelJS is lazy-imported so initial page load stays light.
  */

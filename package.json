@@ -12,6 +12,9 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:compare:e2e": "playwright test e2e/compare",
+    "test:compare:perf": "vitest run src/test/boq-compare-v3-2-multi-workbook.test.ts src/test/boq-compare-engine.test.ts",
+    "test:compare:recalc": "node scripts/verify-libreoffice-recalc.mjs",
     "cloud:check": "node scripts/cloud-release-check.mjs"
   },
   "overrides": {
@@ -80,6 +83,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
+    "@playwright/test": "^1.66.1",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.0.0",
     "@types/node": "^22.16.5",

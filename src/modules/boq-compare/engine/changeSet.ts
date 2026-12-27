@@ -8,6 +8,7 @@ import {
   translateFormulaForRowInsert,
 } from "./formulaReferenceTranslator";
 import { recalculateWorksheetWithGraph } from "./formulaDependencyGraph";
+import { buildMergePlan } from "./mergePlan";
 
 export type MergeDecisionAction = "accept_right" | "keep_left" | "delete_row" | "reject";
 
@@ -141,6 +142,7 @@ function mapAddedRowValues(
   targetRowNo: number,
   columnMappings?: ColumnMappingEntry[] | undefined,
   rightToLeftRowMap?: Map<number, number> | undefined,
+  minDataRowNo?: number,
 ): ExcelCellWriteValue[] {
   const sourceRowNo = rRow.sourceRowIndex + 1;
   const vals: ExcelCellWriteValue[] = Array.from({ length: maxCols }, () => null);
@@ -158,10 +160,16 @@ function mapAddedRowValues(
           sourceRowNo,
           targetRowNo,
           rightToLeftRowMap,
+          minDataRowNo !== undefined ? { minDataRowNo } : undefined,
         );
         if (translated.unmappedRef) {
           throw new Error(
             `تعذر نقل المعادلة (${cell.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة. اربط جميع الأعمدة أو عدّلها يدويًا.`,
+          );
+        }
+        if (translated.unmappedRowRef) {
+          throw new Error(
+            `تعذر نقل المعادلة (${cell.formula}) لأنها تشير إلى صف غير موجود أو غير مربوط في المصنف المستهدف (صف ${translated.missingSourceRows.join(", ")}). تم إيقاف التصدير لمنع استخدام سعر أو بند خاطئ.`,
           );
         }
         vals[mapping.leftColIndex] = { formula: translated.formula };
@@ -212,41 +220,10 @@ export async function buildMergedXlsxBuffer(
     unresolvedConflictIds?: string[];
   },
 ): Promise<ArrayBuffer> {
-  if (
-    options?.expectedWorkbookFileName &&
-    options?.sourceWorkbookFileName &&
-    options.expectedWorkbookFileName !== options.sourceWorkbookFileName
-  ) {
-    throw new Error(
-      `عدم تطابق هوية المصنف الأصلي (${options.sourceWorkbookFileName}) مع مصدر المقارنة (${options.expectedWorkbookFileName}). أعد تحميل الملف.`,
-    );
-  }
-
-  if (
-    options?.expectedWorkbookSha256 &&
-    options?.sourceWorkbookSha256 &&
-    options.expectedWorkbookSha256 !== options.sourceWorkbookSha256
-  ) {
-    throw new Error(
-      `بصمة محتوى المصنف الأصلي (SHA-256) تغيرت أو لا تطابق مصدر قرارات الدمج. تم إيقاف التصدير لحماية البيانات.`,
-    );
-  }
-
-  const unresolvedConflicts = (options?.unresolvedConflictIds ?? []).filter(
-    (id) => !Object.prototype.hasOwnProperty.call(state.decisions, id),
-  );
-  if (unresolvedConflicts.length > 0) {
-    throw new Error(
-      `لا يمكن تصدير المصنف المدمج لوجود (${unresolvedConflicts.length}) تعارضات غير محسومة. احسم التعارضات أولاً.`,
-    );
-  }
-
-  for (const decision of Object.values(state.decisions)) {
-    if (decision.sheetName && baseSheet.name && decision.sheetName !== baseSheet.name) {
-      throw new Error(
-        `قرار الدمج (${decision.diffId}) مرتبط بورقة "${decision.sheetName}" بينما الورقة المستهدفة "${baseSheet.name}". أعد المقارنة قبل التصدير.`,
-      );
-    }
+  // M1 Pre-flight merge plan validation (identity, SHA-256, conflicts, sheet, edit-deleted-row)
+  const plan = buildMergePlan(baseSheet, state, options);
+  if (!plan.valid) {
+    throw new Error(plan.issues.map((i) => i.message).join(" | "));
   }
 
   const ExcelJS = (await import("exceljs")).default;
@@ -281,10 +258,16 @@ export async function buildMergedXlsxBuffer(
             (decision.rightRowIndex ?? decision.leftRowIndex) + 1,
             decision.leftRowIndex + 1,
             options?.rightToLeftRowMap,
+            { minDataRowNo: (baseSheet.headerRowIndex ?? 0) + 2 },
           );
           if (translated.unmappedRef) {
             throw new Error(
               `تعذر نقل المعادلة (${decision.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة.`,
+            );
+          }
+          if (translated.unmappedRowRef) {
+            throw new Error(
+              `تعذر نقل المعادلة (${decision.formula}) لأنها تشير إلى صف غير مربوط في المصنف المستهدف (صف ${translated.missingSourceRows.join(", ")}).`,
             );
           }
           cell.value = { formula: translated.formula };
@@ -353,6 +336,33 @@ export async function buildMergedXlsxBuffer(
         }
       }
 
+      const effectiveRowMap = new Map<number, number>(options?.rightToLeftRowMap ?? []);
+      for (const [sourceRow, targetRow] of effectiveRowMap) {
+        if (rowDeletes.has(targetRow)) {
+          effectiveRowMap.delete(sourceRow);
+          continue;
+        }
+        const deletedBefore = sortedDeletes.filter((row) => row < targetRow).length;
+        const afterDeletes = targetRow - deletedBefore;
+        const insertedBefore = totalRowNo !== null && afterDeletes >= totalRowNo ? uniqueAdds.length : 0;
+        effectiveRowMap.set(sourceRow, afterDeletes + insertedBefore);
+      }
+      const minDataRowNo = startDataRow;
+      let plannedTotalRowNo = totalRowNo;
+      let plannedAppendRowNo = ws.rowCount + 1;
+
+      // Pre-register ALL newly added rows in the same batch so formulas between added rows resolve cleanly
+      const addedFormulas: Array<{ row: number; col: number; value: ExcelCellWriteValue }> = [];
+      for (const srcRowIdx of uniqueAdds) {
+        if (plannedTotalRowNo !== null) {
+          effectiveRowMap.set(srcRowIdx + 1, plannedTotalRowNo);
+          plannedTotalRowNo += 1;
+        } else {
+          effectiveRowMap.set(srcRowIdx + 1, plannedAppendRowNo);
+          plannedAppendRowNo += 1;
+        }
+      }
+
       for (const srcRowIdx of uniqueAdds) {
         const rRow = rightBySourceRow.get(srcRowIdx);
         if (!rRow) continue;
@@ -364,8 +374,15 @@ export async function buildMergedXlsxBuffer(
             maxCols,
             insertAt,
             options?.columnMappings,
-            options?.rightToLeftRowMap,
+            effectiveRowMap,
+            minDataRowNo,
           );
+          vals.forEach((value, index) => {
+            if (value && typeof value === "object" && "formula" in value) {
+              addedFormulas.push({ row: insertAt, col: index + 1, value });
+              vals[index] = null;
+            }
+          });
           ws.spliceRows(insertAt, 0, vals);
           ws.eachRow((row) => {
             if (row.number === insertAt) return;
@@ -402,10 +419,20 @@ export async function buildMergedXlsxBuffer(
             maxCols,
             targetRowNo,
             options?.columnMappings,
-            options?.rightToLeftRowMap,
+            effectiveRowMap,
+            minDataRowNo,
           );
+          vals.forEach((value, index) => {
+            if (value && typeof value === "object" && "formula" in value) {
+              addedFormulas.push({ row: targetRowNo, col: index + 1, value });
+              vals[index] = null;
+            }
+          });
           ws.addRow(vals);
         }
+      }
+      for (const added of addedFormulas) {
+        ws.getCell(added.row, added.col).value = added.value;
       }
     }
 

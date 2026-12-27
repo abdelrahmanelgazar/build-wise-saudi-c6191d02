@@ -540,7 +540,7 @@ function UnifiedCompareCenterPage() {
   }, [mode, multiRefWb, multiTargetWbs]);
 
   const multiPanes = useMemo<MultiWorkbookPaneConfig[]>(() => {
-    const allWbs = [multiRefWb, ...multiTargetWbs].filter((w): w is CanonicalWorkbook => Boolean(w)).slice(0, 4);
+    const allWbs = [multiRefWb, ...multiTargetWbs].filter((w): w is CanonicalWorkbook => Boolean(w));
     return allWbs.map((wb) => {
       const pref = multiPanePrefs[wb.id];
       const sh = wb.sheets.find((s) => s.name === pref?.sheetName) ?? wb.sheets[0];
@@ -714,9 +714,9 @@ function UnifiedCompareCenterPage() {
                   );
                   if (!multiRefWb) {
                     setMultiRefWb(parsed[0] ?? null);
-                    setMultiTargetWbs((prev) => [...prev, ...parsed.slice(1)].slice(0, 3));
+                    setMultiTargetWbs((prev) => [...prev, ...parsed.slice(1)]);
                   } else {
-                    setMultiTargetWbs((prev) => [...prev, ...parsed].slice(0, 3));
+                    setMultiTargetWbs((prev) => [...prev, ...parsed]);
                   }
                   toast.success(`تمت إضافة ${parsed.length} مصنف(ات) إلى المساحة.`);
                 }}
