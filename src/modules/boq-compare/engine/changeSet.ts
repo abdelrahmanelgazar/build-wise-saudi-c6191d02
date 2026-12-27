@@ -1,6 +1,8 @@
 import type { CanonicalRow, CanonicalSheet } from "../types/canonical";
 import type { ColumnMappingEntry } from "../types/config";
 import {
+  translateCrossSheetRefsForRowDelete,
+  translateCrossSheetRefsForRowInsert,
   translateFormulaForColumnMapping,
   translateFormulaForRowDelete,
   translateFormulaForRowInsert,
@@ -138,6 +140,7 @@ function mapAddedRowValues(
   maxCols: number,
   targetRowNo: number,
   columnMappings?: ColumnMappingEntry[] | undefined,
+  rightToLeftRowMap?: Map<number, number> | undefined,
 ): ExcelCellWriteValue[] {
   const sourceRowNo = rRow.sourceRowIndex + 1;
   const vals: ExcelCellWriteValue[] = Array.from({ length: maxCols }, () => null);
@@ -154,7 +157,13 @@ function mapAddedRowValues(
           columnMappings,
           sourceRowNo,
           targetRowNo,
+          rightToLeftRowMap,
         );
+        if (translated.unmappedRef) {
+          throw new Error(
+            `تعذر نقل المعادلة (${cell.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة. اربط جميع الأعمدة أو عدّلها يدويًا.`,
+          );
+        }
         vals[mapping.leftColIndex] = { formula: translated.formula };
       } else {
         vals[mapping.leftColIndex] = toExcelJsValue(cell.rawValue ?? cell.displayText, null);
@@ -198,6 +207,8 @@ export async function buildMergedXlsxBuffer(
     expectedWorkbookSha256?: string | null;
     sourceWorkbookSha256?: string | null;
     columnMappings?: ColumnMappingEntry[] | undefined;
+    /** Optional 1-based RIGHT rowNo -> 1-based LEFT rowNo map for cross-row formula references. */
+    rightToLeftRowMap?: Map<number, number> | undefined;
     unresolvedConflictIds?: string[];
   },
 ): Promise<ArrayBuffer> {
@@ -269,7 +280,13 @@ export async function buildMergedXlsxBuffer(
             options?.columnMappings,
             (decision.rightRowIndex ?? decision.leftRowIndex) + 1,
             decision.leftRowIndex + 1,
+            options?.rightToLeftRowMap,
           );
+          if (translated.unmappedRef) {
+            throw new Error(
+              `تعذر نقل المعادلة (${decision.formula}) لأنها تشير إلى عمود غير مربوط في خريطة الأعمدة.`,
+            );
+          }
           cell.value = { formula: translated.formula };
         } else {
           cell.value = toExcelJsValue(decision.value, null);
@@ -279,7 +296,7 @@ export async function buildMergedXlsxBuffer(
       }
     }
 
-    // 1) Apply row deletions in descending order and translate ALL remaining formulas
+    // 1) Apply row deletions in descending order and translate ALL remaining formulas (same + cross-sheet!)
     const sortedDeletes = Array.from(rowDeletes).sort((a, b) => b - a);
     for (const excelRowNo of sortedDeletes) {
       ws.spliceRows(excelRowNo, 1);
@@ -288,15 +305,40 @@ export async function buildMergedXlsxBuffer(
           const val = cell.value;
           if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
             const tr = translateFormulaForRowDelete(val.formula, excelRowNo);
+            if (tr.hadDeletedRef) {
+              throw new Error(
+                `المعادلة (${val.formula}) تشير مباشرة إلى الصف المحذوف (${excelRowNo}). تم إيقاف التصدير لحماية المراجع.`,
+              );
+            }
             if (tr.formula !== val.formula) {
               cell.value = { formula: tr.formula };
             }
           }
         });
       });
+      // Translate cross-sheet references on ALL other worksheets pointing to ws.name
+      for (const otherWs of workbook.worksheets) {
+        if (otherWs.name === ws.name) continue;
+        otherWs.eachRow((row) => {
+          row.eachCell((cell) => {
+            const val = cell.value;
+            if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
+              const tr = translateCrossSheetRefsForRowDelete(val.formula, ws.name, excelRowNo);
+              if (tr.hadDeletedRef) {
+                throw new Error(
+                  `المعادلة (${val.formula}) في ورقة "${otherWs.name}" تشير إلى الصف المحذوف (${excelRowNo}) في "${ws.name}". تم إيقاف التصدير.`,
+                );
+              }
+              if (tr.formula !== val.formula) {
+                cell.value = { formula: tr.formula };
+              }
+            }
+          });
+        });
+      }
     }
 
-    // 2) Insert accepted added rows BEFORE Total row using explicit ColumnMapping + formula translation
+    // 2) Insert accepted added rows BEFORE Total row using explicit ColumnMapping + row/col formula translation
     const uniqueAdds = Array.from(new Set(rowsToAdd)).sort((a, b) => a - b);
     if (uniqueAdds.length > 0) {
       const rightBySourceRow = new Map(targetSheet.rows.map((r) => [r.sourceRowIndex, r]));
@@ -317,10 +359,16 @@ export async function buildMergedXlsxBuffer(
 
         if (totalRowNo !== null) {
           const insertAt = totalRowNo;
-          const vals = mapAddedRowValues(rRow, maxCols, insertAt, options?.columnMappings);
+          const vals = mapAddedRowValues(
+            rRow,
+            maxCols,
+            insertAt,
+            options?.columnMappings,
+            options?.rightToLeftRowMap,
+          );
           ws.spliceRows(insertAt, 0, vals);
           ws.eachRow((row) => {
-            if (row.number === insertAt) return; // Don't double-shift the row we just inserted!
+            if (row.number === insertAt) return;
             row.eachCell((cell) => {
               const val = cell.value;
               if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
@@ -331,10 +379,31 @@ export async function buildMergedXlsxBuffer(
               }
             });
           });
+          // Translate cross-sheet references on ALL other worksheets pointing to ws.name
+          for (const otherWs of workbook.worksheets) {
+            if (otherWs.name === ws.name) continue;
+            otherWs.eachRow((row) => {
+              row.eachCell((cell) => {
+                const val = cell.value;
+                if (val && typeof val === "object" && "formula" in val && typeof val.formula === "string") {
+                  const nextFormula = translateCrossSheetRefsForRowInsert(val.formula, ws.name, insertAt);
+                  if (nextFormula !== val.formula) {
+                    cell.value = { formula: nextFormula };
+                  }
+                }
+              });
+            });
+          }
           totalRowNo += 1;
         } else {
           const targetRowNo = ws.rowCount + 1;
-          const vals = mapAddedRowValues(rRow, maxCols, targetRowNo, options?.columnMappings);
+          const vals = mapAddedRowValues(
+            rRow,
+            maxCols,
+            targetRowNo,
+            options?.columnMappings,
+            options?.rightToLeftRowMap,
+          );
           ws.addRow(vals);
         }
       }
@@ -410,7 +479,13 @@ export async function buildMergedXlsxBuffer(
           (mr) => !mr.deleted && mr.values.some((v) => typeof v === "string" && TOTAL_ROW_PATTERN.test(v.trim())),
         );
         const targetRowNo = totalIdx >= 0 ? totalIdx + 1 : mergedRows.length + 1;
-        const values = mapAddedRowValues(rRow, maxCols, targetRowNo, options?.columnMappings);
+        const values = mapAddedRowValues(
+          rRow,
+          maxCols,
+          targetRowNo,
+          options?.columnMappings,
+          options?.rightToLeftRowMap,
+        );
         const newEntry = { sourceRowIndex: rRow.sourceRowIndex, values, deleted: false };
         if (totalIdx >= 0) mergedRows.splice(totalIdx, 0, newEntry);
         else mergedRows.push(newEntry);

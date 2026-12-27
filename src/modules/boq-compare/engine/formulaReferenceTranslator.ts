@@ -266,6 +266,7 @@ export function translateFormulaForColumnMapping(
   columnMappings: ColumnMappingEntry[] | undefined,
   sourceRowNo: number,
   targetRowNo: number,
+  rightToLeftRowMap?: Map<number, number>,
 ): { formula: string; unmappedRef: boolean } {
   if (!columnMappings || columnMappings.length === 0) {
     return { formula: formula.replace(/^=/, ""), unmappedRef: false };
@@ -288,7 +289,14 @@ export function translateFormulaForColumnMapping(
       unmappedRef = true;
       return formatSingleRef(ref);
     }
-    const nextRow = !ref.rowAbs && ref.rowNo === sourceRowNo ? ref.rowNo + rowDelta : ref.rowNo;
+    let nextRow = ref.rowNo;
+    if (ref.rowNo === sourceRowNo) {
+      nextRow = targetRowNo;
+    } else if (rightToLeftRowMap && rightToLeftRowMap.has(ref.rowNo)) {
+      nextRow = rightToLeftRowMap.get(ref.rowNo)!;
+    } else if (!ref.rowAbs && ref.rowNo === sourceRowNo) {
+      nextRow = ref.rowNo + rowDelta;
+    }
     return formatSingleRef({
       ...ref,
       colIndex: mappedCol,
@@ -316,6 +324,111 @@ export function translateFormulaForColumnMapping(
     .join("");
 
   return { formula: translated, unmappedRef };
+}
+
+/**
+ * Translates cross-sheet references pointing to `targetSheetName` (e.g. `BOQ!E4` or `'My BOQ'!$E$4`)
+ * after deleting 1 row at `deletedRowNo` (1-based) on `targetSheetName`.
+ */
+export function translateCrossSheetRefsForRowDelete(
+  formula: string,
+  targetSheetName: string,
+  deletedRowNo: number,
+): { formula: string; hadDeletedRef: boolean } {
+  let hadDeletedRef = false;
+  const tokens = tokenizeFormula(formula);
+  const normTarget = targetSheetName.trim().toLowerCase();
+
+  const translated = tokens
+    .map((tok) => {
+      if (tok.kind !== "sheet_ref") return tok.raw;
+      const bangIdx = tok.raw.indexOf("!");
+      if (bangIdx === -1) return tok.raw;
+      const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
+      if (rawSheet.trim().toLowerCase() !== normTarget) return tok.raw;
+      const prefix = tok.raw.slice(0, bangIdx + 1);
+      const addrPart = tok.raw.slice(bangIdx + 1);
+      if (addrPart.includes(":")) {
+        const [aRaw, bRaw] = addrPart.split(":");
+        const a = aRaw ? parseSingleRef(aRaw) : null;
+        const b = bRaw ? parseSingleRef(bRaw) : null;
+        if (!a || !b) return tok.raw;
+        const minR = Math.min(a.rowNo, b.rowNo);
+        const maxR = Math.max(a.rowNo, b.rowNo);
+        if (deletedRowNo < minR) {
+          a.rowNo -= 1;
+          b.rowNo -= 1;
+        } else if (deletedRowNo >= minR && deletedRowNo <= maxR) {
+          if (minR === maxR) {
+            hadDeletedRef = true;
+            return "0";
+          }
+          if (a.rowNo <= b.rowNo) b.rowNo -= 1;
+          else a.rowNo -= 1;
+        }
+        return `${prefix}${formatSingleRef(a)}:${formatSingleRef(b)}`;
+      }
+      const ref = parseSingleRef(addrPart);
+      if (!ref) return tok.raw;
+      if (ref.rowNo === deletedRowNo) {
+        hadDeletedRef = true;
+        return "#REF!";
+      }
+      if (ref.rowNo > deletedRowNo) {
+        ref.rowNo -= 1;
+      }
+      return `${prefix}${formatSingleRef(ref)}`;
+    })
+    .join("");
+
+  return { formula: translated, hadDeletedRef };
+}
+
+/**
+ * Translates cross-sheet references pointing to `targetSheetName` after inserting 1 row
+ * at `insertRowNo` (1-based) on `targetSheetName`.
+ */
+export function translateCrossSheetRefsForRowInsert(
+  formula: string,
+  targetSheetName: string,
+  insertRowNo: number,
+): string {
+  const tokens = tokenizeFormula(formula);
+  const normTarget = targetSheetName.trim().toLowerCase();
+
+  return tokens
+    .map((tok) => {
+      if (tok.kind !== "sheet_ref") return tok.raw;
+      const bangIdx = tok.raw.indexOf("!");
+      if (bangIdx === -1) return tok.raw;
+      const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
+      if (rawSheet.trim().toLowerCase() !== normTarget) return tok.raw;
+      const prefix = tok.raw.slice(0, bangIdx + 1);
+      const addrPart = tok.raw.slice(bangIdx + 1);
+      if (addrPart.includes(":")) {
+        const [aRaw, bRaw] = addrPart.split(":");
+        const a = aRaw ? parseSingleRef(aRaw) : null;
+        const b = bRaw ? parseSingleRef(bRaw) : null;
+        if (!a || !b) return tok.raw;
+        const minR = Math.min(a.rowNo, b.rowNo);
+        const maxR = Math.max(a.rowNo, b.rowNo);
+        if (minR <= insertRowNo && insertRowNo <= maxR + 1) {
+          if (a.rowNo <= b.rowNo) b.rowNo += 1;
+          else a.rowNo += 1;
+        } else if (minR >= insertRowNo) {
+          a.rowNo += 1;
+          b.rowNo += 1;
+        }
+        return `${prefix}${formatSingleRef(a)}:${formatSingleRef(b)}`;
+      }
+      const ref = parseSingleRef(addrPart);
+      if (!ref) return tok.raw;
+      if (ref.rowNo >= insertRowNo) {
+        ref.rowNo += 1;
+      }
+      return `${prefix}${formatSingleRef(ref)}`;
+    })
+    .join("");
 }
 
 /**

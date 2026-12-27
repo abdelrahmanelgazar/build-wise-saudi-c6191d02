@@ -55,7 +55,7 @@ export function parsePastedTextToWorkbook(params: {
   });
 
   return {
-    id: `paste-${Date.now()}`,
+    id: `paste-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     sourceKind: "paste",
     fileName: params.label || "نطاق ملصق (Paste)",
     sheets: [

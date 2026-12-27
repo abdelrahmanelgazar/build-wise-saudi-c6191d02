@@ -39,7 +39,16 @@ export interface WorksheetLike {
 }
 
 function round6(n: number): number {
-  return Math.round((n + Number.EPSILON) * 1e6) / 1e6;
+  const sign = n < 0 ? -1 : 1;
+  return (sign * Math.round((Math.abs(n) + Number.EPSILON) * 1e6)) / 1e6;
+}
+
+/** Excel-compatible ROUND: rounds half AWAY from zero for both positive and negative numbers. */
+export function excelRound(num: number, digits: number): number {
+  const d = Math.trunc(digits);
+  const factor = 10 ** d;
+  const sign = num < 0 ? -1 : 1;
+  return (sign * Math.round((Math.abs(num) + Number.EPSILON) * factor)) / factor;
 }
 
 /**
@@ -268,8 +277,7 @@ function evaluateExpression(
         const num = evaluateExpression(args[0]!, ws, resolvedValues, formulaCells);
         const digits = evaluateExpression(args[1]!, ws, resolvedValues, formulaCells);
         if (num === null || digits === null) return null;
-        const factor = 10 ** Math.trunc(digits);
-        return Math.round((num + Number.EPSILON) * factor) / factor;
+        return excelRound(num, digits);
       }
 
       if (fnName === "SUM" || fnName === "AVERAGE" || fnName === "MIN" || fnName === "MAX") {

@@ -407,6 +407,12 @@ export function ExcelCompareWorkspace({
       const unresolvedConflictIds = alignment.diffItems
         .filter((d) => d.visualKind === "conflict")
         .map((d) => d.id);
+      const rightToLeftRowMap = new Map<number, number>();
+      for (const slot of alignment.slots) {
+        if (slot.leftRow && slot.rightRow) {
+          rightToLeftRowMap.set(slot.rightRow.sourceRowIndex + 1, slot.leftRow.sourceRowIndex + 1);
+        }
+      }
       const buf = await buildMergedXlsxBuffer(leftSheet, rightSheet, changeSet, {
         originalWorkbookBuffer: leftRawBuffer,
         expectedWorkbookFileName: leftWorkbook?.fileName ?? null,
@@ -414,6 +420,7 @@ export function ExcelCompareWorkspace({
         expectedWorkbookSha256: leftWorkbook?.sha256 ?? null,
         sourceWorkbookSha256: leftRawSha256,
         columnMappings,
+        rightToLeftRowMap,
         unresolvedConflictIds,
       });
       downloadMergedWorkbook(buf, `Taqdiri-Merged-${leftSheet.name}.xlsx`);

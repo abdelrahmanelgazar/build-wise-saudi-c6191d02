@@ -1048,4 +1048,177 @@ describe("Compare Center V3.1.1 — End-to-End XLSX Data Integrity Suite", () =>
       }),
     ).rejects.toThrow(/مرجع دائري/);
   });
+
+  it("23. V3.1.4: Reordered Concrete & Steel rows translate =C4*D3 -> =C4*D2 = 500 via rightToLeftRowMap", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    lw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]); // R2
+    lw.addRow(["002", "Steel", 20, 200, { formula: "C3*D3", result: 4000 }]);    // R3
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    rw.addRow(["002", "Steel", 20, 200, { formula: "C2*D2", result: 4000 }]);    // R2 (swapped!)
+    rw.addRow(["001", "Concrete", 10, 100, { formula: "C3*D3", result: 1000 }]); // R3 (swapped!)
+    rw.addRow(["003", "Extra Concrete", 5, 0, { formula: "C4*D3", result: 500 }]); // R4 -> refs Concrete R3!
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const mappings = autoMapColumns(leftSheet, rightSheet);
+
+    const rightToLeftRowMap = new Map<number, number>();
+    for (const slot of alignment.slots) {
+      if (slot.leftRow && slot.rightRow) {
+        rightToLeftRowMap.set(slot.rightRow.sourceRowIndex + 1, slot.leftRow.sourceRowIndex + 1);
+      }
+    }
+
+    const addDiff = alignment.diffItems.find((d) => d.visualKind === "added")!;
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: addDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[addDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+      columnMappings: mappings,
+      rightToLeftRowMap,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const ws = out.getWorksheet("BOQ")!;
+
+    const extraTotal = ws.getCell("E4").value as { formula: string; result?: number };
+    expect(extraTotal.formula).toBe("C4*D2");
+    expect(extraTotal.result).toBe(500);
+  });
+
+  it("24. V3.1.4: Cross-sheet ref Summary!A1 = BOQ!E4 updates to BOQ!E3 when Steel row is deleted", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Description", "Quantity", "Rate", "Total"]); // R1
+    lw.addRow(["001", "Concrete", 10, 100, { formula: "C2*D2", result: 1000 }]); // R2
+    lw.addRow(["002", "Steel", 20, 100, { formula: "C3*D3", result: 2000 }]);    // R3
+    lw.addRow(["003", "Masonry", 30, 100, { formula: "C4*D4", result: 3000 }]);  // R4
+    lw.addRow(["Total", "", "", "", { formula: "SUM(E2:E4)", result: 6000 }]);   // R5
+
+    const sumWs = l.addWorksheet("Summary");
+    sumWs.getCell("A1").value = { formula: "BOQ!E4", result: 3000 };
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const leftSheet = leftWb.sheets.find((s) => s.name === "BOQ")!;
+
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: "del-steel-xsheet",
+      action: "delete_row",
+      sheetName: "BOQ",
+      leftRowIndex: 2, // Excel row 3 (Steel)
+      rightRowIndex: null,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    const merged = await buildMergedXlsxBuffer(leftSheet, leftSheet, cs, {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    const summaryRef = out.getWorksheet("Summary")!.getCell("A1").value as { formula: string };
+    expect(summaryRef.formula).toBe("BOQ!E3");
+  });
+
+  it("25. V3.1.4: ROUND(-2.5, 0) equals -3 matching Excel round-half-away-from-zero", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Value"]);
+    lw.addRow(["NEG", { formula: "ROUND(-2.5,0)", result: 0 }]);
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    const merged = await buildMergedXlsxBuffer(leftWb.sheets[0]!, leftWb.sheets[0]!, createEmptyChangeSet(), {
+      originalWorkbookBuffer: lBuf,
+    });
+    const out = new ExcelJS.Workbook();
+    await out.xlsx.load(merged);
+    expect((out.getWorksheet("BOQ")!.getCell("B2").value as { result?: number }).result).toBe(-3);
+  });
+
+  it("26. V3.1.4: Blocks export when an added row formula references an unmapped column", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Quantity"]);
+    lw.addRow(["001", 10]);
+
+    const r = new ExcelJS.Workbook();
+    const rw = r.addWorksheet("BOQ");
+    rw.addRow(["Item Code", "Quantity", "UnmappedFactor"]);
+    rw.addRow(["001", 10, 2]);
+    rw.addRow(["002", { formula: "C3*10", result: 20 }, 2]);
+
+    const lBuf = await toArrayBuffer(l);
+    const rBuf = await toArrayBuffer(r);
+    const { leftSheet, rightSheet, alignment } = compareAndAlign(lBuf, "L.xlsx", rBuf, "R.xlsx", "BOQ");
+    const mappings = autoMapColumns(leftSheet, rightSheet);
+
+    const addDiff = alignment.diffItems.find((d) => d.visualKind === "added")!;
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: addDiff.id,
+      action: "accept_right",
+      sheetName: "BOQ",
+      leftRowIndex: null,
+      rightRowIndex: alignment.slots[addDiff.slotIndex]!.rightRow!.sourceRowIndex,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    await expect(
+      buildMergedXlsxBuffer(leftSheet, rightSheet, cs, {
+        originalWorkbookBuffer: lBuf,
+        columnMappings: mappings,
+      }),
+    ).rejects.toThrow(/عمود غير مربوط/);
+  });
+
+  it("27. V3.1.4: Blocks export when a formula directly references a deleted row", async () => {
+    const l = new ExcelJS.Workbook();
+    const lw = l.addWorksheet("BOQ");
+    lw.addRow(["Item Code", "Value"]);
+    lw.addRow(["A", 10]);
+    lw.addRow(["B", 20]);
+    lw.addRow(["C", { formula: "B3*2", result: 40 }]); // Directly references deleted Row 3!
+
+    const lBuf = await toArrayBuffer(l);
+    const leftWb = parseWorkbookArrayBuffer({ buffer: lBuf, fileName: "L.xlsx" });
+    let cs = createEmptyChangeSet();
+    cs = applyMergeDecision(cs, {
+      diffId: "del-referenced",
+      action: "delete_row",
+      sheetName: "BOQ",
+      leftRowIndex: 2, // Row 3
+      rightRowIndex: null,
+      colIndex: null,
+      value: null,
+      formula: null,
+    });
+
+    await expect(
+      buildMergedXlsxBuffer(leftWb.sheets[0]!, leftWb.sheets[0]!, cs, {
+        originalWorkbookBuffer: lBuf,
+      }),
+    ).rejects.toThrow(/الصف المحذوف/);
+  });
 });

@@ -35,6 +35,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { FileDropZone } from "@/components/ui/file-drop-zone";
 import { ExcelCompareWorkspace } from "@/components/boq-compare/excel-workspace";
+import { MultiWorkbookWorkspace } from "@/components/boq-compare/multi-workbook-workspace";
+import type { MultiWorkbookPaneConfig } from "@/modules/boq-compare/engine/multiWorkbookAlignment";
 import { computeBufferSha256 } from "@/modules/boq-compare/engine/changeSet";
 import type { ColumnMappingEntry } from "@/modules/boq-compare/types/config";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -126,6 +128,10 @@ function UnifiedCompareCenterPage() {
   const [mode, setMode] = useState<CompareMode | "multi_file">("file_vs_file");
   const [multiRefWb, setMultiRefWb] = useState<CanonicalWorkbook | null>(null);
   const [multiTargetWbs, setMultiTargetWbs] = useState<CanonicalWorkbook[]>([]);
+  const [multiViewLayout, setMultiViewLayout] = useState<"excel_grid" | "matrix">("excel_grid");
+  const [multiRefIdx, setMultiRefIdx] = useState(0);
+  const [multiPanePrefs, setMultiPanePrefs] = useState<Record<string, { sheetName?: string; keyCols?: number[]; valueCol?: number }>>({});
+  const multiAddFileRef = useRef<HTMLInputElement | null>(null);
   const [dbRevisions, setDbRevisions] = useState<BoqRevisionRecord[]>([]);
   const [selectedBaseRevId, setSelectedBaseRevId] = useState<string>("");
   const [selectedNewRevId, setSelectedNewRevId] = useState<string>("");
@@ -533,6 +539,65 @@ function UnifiedCompareCenterPage() {
     return compareOneToMany({ reference: multiRefWb, targets: multiTargetWbs });
   }, [mode, multiRefWb, multiTargetWbs]);
 
+  const multiPanes = useMemo<MultiWorkbookPaneConfig[]>(() => {
+    const allWbs = [multiRefWb, ...multiTargetWbs].filter((w): w is CanonicalWorkbook => Boolean(w)).slice(0, 4);
+    return allWbs.map((wb) => {
+      const pref = multiPanePrefs[wb.id];
+      const sh = wb.sheets.find((s) => s.name === pref?.sheetName) ?? wb.sheets[0];
+      const defaultValCol = Math.min(4, Math.max(0, (sh?.colCount ?? 1) - 1));
+      return {
+        id: wb.id,
+        workbook: wb,
+        sheetName: pref?.sheetName ?? sh?.name ?? "",
+        keyCols: pref?.keyCols ?? [0],
+        valueCol: pref?.valueCol ?? defaultValCol,
+      };
+    });
+  }, [multiRefWb, multiTargetWbs, multiPanePrefs]);
+
+  const handleLoadThreeFileDemo = () => {
+    const refWb = parsePastedTextToWorkbook({
+      text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2800\nS2\tالخرسانة\tm3\t30\t250\nS3\tالعزل\tm2\t20\t45\nS4\tالمباني\tm2\t50\t120",
+      label: "BOQ_المرجع.xlsx",
+    });
+    const offerA = parsePastedTextToWorkbook({
+      text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2750\nS2\tالخرسانة\tm3\t30\t240\nS3\tالعزل\tm2\t20\t50\nS4\tالمباني\tm2\t50\t120",
+      label: "Offer-A.xlsx",
+    });
+    const offerB = parsePastedTextToWorkbook({
+      text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS2\tالخرسانة\tm3\t30\t260\nS1\tحديد التسليح\tton\t10\t2900\nS3\tالعزل\tm2\t20\t42\nS5\tدهانات خارجية\tm2\t40\t35",
+      label: "Offer-B.xlsx",
+    });
+    setMultiRefWb(refWb);
+    setMultiTargetWbs([offerA, offerB]);
+    setMultiRefIdx(0);
+    setMultiPanePrefs({});
+    toast.info("تم تحميل 3 مصنفات متجاورة (مع اختلاف ترتيب الصفوف وإضافة بند جديد).");
+  };
+
+  const handleMoveMultiPane = (idx: number, dir: "left" | "right") => {
+    const all = [multiRefWb, ...multiTargetWbs].filter((w): w is CanonicalWorkbook => Boolean(w));
+    const targetIdx = dir === "left" ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= all.length) return;
+    const next = [...all];
+    const tmp = next[idx]!;
+    next[idx] = next[targetIdx]!;
+    next[targetIdx] = tmp;
+    setMultiRefWb(next[0] ?? null);
+    setMultiTargetWbs(next.slice(1));
+    if (multiRefIdx === idx) setMultiRefIdx(targetIdx);
+    else if (multiRefIdx === targetIdx) setMultiRefIdx(idx);
+  };
+
+  const handleRemoveMultiPane = (id: string) => {
+    const all = [multiRefWb, ...multiTargetWbs]
+      .filter((w): w is CanonicalWorkbook => Boolean(w))
+      .filter((w) => w.id !== id);
+    setMultiRefWb(all[0] ?? null);
+    setMultiTargetWbs(all.slice(1));
+    setMultiRefIdx(0);
+  };
+
   const multiAllToAll = useMemo(() => {
     if (mode !== "multi_file" || multiTargetWbs.length < 2) return [];
     return computeAllToAllMatrix(multiTargetWbs);
@@ -611,27 +676,83 @@ function UnifiedCompareCenterPage() {
               <CardTitle className="text-sm">مقارنة متعددة الملفات (مرجع واحد × عدة عروض موردين)</CardTitle>
               <CardDescription className="text-xs">اسحب ملف المرجع ثم أسقط ملفين أو أكثر لعروض الموردين لإبراز أقل وأعلى سعر والمفقود.</CardDescription>
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setMultiRefWb(parsePastedTextToWorkbook({
-                  text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2800\nS2\tالخرسانة\tm3\t10\t250\nS3\tالعزل\tm2\t10\t45",
-                  label: "المرجع.xlsx",
-                }));
-                setMultiTargetWbs([
-                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2700\nS2\tالخرسانة\tm3\t10\t265\nS3\tالعزل\tm2\t10\t45", label: "المورد A.xlsx" }),
-                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2950\nS2\tالخرسانة\tm3\t10\t240", label: "المورد B.xlsx" }),
-                  parsePastedTextToWorkbook({ text: "البند\tالوصف\tالوحدة\tالكمية\tالسعر\nS1\tحديد التسليح\tton\t10\t2800\nS2\tالخرسانة\tm3\t10\t235\nS3\tالعزل\tm2\t10\t42", label: "المورد C.xlsx" }),
-                ]);
-                toast.info("تم تحميل مثال مقارنة 3 موردين مقابل المرجع.");
-              }}
-            >
-              <Sparkles className="h-3.5 w-3.5 ms-1" />
-              جرّب مثال الموردين
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex rounded border bg-muted/40 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setMultiViewLayout("excel_grid")}
+                  className={cn(
+                    "px-2 py-0.5 rounded transition-colors",
+                    multiViewLayout === "excel_grid" ? "bg-background font-bold shadow-sm" : "text-muted-foreground",
+                  )}
+                >
+                  شبكات Excel متجاورة (V3.2)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMultiViewLayout("matrix")}
+                  className={cn(
+                    "px-2 py-0.5 rounded transition-colors",
+                    multiViewLayout === "matrix" ? "bg-background font-bold shadow-sm" : "text-muted-foreground",
+                  )}
+                >
+                  جدول مقارنة الموردين
+                </button>
+              </div>
+              <input
+                ref={multiAddFileRef}
+                type="file"
+                multiple
+                accept=".xlsx,.xlsm,.xls,.csv"
+                className="hidden"
+                onChange={async (e) => {
+                  const files = Array.from(e.target.files ?? []);
+                  e.target.value = "";
+                  if (files.length === 0) return;
+                  const parsed = await Promise.all(
+                    files.map(async (f) => parseWorkbookArrayBuffer({ buffer: await f.arrayBuffer(), fileName: f.name })),
+                  );
+                  if (!multiRefWb) {
+                    setMultiRefWb(parsed[0] ?? null);
+                    setMultiTargetWbs((prev) => [...prev, ...parsed.slice(1)].slice(0, 3));
+                  } else {
+                    setMultiTargetWbs((prev) => [...prev, ...parsed].slice(0, 3));
+                  }
+                  toast.success(`تمت إضافة ${parsed.length} مصنف(ات) إلى المساحة.`);
+                }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleLoadThreeFileDemo}
+              >
+                <Sparkles className="h-3.5 w-3.5 ms-1" />
+                جرّب مثال 3 مصنفات
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="space-y-3 text-xs">
+            {multiViewLayout === "excel_grid" ? (
+              <MultiWorkbookWorkspace
+                panes={multiPanes}
+                referencePaneIdx={multiRefIdx}
+                onSetReferencePane={setMultiRefIdx}
+                onMovePane={handleMoveMultiPane}
+                onRemovePane={handleRemoveMultiPane}
+                onChangePaneSheet={(id, sheetName) =>
+                  setMultiPanePrefs((prev) => ({ ...prev, [id]: { ...prev[id], sheetName } }))
+                }
+                onChangePaneKeyCols={(id, keyCols) =>
+                  setMultiPanePrefs((prev) => ({ ...prev, [id]: { ...prev[id], keyCols } }))
+                }
+                onChangePaneValueCol={(id, valueCol) =>
+                  setMultiPanePrefs((prev) => ({ ...prev, [id]: { ...prev[id], valueCol } }))
+                }
+                onAddFile={() => multiAddFileRef.current?.click()}
+                onLoadThreeFileDemo={handleLoadThreeFileDemo}
+              />
+            ) : (
+            <>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <FileDropZone
                 label="ملف المرجع (BOQ)"
@@ -707,6 +828,8 @@ function UnifiedCompareCenterPage() {
                   </div>
                 ))}
               </div>
+            )}
+            </>
             )}
           </CardContent>
         </Card>
