@@ -1,3 +1,4 @@
+import { compareCells } from "../modules/boq-compare/engine/cellDiff";
 import { describe, expect, it } from "vitest";
 import { buildMultiWorkbookAlignment } from "../modules/boq-compare/engine/multiWorkbookAlignment";
 import type { CanonicalSheet, CanonicalWorkbook } from "../modules/boq-compare/types/canonical";
@@ -58,6 +59,28 @@ describe("Compare Center V3.2 — Multi-Workbook Alignment Engine", () => {
     const differences = result.diffItems.filter((item) => item.keyValue === "001");
     expect(differences.map((item) => item.kind)).toEqual(["missing", "value", "value"]);
     expect(differences[1]?.displayValues).toEqual(["10", "15", "غائب"]);
+  });
+
+  it("detects EXACT text changes with identical zero results in every comparison mode", () => {
+    const make = (id: string, literal: string) => {
+      const workbook = makeWorkbook(id, ["Code", "Option", "Total"], [["A", "Other", 0]]);
+      const cell = workbook.sheets[0]!.rows[0]!.cells[2]!;
+      cell.formula = `=IF(EXACT(B2,"${literal}"),500,0)`;
+      return { id, workbook, sheetName: "BOQ", keyCols: [0], valueCol: 2, cell };
+    };
+    const left = make("left", "ALT A");
+    const right = make("right", "ALTA");
+    const result = buildMultiWorkbookAlignment([left, right], 0);
+    expect(result.diffItems).toHaveLength(1);
+    expect(result.diffItems[0]!.flags).toEqual(["formula"]);
+    for (const formulaMode of ["literal", "r1c1"] as const) {
+      const diff = compareCells({
+        canonicalRole: "total", colLabel: "Total", leftCell: left.cell, rightCell: right.cell,
+        numericTolerance: 0, formulaMode, ignoreWhitespace: true, ignoreCase: true,
+      });
+      expect(diff.formulaState).toBe("formula_changed_same_value");
+      expect(diff.valueChanged).toBe(false);
+    }
   });
 
   it("preserves spaces and case inside formula string literals", () => {

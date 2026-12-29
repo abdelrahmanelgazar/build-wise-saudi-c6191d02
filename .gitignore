@@ -42,3 +42,7 @@ supabase/.temp/
 *.njsproj
 *.sln
 *.sw?
+
+# Playwright generated artifacts & temp E2E fixtures
+playwright-artifacts/
+test-results/.fixtures/

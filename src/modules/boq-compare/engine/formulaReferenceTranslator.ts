@@ -110,9 +110,9 @@ export function tokenizeFormula(formula: string): FormulaToken[] {
 
     const rest = src.slice(i);
 
-    // 2) Cross-sheet reference (quoted or unquoted)
+    // 2) Cross-sheet reference (quoted or unquoted, including 3D sheet ranges Sheet1:Sheet3!A1)
     const sheetMatch = rest.match(
-      /^(?:'(?:[^']|'')+'|[A-Za-z0-9_.\u0600-\u06FF]+)!\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?/i,
+      /^(?:'(?:[^']|'')+'|[A-Za-z0-9_.\u0600-\u06FF]+(?::[A-Za-z0-9_.\u0600-\u06FF]+)?)!\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?/i,
     );
     if (sheetMatch) {
       tokens.push({ kind: "sheet_ref", raw: sheetMatch[0] });
@@ -266,15 +266,21 @@ export function translateFormulaForColumnMapping(
   columnMappings: ColumnMappingEntry[] | undefined,
   sourceRowNo: number,
   targetRowNo: number,
-  rightToLeftRowMap?: Map<number, number>,
-  options?: { minDataRowNo?: number },
+  rightToLeftRowMap?: Map<number, number> | undefined,
+  options?: {
+    minDataRowNo?: number | undefined;
+    sourceSheetName?: string | undefined;
+    targetSheetName?: string | undefined;
+    strictRowMap?: boolean | undefined;
+  },
 ): { formula: string; unmappedRef: boolean; unmappedRowRef: boolean; missingSourceRows: number[] } {
-  if (!columnMappings || columnMappings.length === 0) {
+  const hasMappings = Boolean(columnMappings && columnMappings.length > 0);
+  if (!hasMappings && !rightToLeftRowMap && sourceRowNo === targetRowNo) {
     return { formula: formula.replace(/^=/, ""), unmappedRef: false, unmappedRowRef: false, missingSourceRows: [] };
   }
 
   const rightToLeftCol = new Map<number, number>();
-  for (const m of columnMappings) {
+  for (const m of columnMappings ?? []) {
     if (m.rightColIndex !== null && m.leftColIndex !== null) {
       rightToLeftCol.set(m.rightColIndex, m.leftColIndex);
     }
@@ -284,11 +290,12 @@ export function translateFormulaForColumnMapping(
   let unmappedRowRef = false;
   const missingSourceRows: number[] = [];
   const minDataRowNo = options?.minDataRowNo ?? 2;
-  const rowDelta = targetRowNo - sourceRowNo;
+  const strictRowMap = options?.strictRowMap ?? Boolean(rightToLeftRowMap);
+  const normSourceSheet = options?.sourceSheetName?.trim().toLowerCase();
   const tokens = tokenizeFormula(formula);
 
   const remapRef = (ref: ParsedCellRef): string => {
-    const mappedCol = rightToLeftCol.get(ref.colIndex);
+    const mappedCol = hasMappings ? rightToLeftCol.get(ref.colIndex) : ref.colIndex;
     if (mappedCol === undefined) {
       unmappedRef = true;
       return formatSingleRef(ref);
@@ -298,7 +305,7 @@ export function translateFormulaForColumnMapping(
       nextRow = targetRowNo;
     } else if (rightToLeftRowMap && rightToLeftRowMap.has(ref.rowNo)) {
       nextRow = rightToLeftRowMap.get(ref.rowNo)!;
-    } else if (rightToLeftRowMap && ref.rowNo >= minDataRowNo) {
+    } else if (strictRowMap && rightToLeftRowMap && ref.rowNo >= minDataRowNo) {
       // CRITICAL (V3.2.1 P0): Formula points to another data row that has NO verified target row mapping!
       // NEVER silently keep the source row number (it may point to a completely different item!).
       unmappedRowRef = true;
@@ -309,8 +316,6 @@ export function translateFormulaForColumnMapping(
         colLetters: colIndexToLetters(mappedCol),
         rowNo: ref.rowNo,
       });
-    } else if (!ref.rowAbs && ref.rowNo === sourceRowNo) {
-      nextRow = ref.rowNo + rowDelta;
     }
     return formatSingleRef({
       ...ref,
@@ -320,8 +325,37 @@ export function translateFormulaForColumnMapping(
     });
   };
 
+  const formatSheetPrefix = (rawPrefix: string): string => {
+    if (!options?.targetSheetName) return rawPrefix;
+    const escaped = options.targetSheetName.replace(/'/g, "''");
+    return /^[A-Za-z0-9_.\u0600-\u06FF]+$/.test(options.targetSheetName)
+      ? `${options.targetSheetName}!`
+      : `'${escaped}'!`;
+  };
+
   const translated = tokens
     .map((tok) => {
+      if (tok.kind === "sheet_ref") {
+        const bangIdx = tok.raw.lastIndexOf("!");
+        if (bangIdx === -1) return tok.raw;
+        const rawPrefix = tok.raw.slice(0, bangIdx + 1);
+        const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
+        if (normSourceSheet && rawSheet.trim().toLowerCase() !== normSourceSheet) {
+          return tok.raw;
+        }
+        const addrPart = tok.raw.slice(bangIdx + 1);
+        const outPrefix = normSourceSheet ? formatSheetPrefix(rawPrefix) : rawPrefix;
+        if (addrPart.includes(":")) {
+          const [aRaw, bRaw] = addrPart.split(":");
+          const a = aRaw ? parseSingleRef(aRaw) : null;
+          const b = bRaw ? parseSingleRef(bRaw) : null;
+          if (!a || !b) return tok.raw;
+          return `${outPrefix}${remapRef(a)}:${remapRef(b)}`;
+        }
+        const ref = parseSingleRef(addrPart);
+        if (!ref) return tok.raw;
+        return `${outPrefix}${remapRef(ref)}`;
+      }
       if (tok.kind === "range_ref") {
         const [aRaw, bRaw] = tok.raw.split(":");
         const a = aRaw ? parseSingleRef(aRaw) : null;
@@ -341,6 +375,132 @@ export function translateFormulaForColumnMapping(
   return { formula: translated, unmappedRef, unmappedRowRef, missingSourceRows };
 }
 
+export interface FinalRowTranslationOptions {
+  /** 1-based original LEFT rowNo -> 1-based FINAL rowNo (or null if deleted). */
+  leftToFinalRow1: Map<number, number | null>;
+  /** Sorted ascending 1-based final row numbers of newly inserted rows. */
+  insertedFinalRows1: number[];
+  /** Net row shift (inserted - deleted) for rows beyond maxMappedRow1. */
+  totalRowDelta?: number | undefined;
+  /** Maximum original 1-based row number included in leftToFinalRow1. */
+  maxMappedRow1?: number | undefined;
+  /** Same-sheet name (translates `Sheet!A1` refs on the edited sheet itself). */
+  sameSheetName?: string | undefined;
+  /** When set, translates ONLY `sheet_ref` tokens pointing to `targetSheetName` (for other worksheets). */
+  targetSheetName?: string | undefined;
+}
+
+/**
+ * Translates all formula references ONCE from original formula text using a precomputed
+ * `FinalIdentityMap` (`leftToFinalRow1` + `insertedFinalRows1`), preserving exact `$` anchors
+ * and detecting any reference to a deleted row (`#REF!`).
+ */
+export function translateFormulaWithFinalIdentityMap(
+  formula: string,
+  opts: FinalRowTranslationOptions,
+): { formula: string; hadDeletedRef: boolean } {
+  let hadDeletedRef = false;
+  const tokens = tokenizeFormula(formula);
+  const normTarget = opts.targetSheetName?.trim().toLowerCase();
+  const normSame = opts.sameSheetName?.trim().toLowerCase();
+
+  const mapOrigRow = (rowNo: number): number | null => {
+    if (opts.leftToFinalRow1.has(rowNo)) {
+      return opts.leftToFinalRow1.get(rowNo)!;
+    }
+    if (opts.maxMappedRow1 !== undefined && rowNo > opts.maxMappedRow1) {
+      return rowNo + (opts.totalRowDelta ?? 0);
+    }
+    return rowNo;
+  };
+
+  const translateRange = (a: ParsedCellRef, b: ParsedCellRef): string => {
+    const minR = Math.min(a.rowNo, b.rowNo);
+    const maxR = Math.max(a.rowNo, b.rowNo);
+    const survivingFinal: number[] = [];
+    for (let r = minR; r <= maxR; r += 1) {
+      const f = mapOrigRow(r);
+      if (f !== null) survivingFinal.push(f);
+    }
+    if (survivingFinal.length === 0) {
+      hadDeletedRef = true;
+      return "0";
+    }
+    let newMin = Math.min(...survivingFinal);
+    let newMax = Math.max(...survivingFinal);
+    for (const insRow of opts.insertedFinalRows1) {
+      if (newMin <= insRow && insRow <= newMax + 1) {
+        newMax += 1;
+      }
+    }
+    if (a.rowNo <= b.rowNo) {
+      a.rowNo = newMin;
+      b.rowNo = newMax;
+    } else {
+      b.rowNo = newMin;
+      a.rowNo = newMax;
+    }
+    return `${formatSingleRef(a)}:${formatSingleRef(b)}`;
+  };
+
+  const translateCell = (ref: ParsedCellRef): string => {
+    const f = mapOrigRow(ref.rowNo);
+    if (f === null) {
+      hadDeletedRef = true;
+      return "#REF!";
+    }
+    ref.rowNo = f;
+    return formatSingleRef(ref);
+  };
+
+  const translated = tokens
+    .map((tok) => {
+      if (tok.kind === "sheet_ref") {
+        const bangIdx = tok.raw.lastIndexOf("!");
+        if (bangIdx === -1) return tok.raw;
+        const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
+        const normRaw = rawSheet.trim().toLowerCase();
+        const matchSheet = normTarget ? normRaw === normTarget : normSame ? normRaw === normSame : false;
+        if (!matchSheet) return tok.raw;
+        const prefix = tok.raw.slice(0, bangIdx + 1);
+        const addrPart = tok.raw.slice(bangIdx + 1);
+        if (addrPart.includes(":")) {
+          const [aRaw, bRaw] = addrPart.split(":");
+          const a = aRaw ? parseSingleRef(aRaw) : null;
+          const b = bRaw ? parseSingleRef(bRaw) : null;
+          if (!a || !b) return tok.raw;
+          const nextRange = translateRange(a, b);
+          return nextRange === "0" ? "0" : `${prefix}${nextRange}`;
+        }
+        const ref = parseSingleRef(addrPart);
+        if (!ref) return tok.raw;
+        const nextCell = translateCell(ref);
+        return nextCell === "#REF!" ? "#REF!" : `${prefix}${nextCell}`;
+      }
+
+      if (normTarget) {
+        return tok.raw;
+      }
+
+      if (tok.kind === "range_ref") {
+        const [aRaw, bRaw] = tok.raw.split(":");
+        const a = aRaw ? parseSingleRef(aRaw) : null;
+        const b = bRaw ? parseSingleRef(bRaw) : null;
+        if (!a || !b) return tok.raw;
+        return translateRange(a, b);
+      }
+      if (tok.kind === "cell_ref") {
+        const ref = parseSingleRef(tok.raw);
+        if (!ref) return tok.raw;
+        return translateCell(ref);
+      }
+      return tok.raw;
+    })
+    .join("");
+
+  return { formula: translated, hadDeletedRef };
+}
+
 /**
  * Translates cross-sheet references pointing to `targetSheetName` (e.g. `BOQ!E4` or `'My BOQ'!$E$4`)
  * after deleting 1 row at `deletedRowNo` (1-based) on `targetSheetName`.
@@ -357,7 +517,7 @@ export function translateCrossSheetRefsForRowDelete(
   const translated = tokens
     .map((tok) => {
       if (tok.kind !== "sheet_ref") return tok.raw;
-      const bangIdx = tok.raw.indexOf("!");
+      const bangIdx = tok.raw.lastIndexOf("!");
       if (bangIdx === -1) return tok.raw;
       const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
       if (rawSheet.trim().toLowerCase() !== normTarget) return tok.raw;
@@ -414,7 +574,7 @@ export function translateCrossSheetRefsForRowInsert(
   return tokens
     .map((tok) => {
       if (tok.kind !== "sheet_ref") return tok.raw;
-      const bangIdx = tok.raw.indexOf("!");
+      const bangIdx = tok.raw.lastIndexOf("!");
       if (bangIdx === -1) return tok.raw;
       const rawSheet = tok.raw.slice(0, bangIdx).replace(/^'|'$/g, "").replace(/''/g, "'");
       if (rawSheet.trim().toLowerCase() !== normTarget) return tok.raw;

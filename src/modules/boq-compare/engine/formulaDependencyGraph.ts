@@ -19,10 +19,18 @@ import {
 } from "./formulaReferenceTranslator";
 
 export interface RecalculationReport {
+  sheetName?: string | undefined;
   recalculatedCount: number;
   invalidatedCount: number;
   unresolvedCells: string[];
   circularCells: string[];
+  cellFormulas?: Record<string, string> | undefined;
+}
+
+export interface RecalculationOptions {
+  sheetName?: string | undefined;
+  resolveSheet?: ((sheetName: string) => WorksheetLike | undefined) | undefined;
+  resolvedBySheet?: Map<string, Map<string, number | null>> | undefined;
 }
 
 export interface WorksheetLike {
@@ -87,10 +95,12 @@ function evaluateExpression(
   ws: WorksheetLike,
   resolvedValues: Map<string, number | null>,
   formulaCells: Set<string>,
+  options?: RecalculationOptions,
 ): number | null {
   const expr = exprRaw.trim().replace(/^=/, "");
   if (!expr) return null;
-  if (expr.includes("!") || expr.toUpperCase().includes("#REF!")) return null;
+  if (expr.toUpperCase().includes("#REF!")) return null;
+  if (expr.includes("!") && !options?.resolveSheet) return null;
 
   // Helper to resolve a single cell's numeric value (strictly poisoning unresolved formulas!)
   const resolveCell = (rowNo: number, colNo: number): number | null => {
@@ -103,6 +113,27 @@ function evaluateExpression(
     if (typeof raw === "number" && Number.isFinite(raw)) return raw;
     if (raw === null || raw === undefined || raw === "") return 0; // empty non-formula cell = 0
     return null; // string/error non-formula cell
+  };
+
+  const resolveCrossSheetCell = (sheetNameRaw: string, rowNo: number, colNo: number): number | null => {
+    if (!options?.resolveSheet) return null;
+    const cleanName = sheetNameRaw.replace(/^'|'$/g, "").replace(/''/g, "'").trim();
+    const targetWs = options.resolveSheet(cleanName);
+    if (!targetWs) return null;
+    const addr = `${colIndexToLetters(colNo - 1)}${rowNo}`;
+    const resolvedSheetMap = options.resolvedBySheet?.get(cleanName.toLowerCase());
+    if (resolvedSheetMap && resolvedSheetMap.has(addr)) {
+      const val = resolvedSheetMap.get(addr);
+      return typeof val === "number" && Number.isFinite(val) ? val : null;
+    }
+    const raw = targetWs.getCell(rowNo, colNo).value;
+    if (raw && typeof raw === "object" && "formula" in raw) {
+      // Never trust stale cached results on an un-recalculated sheet
+      return null;
+    }
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (raw === null || raw === undefined || raw === "") return 0;
+    return null;
   };
 
   // Recursive descent parser supporting: comparisons, +, -, *, /, unary -, parens, functions, cell refs
@@ -207,6 +238,25 @@ function evaluateExpression(
 
   const collectRangeStrict = (rawArg: string): number[] | null => {
     const trimmed = rawArg.trim();
+    const sheetRangeMatch = trimmed.match(
+      /^('(?:[^']|'')+'|[A-Za-z0-9_.\u0600-\u06FF]+)!\$?([A-Z]+)\$?(\d+)\s*:\s*\$?([A-Z]+)\$?(\d+)$/i,
+    );
+    if (sheetRangeMatch && sheetRangeMatch[1] && sheetRangeMatch[2] && sheetRangeMatch[3] && sheetRangeMatch[4] && sheetRangeMatch[5]) {
+      const sheetNameRaw = sheetRangeMatch[1];
+      const c1 = colLettersToIndex(sheetRangeMatch[2]) + 1;
+      const r1 = Number.parseInt(sheetRangeMatch[3], 10);
+      const c2 = colLettersToIndex(sheetRangeMatch[4]) + 1;
+      const r2 = Number.parseInt(sheetRangeMatch[5], 10);
+      const nums: number[] = [];
+      for (let r = Math.min(r1, r2); r <= Math.max(r1, r2); r += 1) {
+        for (let c = Math.min(c1, c2); c <= Math.max(c1, c2); c += 1) {
+          const val = resolveCrossSheetCell(sheetNameRaw, r, c);
+          if (val === null) return null;
+          nums.push(val);
+        }
+      }
+      return nums;
+    }
     const rangeMatch = trimmed.match(/^\$?([A-Z]+)\$?(\d+)\s*:\s*\$?([A-Z]+)\$?(\d+)$/i);
     if (rangeMatch && rangeMatch[1] && rangeMatch[2] && rangeMatch[3] && rangeMatch[4]) {
       const c1 = colLettersToIndex(rangeMatch[1]) + 1;
@@ -232,7 +282,7 @@ function evaluateExpression(
       }
       return nums;
     }
-    const v = evaluateExpression(trimmed, ws, resolvedValues, formulaCells);
+    const v = evaluateExpression(trimmed, ws, resolvedValues, formulaCells, options);
     return v === null ? null : [v];
   };
 
@@ -246,7 +296,7 @@ function evaluateExpression(
       if (closeIdx === -1) return null;
       const inner = expr.slice(pos + 1, closeIdx);
       pos = closeIdx + 1;
-      return evaluateExpression(inner, ws, resolvedValues, formulaCells);
+      return evaluateExpression(inner, ws, resolvedValues, formulaCells, options);
     }
 
     const rest = expr.slice(pos);
@@ -263,19 +313,19 @@ function evaluateExpression(
       const args = splitTopLevelArgs(argBody);
 
       if (fnName === "IF" && args.length >= 2) {
-        const cond = evaluateExpression(args[0]!, ws, resolvedValues, formulaCells);
+        const cond = evaluateExpression(args[0]!, ws, resolvedValues, formulaCells, options);
         if (cond === null) return null;
         if (cond !== 0) {
-          return evaluateExpression(args[1]!, ws, resolvedValues, formulaCells);
+          return evaluateExpression(args[1]!, ws, resolvedValues, formulaCells, options);
         }
         return args[2] !== undefined
-          ? evaluateExpression(args[2], ws, resolvedValues, formulaCells)
+          ? evaluateExpression(args[2], ws, resolvedValues, formulaCells, options)
           : 0;
       }
 
       if (fnName === "ROUND" && args.length === 2) {
-        const num = evaluateExpression(args[0]!, ws, resolvedValues, formulaCells);
-        const digits = evaluateExpression(args[1]!, ws, resolvedValues, formulaCells);
+        const num = evaluateExpression(args[0]!, ws, resolvedValues, formulaCells, options);
+        const digits = evaluateExpression(args[1]!, ws, resolvedValues, formulaCells, options);
         if (num === null || digits === null) return null;
         return excelRound(num, digits);
       }
@@ -304,6 +354,15 @@ function evaluateExpression(
       return Number.parseFloat(numMatch[0]);
     }
 
+    // Cross-sheet cell reference
+    const sheetCellMatch = rest.match(/^('(?:[^']|'')+'|[A-Za-z0-9_.\u0600-\u06FF]+)!(\$?[A-Z]+\$?\d+)/i);
+    if (sheetCellMatch && sheetCellMatch[1] && sheetCellMatch[2]) {
+      const ref = parseSingleRef(sheetCellMatch[2]);
+      if (!ref) return null;
+      pos += sheetCellMatch[0].length;
+      return resolveCrossSheetCell(sheetCellMatch[1], ref.rowNo, ref.colIndex + 1);
+    }
+
     // Single cell reference
     const cellMatch = rest.match(/^\$?[A-Z]+\$?\d+/i);
     if (cellMatch) {
@@ -329,7 +388,10 @@ function evaluateExpression(
  * - Any uncomputable formula (or formula depending on an uncomputable formula) has its
  *   cached `result` STRIPPED (set to `undefined`) and is listed in `unresolvedCells`.
  */
-export function recalculateWorksheetWithGraph(ws: WorksheetLike): RecalculationReport {
+export function recalculateWorksheetWithGraph(
+  ws: WorksheetLike,
+  options?: RecalculationOptions,
+): RecalculationReport {
   const formulaMap = new Map<string, { row: number; col: number; formula: string }>();
   const formulaCells = new Set<string>();
 
@@ -356,7 +418,17 @@ export function recalculateWorksheetWithGraph(ws: WorksheetLike): RecalculationR
   });
 
   if (formulaMap.size === 0) {
-    return { recalculatedCount: 0, invalidatedCount: 0, unresolvedCells: [], circularCells: [] };
+    if (options?.sheetName && options.resolvedBySheet) {
+      options.resolvedBySheet.set(options.sheetName.trim().toLowerCase(), new Map());
+    }
+    return {
+      sheetName: options?.sheetName,
+      recalculatedCount: 0,
+      invalidatedCount: 0,
+      unresolvedCells: [],
+      circularCells: [],
+      cellFormulas: {},
+    };
   }
 
   // Build dependency edges: depAddr -> Set<dependentAddr>
@@ -405,13 +477,14 @@ export function recalculateWorksheetWithGraph(ws: WorksheetLike): RecalculationR
 
   const resolvedValues = new Map<string, number | null>();
   const unresolvedCells: string[] = [...circularCells];
+  const cellFormulas: Record<string, string> = {};
   let recalculatedCount = 0;
   let invalidatedCount = 0;
 
   // Evaluate in topological order
   for (const addr of order) {
     const info = formulaMap.get(addr)!;
-    const computed = evaluateExpression(info.formula, ws, resolvedValues, formulaCells);
+    const computed = evaluateExpression(info.formula, ws, resolvedValues, formulaCells, options);
     const cell = ws.getCell(info.row, info.col);
     if (computed !== null && Number.isFinite(computed)) {
       const rounded = round6(computed);
@@ -422,6 +495,7 @@ export function recalculateWorksheetWithGraph(ws: WorksheetLike): RecalculationR
       resolvedValues.set(addr, null);
       cell.value = { formula: info.formula }; // Strip stale cached result!
       unresolvedCells.push(addr);
+      cellFormulas[addr] = info.formula;
       invalidatedCount += 1;
     }
   }
@@ -431,8 +505,20 @@ export function recalculateWorksheetWithGraph(ws: WorksheetLike): RecalculationR
     const info = formulaMap.get(addr)!;
     resolvedValues.set(addr, null);
     ws.getCell(info.row, info.col).value = { formula: info.formula };
+    cellFormulas[addr] = info.formula;
     invalidatedCount += 1;
   }
 
-  return { recalculatedCount, invalidatedCount, unresolvedCells, circularCells };
+  if (options?.sheetName && options.resolvedBySheet) {
+    options.resolvedBySheet.set(options.sheetName.trim().toLowerCase(), resolvedValues);
+  }
+
+  return {
+    sheetName: options?.sheetName,
+    recalculatedCount,
+    invalidatedCount,
+    unresolvedCells,
+    circularCells,
+    cellFormulas,
+  };
 }

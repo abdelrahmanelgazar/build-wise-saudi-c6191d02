@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -31,6 +32,7 @@ import { cn } from "@/lib/utils";
 import type { CanonicalCell, CanonicalSheet, CanonicalWorkbook } from "@/modules/boq-compare/types/canonical";
 import type { CompareResult } from "@/modules/boq-compare/types/diff";
 import type { ColumnMappingEntry } from "@/modules/boq-compare/types/config";
+import type { MergeDiagnostic } from "@/modules/boq-compare/types/merge";
 import {
   buildAlignmentIndex,
   colIndexToLetter,
@@ -97,6 +99,12 @@ export interface ExcelCompareWorkspaceProps {
   leftRawSha256?: string | null;
   /** Explicit column mapping between left and right sheets for column-order-invariant row inserts. */
   columnMappings?: ColumnMappingEntry[] | undefined;
+  /** Enforces MergeSafetyGate before financial workbook export (default true). */
+  strictFinancialGate?: boolean;
+  sourceHasVbaProject?: boolean;
+  sourceHasDigitalSignature?: boolean;
+  unreviewedSpecChangedIds?: string[];
+  onExportDiffReportFallback?: () => void;
   onSelectLeftSheet?: (sheetName: string) => void;
   onSelectRightSheet?: (sheetName: string) => void;
 }
@@ -111,6 +119,11 @@ export function ExcelCompareWorkspace({
   leftRawSourceName = null,
   leftRawSha256 = null,
   columnMappings,
+  strictFinancialGate = true,
+  sourceHasVbaProject = false,
+  sourceHasDigitalSignature = false,
+  unreviewedSpecChangedIds,
+  onExportDiffReportFallback,
   onSelectLeftSheet,
   onSelectRightSheet,
 }: ExcelCompareWorkspaceProps) {
@@ -152,6 +165,7 @@ export function ExcelCompareWorkspace({
   // Merge ChangeSet (Undo / Redo)
   const [changeSet, setChangeSet] = useState<ChangeSetState>(() => createEmptyChangeSet());
   const [exportingMerge, setExportingMerge] = useState(false);
+  const [mergeGateDiagnostics, setMergeGateDiagnostics] = useState<MergeDiagnostic[]>([]);
 
   // Scroll containers & sync guard ref
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
@@ -403,6 +417,7 @@ export function ExcelCompareWorkspace({
   const handleExportMerged = async () => {
     if (!leftSheet || !rightSheet) return;
     setExportingMerge(true);
+    setMergeGateDiagnostics([]);
     try {
       const unresolvedConflictIds = alignment.diffItems
         .filter((d) => d.visualKind === "conflict")
@@ -422,6 +437,10 @@ export function ExcelCompareWorkspace({
         columnMappings,
         rightToLeftRowMap,
         unresolvedConflictIds,
+        strictFinancialGate,
+        sourceHasVbaProject,
+        sourceHasDigitalSignature,
+        unreviewedSpecChangedIds,
       });
       downloadMergedWorkbook(buf, `Taqdiri-Merged-${leftSheet.name}.xlsx`);
       toast.success(
@@ -430,6 +449,20 @@ export function ExcelCompareWorkspace({
           : "تم تصدير مصنف Excel مدمج مستقل مع الحفاظ على الملفات الأصلية.",
       );
     } catch (err) {
+      const diags =
+        err && typeof err === "object" && "diagnostics" in err && Array.isArray((err as { diagnostics?: unknown }).diagnostics)
+          ? ((err as { diagnostics: MergeDiagnostic[] }).diagnostics)
+          : [
+              {
+                code: "UNRESOLVED_FORMULA" as const,
+                severity: "error" as const,
+                workbookName: leftWorkbook?.fileName,
+                sheetName: leftSheet.name,
+                reason: err instanceof Error ? err.message : "تعذر تصدير المصنف المدمج.",
+                suggestedAction: "راجع التشخيصات أدناه أو صدّر تقرير الفروقات كبديل آمن.",
+              },
+            ];
+      setMergeGateDiagnostics(diags);
       toast.error(err instanceof Error ? err.message : "تعذر تصدير المصنف المدمج.");
     } finally {
       setExportingMerge(false);
@@ -655,6 +688,7 @@ export function ExcelCompareWorkspace({
 
   return (
     <div
+      data-testid="excel-workspace"
       className={cn(
         "flex flex-col gap-2 rounded-lg border bg-background p-2",
         fullscreen ? "fixed inset-0 z-50 h-screen w-screen rounded-none" : "h-[780px] min-h-[640px]",
@@ -787,6 +821,7 @@ export function ExcelCompareWorkspace({
             variant="outline"
             size="sm"
             className="h-7 gap-1 text-[11px]"
+            data-testid="accept-all-filtered-btn"
             disabled={filteredDiffs.length === 0}
             onClick={handleAcceptAllFiltered}
           >
@@ -797,6 +832,7 @@ export function ExcelCompareWorkspace({
             type="button"
             size="sm"
             className="h-7 gap-1 text-[11px]"
+            data-testid="export-merged-xlsx-btn"
             disabled={!leftSheet || !rightSheet || exportingMerge}
             onClick={() => void handleExportMerged()}
           >
@@ -815,6 +851,59 @@ export function ExcelCompareWorkspace({
           </Button>
         </div>
       </div>
+
+      {mergeGateDiagnostics.length > 0 ? (
+        <div
+          role="alert"
+          data-testid="merge-safety-gate-banner"
+          className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-xs space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-destructive">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>تم حجب تصدير المصنف المالي المدمج لحماية سلامة الحسابات ({mergeGateDiagnostics.length})</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {onExportDiffReportFallback ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-6 text-[10px]"
+                  data-testid="merge-gate-fallback-report-btn"
+                  onClick={onExportDiffReportFallback}
+                >
+                  تصدير تقرير الفروقات البديل
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-1.5"
+                onClick={() => setMergeGateDiagnostics([])}
+                aria-label="إغلاق تنبيه بوابة الدمج"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+          <ul className="space-y-1 text-[11px] list-disc ps-4">
+            {mergeGateDiagnostics.map((d, idx) => (
+              <li key={`${d.code}-${idx}`} className="space-y-0.5">
+                <div className="font-semibold text-destructive">
+                  [{d.code}] {d.workbookName ? `${d.workbookName} · ` : ""}
+                  {d.sheetName ? `${d.sheetName}` : ""}
+                  {d.cellAddress ? ` (${d.cellAddress})` : ""}
+                  {d.formula ? ` — ${d.formula}` : ""}
+                </div>
+                <div className="text-foreground">{d.reason}</div>
+                <div className="text-muted-foreground">الإجراء المقترح: {d.suggestedAction}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
 
       {searchOpen ? (
         <div className="flex items-center gap-2 rounded border bg-muted/20 px-2.5 py-1">

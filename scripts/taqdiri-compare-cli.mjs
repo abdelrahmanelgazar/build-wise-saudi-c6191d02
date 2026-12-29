@@ -12,55 +12,132 @@ import fs from "node:fs";
 import path from "node:path";
 import * as XLSX from "xlsx";
 
+const VALID_FORMATS = new Set(["text", "json", "csv"]);
+
 function parseArgs(argv) {
   const positional = [];
   const opts = { format: "text", keys: [], sheet: null, out: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === "--format" && argv[i + 1]) {
+    if (a === "--format") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--format requires a value (text|json|csv)");
+      }
       opts.format = argv[++i];
-    } else if (a === "--key" && argv[i + 1]) {
+    } else if (a === "--key") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--key requires a column name");
+      }
       opts.keys.push(argv[++i]);
-    } else if (a === "--sheet" && argv[i + 1]) {
+    } else if (a === "--sheet") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--sheet requires a worksheet name");
+      }
       opts.sheet = argv[++i];
-    } else if (a === "--out" && argv[i + 1]) {
+    } else if (a === "--out") {
+      if (i + 1 >= argv.length) {
+        throw new Error("--out requires an output file path");
+      }
       opts.out = argv[++i];
     } else if (a === "--help" || a === "-h") {
       console.log(
         "Usage: node scripts/taqdiri-compare-cli.mjs <fileA> <fileB> [--sheet <name>] [--key <col> ...] [--format text|json|csv] [--out <path>]",
       );
       process.exit(0);
+    } else if (a === "-L" || a === "--label") {
+      // SVN / GNU diff label flag passes `-L <label>` before positional file paths
+      if (i + 1 < argv.length) i += 1;
+    } else if (/^-[duwibcUN]+[0-9]*$/.test(a) || a === "--unified" || a === "--strip-trailing-cr") {
+      // Standard VCS external diff flags (e.g. SVN `-u`, Perforce `-du`)
+      continue;
+    } else if (a.startsWith("-")) {
+      throw new Error(`Unknown option: ${a}`);
     } else {
       positional.push(a);
     }
   }
+
+  if (!VALID_FORMATS.has(opts.format)) {
+    throw new Error(`Unsupported --format "${opts.format}". Expected text, json, or csv.`);
+  }
+  if (positional.length !== 2) {
+    throw new Error("Two file paths (<fileA> <fileB>) are required. Use --help for usage.");
+  }
+
   return { fileA: positional[0], fileB: positional[1], opts };
+}
+
+function formatSheetCell(cell) {
+  if (!cell) return "";
+  if (cell.f) {
+    const cached =
+      cell.w !== undefined && cell.w !== ""
+        ? String(cell.w)
+        : cell.v !== undefined && cell.v !== null
+          ? String(cell.v)
+          : "";
+    return cached !== "" ? `${cached} [=${cell.f}]` : `=${cell.f}`;
+  }
+  if (cell.w !== undefined) return String(cell.w);
+  if (cell.v !== undefined && cell.v !== null) return XLSX.utils.format_cell(cell);
+  return "";
 }
 
 function readTabularFile(filePath, sheetName) {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === ".xlsx" || ext === ".xlsm" || ext === ".xls" || ext === ".csv") {
-    const buf = fs.readFileSync(filePath);
-    const wb = XLSX.read(buf, { type: "buffer", cellFormula: true });
-    const target = sheetName && wb.Sheets[sheetName] ? sheetName : wb.SheetNames[0];
+    const wb =
+      ext === ".csv"
+        ? XLSX.read(fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""), {
+            type: "string",
+            cellFormula: true,
+          })
+        : XLSX.read(fs.readFileSync(filePath), {
+            type: "buffer",
+            cellFormula: true,
+          });
+    if (sheetName && !wb.Sheets[sheetName]) {
+      throw new Error(`Worksheet "${sheetName}" not found in ${filePath}`);
+    }
+    const target = sheetName ? sheetName : wb.SheetNames[0];
     if (!target || !wb.Sheets[target]) {
       throw new Error(`No worksheet found in ${filePath}`);
     }
-    const matrix = XLSX.utils.sheet_to_json(wb.Sheets[target], { header: 1, defval: "", raw: false });
-    const headers = Array.isArray(matrix[0]) ? matrix[0].map((h) => String(h ?? "")) : [];
-    const dataRows = matrix.slice(1).map((arr) => {
-      const obj = {};
-      headers.forEach((h, idx) => {
-        obj[h] = String(arr[idx] ?? "");
-      });
-      return obj;
+    const ws = wb.Sheets[target];
+    const ref = ws["!ref"];
+    if (!ref) {
+      return { mode: "table", sheet: target, rawHeaders: [], headers: [], rows: [] };
+    }
+    const range = XLSX.utils.decode_range(ref);
+    const rawHeaders = [];
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      const cell = ws[XLSX.utils.encode_cell({ r: range.s.r, c })];
+      rawHeaders.push(formatSheetCell(cell));
+    }
+    const seenHeaderCounts = new Map();
+    const headers = rawHeaders.map((h) => {
+      const next = (seenHeaderCounts.get(h) ?? 0) + 1;
+      seenHeaderCounts.set(h, next);
+      return next === 1 ? h : `${h}#${next}`;
     });
-    return { mode: "table", sheet: target, headers, rows: dataRows };
+    const dataRows = [];
+    for (let r = range.s.r + 1; r <= range.e.r; r += 1) {
+      const obj = {};
+      for (let c = range.s.c; c <= range.e.c; c += 1) {
+        const cell = ws[XLSX.utils.encode_cell({ r, c })];
+        const header = headers[c - range.s.c];
+        if (header !== undefined) {
+          obj[header] = formatSheetCell(cell);
+        }
+      }
+      dataRows.push(obj);
+    }
+    return { mode: "table", sheet: target, rawHeaders, headers, rows: dataRows };
   }
   const text = fs.readFileSync(filePath, "utf8");
   const lines = text.split(/\r?\n/);
   const rows = lines.map((line, idx) => ({ line_no: String(idx + 1), content: line }));
-  return { mode: "text", sheet: path.basename(filePath), headers: ["line_no", "content"], rows };
+  return { mode: "text", sheet: path.basename(filePath), rawHeaders: ["line_no", "content"], headers: ["line_no", "content"], rows };
 }
 
 function validateHeaders(fileLabel, headers, keys) {
@@ -73,7 +150,7 @@ function validateHeaders(fileLabel, headers, keys) {
 }
 
 function buildKeyMap(fileLabel, table, keys) {
-  validateHeaders(fileLabel, table.headers, keys);
+  validateHeaders(fileLabel, table.rawHeaders ?? table.headers, keys);
   const map = new Map();
   const seenRow = new Map();
 
@@ -144,7 +221,11 @@ function diffRows(fileA, aTable, fileB, bTable, keys) {
 }
 
 function toCsv(diffs) {
-  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const esc = (v) => {
+    const raw = String(v ?? "");
+    const safe = /^[=+\-@\t\r]/.test(raw) || /^[\t\r\n ]*[=+\-@]/.test(raw) ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const lines = ["Key,Status,Column,Left,Right"];
   for (const d of diffs) {
     lines.push([d.key, d.status, d.column, d.left, d.right].map(esc).join(","));
@@ -153,11 +234,15 @@ function toCsv(diffs) {
 }
 
 function main() {
-  const { fileA, fileB, opts } = parseArgs(process.argv.slice(2));
-  if (!fileA || !fileB) {
-    console.error("Error: two file paths are required. Use --help for usage.");
+  let parsed;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error("Error:", err?.message || err);
     process.exit(2);
   }
+
+  const { fileA, fileB, opts } = parsed;
   if (!fs.existsSync(fileA) || !fs.existsSync(fileB)) {
     console.error("Error: one or both input files do not exist.");
     process.exit(2);
@@ -197,6 +282,7 @@ function main() {
     }
 
     if (opts.out) {
+      fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true });
       fs.writeFileSync(opts.out, output, "utf8");
     } else {
       console.log(output);

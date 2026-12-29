@@ -13,6 +13,15 @@ export type CanonicalCellKind =
   | "error"
   | "formula";
 
+export interface CellStyleSnapshot {
+  numFmt?: string;
+  fillHex?: string;
+  fontHex?: string;
+  bold?: boolean;
+  borderStyle?: string;
+  alignment?: string;
+}
+
 export interface CanonicalCell {
   /** 1-based column letter + 1-based row number, e.g. "D10". */
   address: string;
@@ -21,12 +30,14 @@ export interface CanonicalCell {
   kind: CanonicalCellKind;
   rawValue: string | number | boolean | null;
   displayText: string;
-  numFmt?: string;
-  formula?: string | null;
+  numFmt?: string | undefined;
+  formula?: string | null | undefined;
   /** Relative R1C1 representation for row-shift invariant comparison. */
-  formulaR1C1?: string | null;
-  cachedResultState?: "cached" | "missing" | "error" | "not_formula";
-  mergedWith?: string | null;
+  formulaR1C1?: string | null | undefined;
+  cachedResultState?: "cached" | "missing" | "error" | "not_formula" | undefined;
+  mergedWith?: string | null | undefined;
+  comment?: string | null | undefined;
+  style?: CellStyleSnapshot | null | undefined;
 }
 
 export interface CanonicalRow {
@@ -72,3 +83,5 @@ export interface CanonicalWorkbook {
 
 export const SOFT_ROW_WARNING_LIMIT = 5000;
 export const HARD_ROW_TARGET_LIMIT = 20000;
+export const MAX_SESSION_CELL_BUDGET = 1_000_000;
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;

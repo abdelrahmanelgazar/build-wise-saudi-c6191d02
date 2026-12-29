@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { Check, Pencil, Plus, Search, Trash2, X, Boxes, Hammer, Truck, FileText, Filter } from "lucide-react";
 import { fmtSAR } from "@/lib/format";
+import { getShortItemTypeLabel } from "@/lib/item-type-label";
 import { toast } from "sonner";
 import type { Database } from "@/integrations/supabase/types";
 import { useActiveCompanyId, useActiveProjectId } from "@/lib/active-project";
@@ -527,7 +528,7 @@ function ResourcesPage() {
           companyId={effectiveCompanyId}
           workspaceId={effectiveWorkspaceId}
           resources={resources}
-          showRegister={tab === "supplier_quotes"}
+          showRegister={tab === "supplier_quotes" || tab === "by_project"}
           attachmentLabel={language === "en" ? "Supplier quotation document (PDF / Excel / image)" : "مرفق مستند عرض المورد (PDF / Excel / صورة)"}
         />
 
@@ -595,6 +596,7 @@ function ResourcesPage() {
                         <thead className="bg-muted/20 text-xs uppercase text-muted-foreground">
                           <tr>
                             <th className="px-4 py-2 text-start font-medium">{t("resources.colCode", "الكود")}</th>
+                            <th className="px-4 py-2 text-start font-medium">نوع الصنف</th>
                             <th className="px-4 py-2 text-start font-medium">{t("resources.colName", "الاسم / التوصيف")}</th>
                             <th className="px-4 py-2 text-start font-medium">{t("common.unit", "الوحدة")}</th>
                             <th className="px-4 py-2 text-start font-medium">مصدر السعر (3-Tier)</th>
@@ -625,6 +627,14 @@ function ResourcesPage() {
                               <tr key={r.id} className="hover:bg-muted/20">
                                 <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">
                                   {r.code ?? "—"}
+                                </td>
+                                <td className="px-4 py-2.5 whitespace-nowrap">
+                                  <Badge variant="secondary" className="text-[10px] font-medium">
+                                    {getShortItemTypeLabel({
+                                      text: language === "en" && r.name_en ? r.name_en : r.name_ar,
+                                      resourceType: r.type,
+                                    })}
+                                  </Badge>
                                 </td>
                                 <td className="px-4 py-2.5 font-medium text-foreground">
                                   {language === "en" && r.name_en ? r.name_en : r.name_ar}
@@ -753,6 +763,7 @@ function PriceEvidenceLibraryView({
           <table className="w-full text-xs tabular-nums">
             <thead className="bg-muted/40">
               <tr>
+                <th className="p-2.5 text-start">نوع الصنف</th>
                 <th className="p-2.5 text-start">المورد / الوصف</th>
                 <th className="p-2.5 text-center">الأصل والموثوقية</th>
                 <th className="p-2.5 text-center">المشروع المصدر</th>
@@ -765,6 +776,14 @@ function PriceEvidenceLibraryView({
             <tbody className="divide-y">
               {entries.map((entry) => (
                 <tr key={entry.id}>
+                  <td className="p-2.5 whitespace-nowrap">
+                    <Badge variant="secondary" className="text-[10px] font-medium">
+                      {getShortItemTypeLabel({
+                        text: entry.title_ar,
+                        resourceType: entry.source_type === "supplier_quote" ? "subcontractor" : "material",
+                      })}
+                    </Badge>
+                  </td>
                   <td className="p-2.5 font-medium">
                     <div>{entry.title_ar}</div>
                     {entry.linked_assembly_code && (

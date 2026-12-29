@@ -962,6 +962,7 @@ export type Database = {
           validity_date: string | null
           vat_included: boolean
           version_no: number
+          work_type: string | null
           workspace_id: string
         }
         Insert: {
@@ -987,6 +988,7 @@ export type Database = {
           validity_date?: string | null
           vat_included?: boolean
           version_no?: number
+          work_type?: string | null
           workspace_id: string
         }
         Update: {
@@ -1012,6 +1014,7 @@ export type Database = {
           validity_date?: string | null
           vat_included?: boolean
           version_no?: number
+          work_type?: string | null
           workspace_id?: string
         }
         Relationships: []

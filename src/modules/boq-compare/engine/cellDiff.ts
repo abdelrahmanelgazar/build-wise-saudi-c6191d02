@@ -40,16 +40,18 @@ export function compareCells(params: {
   }
 
   // Formula comparison (literal & R1C1)
+  // Always compute R1C1 directly from the current raw formula so a stale cached
+  // `formulaR1C1` property on a mutated CanonicalCell can never mask a formula change.
   const lFormula = leftCell?.formula ?? null;
   const rFormula = rightCell?.formula ?? null;
   const lLit = normalizeFormulaLiteral(lFormula);
   const rLit = normalizeFormulaLiteral(rFormula);
-  const lR1C1 =
-    leftCell?.formulaR1C1 ??
-    (leftCell ? normalizeFormulaToR1C1(lFormula, leftCell.rowIndex, leftCell.colIndex) : null);
-  const rR1C1 =
-    rightCell?.formulaR1C1 ??
-    (rightCell ? normalizeFormulaToR1C1(rFormula, rightCell.rowIndex, rightCell.colIndex) : null);
+  const lR1C1 = leftCell
+    ? normalizeFormulaToR1C1(lFormula, leftCell.rowIndex, leftCell.colIndex)
+    : null;
+  const rR1C1 = rightCell
+    ? normalizeFormulaToR1C1(rFormula, rightCell.rowIndex, rightCell.colIndex)
+    : null;
 
   const formulaEquivalentR1C1 = Boolean(lR1C1 && rR1C1 && lR1C1 === rR1C1);
   let formulaChanged = false;

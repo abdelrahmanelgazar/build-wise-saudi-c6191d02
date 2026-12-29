@@ -25,6 +25,7 @@ import {
 import { toast } from "sonner";
 import { estimationClient } from "@/lib/estimation-client";
 import { fmtSAR } from "@/lib/format";
+import { getShortItemTypeLabel } from "@/lib/item-type-label";
 import {
   computeQuoteRevisionImpact,
   SCOPE_LABELS_AR,
@@ -85,6 +86,8 @@ export function SupplierQuotesPanel({
   const [vatIncluded, setVatIncluded] = useState(false);
   const [transportIncluded, setTransportIncluded] = useState(true);
   const [deliveryTerms, setDeliveryTerms] = useState("تسليم موقع المشروع");
+  const [workType, setWorkType] = useState("");
+  const [workTypeFilter, setWorkTypeFilter] = useState<string>("all");
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
   const [importLines, setImportLines] = useState(true);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
@@ -281,6 +284,7 @@ export function SupplierQuotesPanel({
           vatIncluded,
           transportIncluded,
           deliveryTerms: deliveryTerms.trim() || "تسليم موقع المشروع",
+          workType: workType.trim() || null,
           versionNo: 1,
         },
         stagedDocument: currentStaged
@@ -302,6 +306,7 @@ export function SupplierQuotesPanel({
       setDraftTranslations({});
       setLineResourceTypes({});
       setLineDecisions({});
+      setWorkType("");
       setPendingOpKey(crypto.randomUUID());
       return res.savedItemsCount;
     },
@@ -560,6 +565,22 @@ export function SupplierQuotesPanel({
                 </div>
               </div>
               <div>
+                <Label>نوع الأعمال / عنوان الصنف</Label>
+                <Input
+                  value={workType}
+                  onChange={(e) => setWorkType(e.target.value)}
+                  list="supplier-quote-work-type-options"
+                  placeholder="مثلاً: قواطع وأبواب فينوليك HPL، أعمال معدنية، تركيب أرضيات تيرازو"
+                  className="mt-1 h-8 text-xs"
+                />
+                <datalist id="supplier-quote-work-type-options">
+                  <option value="قواطع وأبواب فينوليك HPL" />
+                  <option value="أعمال معدنية" />
+                  <option value="أعمال تركيب أرضيات تيرازو" />
+                  <option value="أعمال توريد وتركيب" />
+                </datalist>
+              </div>
+              <div>
                 <Label>شروط التوريد والتسليم</Label>
                 <Input value={deliveryTerms} onChange={(e) => setDeliveryTerms(e.target.value)} className="mt-1 h-8 text-xs" />
               </div>
@@ -738,7 +759,41 @@ export function SupplierQuotesPanel({
         </div>
       ) : (
         <div className="space-y-3">
-          {quotes.map((q) => {
+          {(() => {
+            const workTypes = Array.from(
+              new Set(quotes.map((q) => (q.work_type ?? "").trim()).filter(Boolean)),
+            );
+            if (workTypes.length === 0) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-muted-foreground me-1">نوع الأعمال:</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={workTypeFilter === "all" ? "default" : "outline"}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => setWorkTypeFilter("all")}
+                >
+                  الكل ({quotes.length})
+                </Button>
+                {workTypes.map((wt) => (
+                  <Button
+                    key={wt}
+                    type="button"
+                    size="sm"
+                    variant={workTypeFilter === wt ? "default" : "outline"}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => setWorkTypeFilter(wt)}
+                  >
+                    {wt} ({quotes.filter((q) => (q.work_type ?? "").trim() === wt).length})
+                  </Button>
+                ))}
+              </div>
+            );
+          })()}
+          {quotes
+            .filter((q) => workTypeFilter === "all" || (q.work_type ?? "").trim() === workTypeFilter)
+            .map((q) => {
             const items = quoteItems.filter((it) => it.quote_id === q.id);
             return (
               <Card key={q.id} className="border-border">
@@ -746,6 +801,11 @@ export function SupplierQuotesPanel({
                   <div>
                     <CardTitle className="text-sm font-bold flex flex-wrap items-center gap-2">
                       <span>{q.supplier_name}</span>
+                      {q.work_type && (
+                        <Badge variant="secondary" className="text-[10px] font-medium">
+                          {q.work_type}
+                        </Badge>
+                      )}
                       <Badge variant="outline" className="font-mono text-[10px]">{q.quote_no ?? "—"} · v{q.version_no}</Badge>
                       {q.status === "quoted" && (
                         <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] gap-1">
@@ -810,6 +870,7 @@ export function SupplierQuotesPanel({
                     <table className="w-full text-xs border rounded">
                       <thead className="bg-muted/30 text-[11px]">
                         <tr>
+                          <th className="p-2 text-start">نوع الصنف</th>
                           <th className="p-2 text-start">المواصفة</th>
                           <th className="p-2 text-center">النطاق</th>
                           <th className="p-2 text-center">الوحدة / العبوة</th>
@@ -822,6 +883,15 @@ export function SupplierQuotesPanel({
                       <tbody className="divide-y">
                         {items.map((it) => (
                           <tr key={it.id}>
+                            <td className="p-2 whitespace-nowrap">
+                              <Badge variant="secondary" className="text-[10px] font-medium">
+                                {getShortItemTypeLabel({
+                                  text: it.specification,
+                                  workType: q.work_type,
+                                  resourceType: it.resource_type,
+                                })}
+                              </Badge>
+                            </td>
                             <td className="p-2 font-medium">{it.specification}</td>
                             <td className="p-2 text-center">
                               <Badge variant="outline" className="text-[10px]">

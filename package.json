@@ -12,8 +12,9 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:compare:e2e": "playwright test e2e/compare",
-    "test:compare:perf": "vitest run src/test/boq-compare-v3-2-multi-workbook.test.ts src/test/boq-compare-engine.test.ts",
+    "test:compare:e2e": "playwright test e2e/compare --project=chromium",
+    "test:compare:smoke": "playwright test e2e/compare/demo-smoke.spec.ts --project=chromium",
+    "test:compare:perf": "playwright test e2e/compare/performance.spec.ts --project=performance",
     "test:compare:recalc": "node scripts/verify-libreoffice-recalc.mjs",
     "cloud:check": "node scripts/cloud-release-check.mjs"
   },

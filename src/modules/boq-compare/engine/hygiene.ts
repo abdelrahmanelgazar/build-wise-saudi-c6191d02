@@ -51,12 +51,17 @@ export function removeEmptyRows(sheet: CanonicalSheet): { sheet: CanonicalSheet;
 }
 
 export function buildRowKey(row: CanonicalRow, keyColIndices: number[]): string {
-  return keyColIndices
-    .map((colIdx) => {
-      const c = row.cells[colIdx];
-      return c ? String(c.rawValue ?? "").trim().toLowerCase() : "";
-    })
-    .join("||");
+  if (keyColIndices.length === 0) return "";
+  if (keyColIndices.length === 1) {
+    const c = row.cells[keyColIndices[0]!];
+    return c ? String(c.rawValue ?? "").trim().toLowerCase() : "";
+  }
+  const parts = keyColIndices.map((colIdx) => {
+    const c = row.cells[colIdx];
+    return c ? String(c.rawValue ?? "").trim().toLowerCase() : "";
+  });
+  if (parts.every((p) => p.length === 0)) return "";
+  return JSON.stringify(parts);
 }
 
 export function detectDuplicates(sheet: CanonicalSheet, keyColIndices: number[]): {

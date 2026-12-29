@@ -18,6 +18,42 @@ export type CanonicalFieldRole =
   | "notes"
   | "other";
 
+export type LogicalFieldId =
+  | "item_code"
+  | "section"
+  | "description_ar"
+  | "description_en"
+  | "unit"
+  | "quantity"
+  | "unit_price"
+  | "total"
+  | "notes"
+  | `custom:${string}`;
+
+export interface WorkbookColumnMapping {
+  paneId: string;
+  sheetName: string;
+  headerRow0: number;
+  /** Maps logical fieldId -> 0-based physical Excel colIndex (null = unmapped in this workbook). */
+  byField: Record<string, number | null>;
+  /** Ordered logical key fields for this workbook. */
+  keyFields: LogicalFieldId[];
+  unitField?: LogicalFieldId;
+  priceField?: LogicalFieldId;
+  currency?: string;
+  confirmedDuplicateHeaders?: boolean;
+}
+
+export interface UnitConversionResult {
+  compatible: boolean;
+  converted: boolean;
+  /** Multiplier converting candidate quantity -> reference unit basis (candidateRate / factor = rate in ref unit). */
+  factor: number | null;
+  baseUnit: string;
+  candidateUnit: string;
+  reason?: string;
+}
+
 export interface ColumnMappingEntry {
   canonicalRole: CanonicalFieldRole;
   label: string;

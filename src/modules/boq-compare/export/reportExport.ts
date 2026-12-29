@@ -1,6 +1,7 @@
 ﻿/**
- * Color-coded report exports (ExcelJS styled .xlsx, self-contained HTML, and TSV clipboard).
+ * Color-coded report exports (ExcelJS styled .xlsx, self-contained HTML, CSV, JSON, and TSV clipboard).
  * ExcelJS is lazy-imported so initial page load stays light.
+ * Security: escapes all dynamic HTML and neutralizes Excel formula injection in CSV & XLSX string cells.
  */
 
 import type { CompareResult, DiffGroup } from "../types/diff";
@@ -12,6 +13,20 @@ function triggerDownload(blob: Blob, filename: string) {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export function escapeHtml(raw: string): string {
+  return String(raw)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+export function neutralizeFormulaInjection(raw: string): string {
+  const str = String(raw);
+  return /^[=+\-@\t\r]/.test(str) || /^[\t\r\n ]*[=+\-@]/.test(str) ? `'${str}` : str;
 }
 
 const STATUS_LABELS: Record<DiffGroup["status"], string> = {
@@ -73,28 +88,28 @@ export function exportStyledHtmlReport(result: CompareResult): string {
                   ? "#dbeafe"
                   : "#ffffff";
       return `<tr style="background:${bg}">
-        <td>${STATUS_LABELS[g.status]}</td>
-        <td style="font-family:monospace">${g.keyValue}</td>
-        <td>${g.quantityImpact.toLocaleString("en-US")}</td>
-        <td>${g.priceImpact.toLocaleString("en-US")}</td>
-        <td>${g.netDelta.toLocaleString("en-US")}</td>
-        <td>${g.tags.join(" · ")}</td>
+        <td>${escapeHtml(STATUS_LABELS[g.status])}</td>
+        <td style="font-family:monospace">${escapeHtml(g.keyValue)}</td>
+        <td>${escapeHtml(g.quantityImpact.toLocaleString("en-US"))}</td>
+        <td>${escapeHtml(g.priceImpact.toLocaleString("en-US"))}</td>
+        <td>${escapeHtml(g.netDelta.toLocaleString("en-US"))}</td>
+        <td>${escapeHtml(g.tags.join(" · "))}</td>
       </tr>`;
     })
     .join("");
 
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
-    <title>تقرير مقارنة الملفات — ${result.leftFileName} vs ${result.rightFileName}</title>
+    <title>تقرير مقارنة الملفات — ${escapeHtml(result.leftFileName)} vs ${escapeHtml(result.rightFileName)}</title>
     <style>body{font-family:Segoe UI,Tahoma,sans-serif;padding:24px;color:#0f172a}table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #cbd5e1;padding:6px 10px;font-size:12px;text-align:right}th{background:#f1f5f9}.cards{display:flex;gap:12px;flex-wrap:wrap}.card{border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:130px}</style>
   </head><body>
     <h2>تقرير مقارنة المقايسات والملفات</h2>
-    <p>${result.leftFileName} (${result.leftSheetName}) ⇄ ${result.rightFileName} (${result.rightSheetName})</p>
+    <p>${escapeHtml(result.leftFileName)} (${escapeHtml(result.leftSheetName)}) ⇄ ${escapeHtml(result.rightFileName)} (${escapeHtml(result.rightSheetName)})</p>
     <div class="cards">
       <div class="card">مطابق: <b>${c.unchangedRows}</b></div>
       <div class="card">مضاف: <b>${c.addedRows}</b></div>
       <div class="card">محذوف: <b>${c.deletedRows}</b></div>
       <div class="card">معدّل: <b>${c.modifiedRows}</b></div>
-      <div class="card">صافي الفرق: <b>${c.netVariance.toLocaleString("en-US")}</b></div>
+      <div class="card">صافي الفرق: <b>${escapeHtml(c.netVariance.toLocaleString("en-US"))}</b></div>
     </div>
     <table><thead><tr><th>الحالة</th><th>المفتاح</th><th>أثر الكمية</th><th>أثر السعر</th><th>صافي الفرق</th><th>الوسوم</th></tr></thead>
     <tbody>${rowsHtml}</tbody></table>
@@ -107,7 +122,10 @@ export function downloadHtmlDiffReport(result: CompareResult): void {
 }
 
 export function buildDiffCsv(result: CompareResult): string {
-  const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
+  const esc = (v: string | number) => {
+    const raw = typeof v === "number" ? String(v) : neutralizeFormulaInjection(v);
+    return `"${raw.replace(/"/g, '""')}"`;
+  };
   const header = ["Status", "Key", "QtyImpact", "PriceImpact", "Addition", "Deletion", "NetDelta", "Tags"];
   const lines = [header.map(esc).join(",")];
   for (const g of result.groups) {
@@ -143,7 +161,7 @@ export function downloadJsonDiffReport(result: CompareResult): void {
   );
 }
 
-export async function exportStyledExcelReport(result: CompareResult): Promise<void> {
+export async function buildStyledExcelReportBuffer(result: CompareResult): Promise<ArrayBuffer> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
   wb.creator = "Taqdiri Compare Center";
@@ -152,12 +170,12 @@ export async function exportStyledExcelReport(result: CompareResult): Promise<vo
   const summarySheet = wb.addWorksheet("Summary", { views: [{ rightToLeft: true }] });
   summarySheet.columns = [
     { header: "المؤشر", key: "metric", width: 28 },
-    { header: "القيمة", key: "value", width: 22 },
+    { header: "القيمة", key: "value", width: 28 },
   ];
   const c = result.counters;
   summarySheet.addRows([
-    { metric: "الملف المرجعي", value: `${result.leftFileName} (${result.leftSheetName})` },
-    { metric: "الملف الجديد", value: `${result.rightFileName} (${result.rightSheetName})` },
+    { metric: "الملف المرجعي", value: neutralizeFormulaInjection(`${result.leftFileName} (${result.leftSheetName})`) },
+    { metric: "الملف الجديد", value: neutralizeFormulaInjection(`${result.rightFileName} (${result.rightSheetName})`) },
     { metric: "إجمالي الصفوف المقارنة", value: c.totalGroups },
     { metric: "مطابق", value: c.unchangedRows },
     { metric: "مضاف", value: c.addedRows },
@@ -188,13 +206,13 @@ export async function exportStyledExcelReport(result: CompareResult): Promise<vo
 
   for (const g of result.groups) {
     const row = diffSheet.addRow({
-      status: STATUS_LABELS[g.status],
-      key: g.keyValue,
-      basis: g.matchBasis,
+      status: neutralizeFormulaInjection(STATUS_LABELS[g.status]),
+      key: neutralizeFormulaInjection(g.keyValue),
+      basis: neutralizeFormulaInjection(g.matchBasis),
       qty: g.quantityImpact,
       price: g.priceImpact,
       net: g.netDelta,
-      tags: g.tags.join(" | "),
+      tags: neutralizeFormulaInjection(g.tags.join(" | ")),
     });
     const argb = STATUS_FILL_ARGB[g.status] ?? "FFFFFFFF";
     row.eachCell((cell) => {
@@ -202,7 +220,12 @@ export async function exportStyledExcelReport(result: CompareResult): Promise<vo
     });
   }
 
-  const buffer = await wb.xlsx.writeBuffer();
+  const out = await wb.xlsx.writeBuffer();
+  return out instanceof ArrayBuffer ? out : new Uint8Array(out as ArrayBufferLike).slice().buffer;
+}
+
+export async function exportStyledExcelReport(result: CompareResult): Promise<void> {
+  const buffer = await buildStyledExcelReportBuffer(result);
   triggerDownload(
     new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }),
     `boq-compare-report-${Date.now()}.xlsx`,

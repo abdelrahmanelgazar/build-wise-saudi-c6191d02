@@ -1,20 +1,47 @@
+import {
+  parseSingleRef,
+  tokenizeFormula,
+  type ParsedCellRef,
+} from "./formulaReferenceTranslator";
+
 /**
  * Zero-dependency Excel formula normalizer supporting literal and relative R1C1 comparison.
  * Example: at F10 `=D10*E10` -> `=RC[-2]*RC[-1]`; at F12 `=D12*E12` -> `=RC[-2]*RC[-1]`.
  */
 
-function colLettersToIndex(col: string): number {
-  let idx = 0;
-  const up = col.toUpperCase();
-  for (let i = 0; i < up.length; i++) {
-    idx = idx * 26 + (up.charCodeAt(i) - 64);
+function toR1C1Ref(ref: ParsedCellRef, rowIndex: number, colIndex: number): string {
+  const targetRow = ref.rowNo - 1;
+  const targetCol = ref.colIndex;
+  const rPart = ref.rowAbs
+    ? `R${ref.rowNo}`
+    : targetRow === rowIndex
+      ? "R"
+      : `R[${targetRow - rowIndex}]`;
+  const cPart = ref.colAbs
+    ? `C${targetCol + 1}`
+    : targetCol === colIndex
+      ? "C"
+      : `C[${targetCol - colIndex}]`;
+  return `${rPart}${cPart}`;
+}
+
+function convertAddrOrRangeToR1C1(raw: string, rowIndex: number, colIndex: number): string {
+  if (raw.includes(":")) {
+    const [aRaw, bRaw] = raw.split(":");
+    const a = aRaw ? parseSingleRef(aRaw) : null;
+    const b = bRaw ? parseSingleRef(bRaw) : null;
+    if (!a || !b) return raw.toUpperCase();
+    return `${toR1C1Ref(a, rowIndex, colIndex)}:${toR1C1Ref(b, rowIndex, colIndex)}`;
   }
-  return idx - 1; // 0-based
+  const ref = parseSingleRef(raw);
+  if (!ref) return raw.toUpperCase();
+  return toR1C1Ref(ref, rowIndex, colIndex);
 }
 
 /**
  * Converts an A1-style formula at (rowIndex, colIndex) into canonical R1C1 form,
- * preserving string literals and distinguishing absolute ($) vs relative refs.
+ * using `tokenizeFormula` to preserve string literals (including Excel escaped `""`),
+ * function names, and cross-sheet prefixes while distinguishing `$` absolute vs relative refs.
  */
 export function normalizeFormulaToR1C1(
   rawFormula: string | null | undefined,
@@ -23,30 +50,44 @@ export function normalizeFormulaToR1C1(
 ): string | null {
   if (!rawFormula) return null;
   const trimmed = rawFormula.trim();
-  const expr = trimmed.startsWith("=") ? trimmed.slice(1) : trimmed;
+  const expr = trimmed.startsWith("=") ? trimmed.slice(1).trim() : trimmed;
   if (!expr) return null;
 
-  // Split by quoted string literals so references inside quotes are never rewritten
-  const parts = expr.split(/("[^"]*")/g);
-  const converted = parts.map((part, idx) => {
-    if (idx % 2 === 1) return part; // string literal
-    return part.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)\b/gi, (match, absCol, colStr, absRow, rowStr) => {
-      // Skip tokens that look like function names followed by '(' or embedded in identifiers
-      if (/^[A-Z]+\d$/i.test(match) && match.startsWith("LOG")) return match;
-      const targetCol = colLettersToIndex(colStr);
-      const targetRow = parseInt(rowStr, 10) - 1;
-      const rPart = absRow === "$" ? `R${targetRow + 1}` : targetRow === rowIndex ? "R" : `R[${targetRow - rowIndex}]`;
-      const cPart = absCol === "$" ? `C${targetCol + 1}` : targetCol === colIndex ? "C" : `C[${targetCol - colIndex}]`;
-      return `${rPart}${cPart}`;
-    });
+  const tokens = tokenizeFormula(expr);
+  const parts = tokens.map((token) => {
+    if (token.kind === "string") {
+      return token.raw;
+    }
+    if (token.kind === "cell_ref" || token.kind === "range_ref") {
+      return convertAddrOrRangeToR1C1(token.raw, rowIndex, colIndex);
+    }
+    if (token.kind === "sheet_ref") {
+      const bangIdx = token.raw.lastIndexOf("!");
+      if (bangIdx === -1) return token.raw;
+      const sheetPrefix = token.raw.slice(0, bangIdx + 1);
+      const addrPart = token.raw.slice(bangIdx + 1);
+      return `${sheetPrefix}${convertAddrOrRangeToR1C1(addrPart, rowIndex, colIndex)}`;
+    }
+    return token.raw.replace(/\s+/g, "").toUpperCase();
   });
 
-  return `=${converted.join("").replace(/\s+/g, "")}`;
+  return "=" + parts.join("");
 }
 
 export function normalizeFormulaLiteral(rawFormula: string | null | undefined): string | null {
   if (!rawFormula) return null;
   const trimmed = rawFormula.trim();
-  const withEq = trimmed.startsWith("=") ? trimmed : `=${trimmed}`;
-  return withEq.replace(/\s+/g, "").toUpperCase();
+  const expr = trimmed.startsWith("=") ? trimmed.slice(1).trim() : trimmed;
+  if (!expr) return null;
+  const tokens = tokenizeFormula(expr);
+  return (
+    "=" +
+    tokens
+      .map((token) => {
+        if (token.kind === "string") return token.raw;
+        if (token.kind === "sheet_ref") return token.raw.toUpperCase();
+        return token.raw.replace(/\s+/g, "").toUpperCase();
+      })
+      .join("")
+  );
 }

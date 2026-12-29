@@ -257,6 +257,7 @@ export interface UnifiedSaveRequest {
     vatIncluded?: boolean;
     transportIncluded?: boolean;
     deliveryTerms?: string;
+    workType?: string | null;
     versionNo?: number;
   };
   stagedDocument?: {
@@ -566,6 +567,7 @@ export async function saveUnifiedResourceAndQuote(req: UnifiedSaveRequest): Prom
     vat_included: rpcQuotePayload.vat_included,
     transport_included: rpcQuotePayload.transport_included,
     delivery_terms: `${rpcQuotePayload.delivery_terms}${attachmentSuffix}`,
+    work_type: req.quote.workType?.trim() || null,
     created_by: req.userId,
     version_no: rpcQuotePayload.version_no,
     idempotency_key: req.idempotencyKey,
