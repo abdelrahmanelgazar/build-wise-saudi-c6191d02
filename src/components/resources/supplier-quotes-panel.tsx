@@ -26,6 +26,7 @@ import { toast } from "sonner";
 import { estimationClient } from "@/lib/estimation-client";
 import { fmtSAR } from "@/lib/format";
 import { getShortItemTypeLabel } from "@/lib/item-type-label";
+import { ExcelColumnFilter, type ExcelFilterOption } from "@/components/ui/excel-column-filter";
 import {
   computeQuoteRevisionImpact,
   SCOPE_LABELS_AR,
@@ -89,13 +90,14 @@ export function SupplierQuotesPanel({
   const [workType, setWorkType] = useState("");
   const [workTypeFilter, setWorkTypeFilter] = useState<string>("all");
   const [viewScope, setViewScope] = useState<"project" | "all">("all");
-  const [colCompanyFilter, setColCompanyFilter] = useState<string>("all");
-  const [colProjectFilter, setColProjectFilter] = useState<string>("all");
-  const [colSupplierFilter, setColSupplierFilter] = useState<string>("");
-  const [colWorkTypeFilter, setColWorkTypeFilter] = useState<string>("all");
-  const [colItemTypeFilter, setColItemTypeFilter] = useState<string>("all");
+  const [colCompanyFilter, setColCompanyFilter] = useState<string[]>([]);
+  const [colProjectFilter, setColProjectFilter] = useState<string[]>([]);
+  const [colSupplierFilter, setColSupplierFilter] = useState<string[]>([]);
+  const [colWorkTypeFilter, setColWorkTypeFilter] = useState<string[]>([]);
+  const [colItemTypeFilter, setColItemTypeFilter] = useState<string[]>([]);
   const [colDescFilter, setColDescFilter] = useState<string>("");
-  const [colScopeFilter, setColScopeFilter] = useState<string>("all");
+  const [colScopeFilter, setColScopeFilter] = useState<string[]>([]);
+  const [colStatusFilter, setColStatusFilter] = useState<string[]>([]);
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
   const [importLines, setImportLines] = useState(true);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
@@ -299,48 +301,73 @@ export function SupplierQuotesPanel({
                 : it.delivery_scope === "supply_only"
                   ? "توريد فقط"
                   : (SCOPE_LABELS_AR[(it.scope_tag as AssemblyScopeTag) ?? "general"] ?? it.scope_tag ?? "عام");
-        return { it, q, companyName, projectName, itemTypeLabel, scopeLabel };
+        const statusLabel =
+          q.status === "quoted"
+            ? "عرض معتمد"
+            : q.status === "reference"
+              ? "مرجعي"
+              : q.status === "expired"
+                ? "منتهي"
+                : q.status;
+        return { it, q, companyName, projectName, itemTypeLabel, scopeLabel, statusLabel };
       })
       .filter((r): r is NonNullable<typeof r> => r !== null);
   }, [quotes, quoteItems, companyNameById, projectNameById]);
 
+  const countOptions = (values: string[]): ExcelFilterOption[] => {
+    const map = new Map<string, number>();
+    for (const v of values) {
+      map.set(v, (map.get(v) ?? 0) + 1);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b, "ar"))
+      .map(([value, count]) => ({ value, count }));
+  };
+
   const filterOptions = useMemo(() => {
-    const companies = Array.from(new Set(flatRows.map((r) => r.companyName).filter((v) => v !== "—"))).sort();
-    const projects = Array.from(
-      new Set(
-        flatRows
-          .filter((r) => colCompanyFilter === "all" || r.companyName === colCompanyFilter)
-          .map((r) => r.projectName)
-          .filter((v) => v !== "—"),
-      ),
-    ).sort();
-    const workTypes = Array.from(new Set(flatRows.map((r) => (r.q.work_type ?? "").trim()).filter(Boolean))).sort();
-    const itemTypes = Array.from(new Set(flatRows.map((r) => r.itemTypeLabel).filter(Boolean))).sort();
-    const scopes = Array.from(new Set(flatRows.map((r) => r.scopeLabel).filter(Boolean))).sort();
-    return { companies, projects, workTypes, itemTypes, scopes };
+    const projectBase =
+      colCompanyFilter.length === 0
+        ? flatRows
+        : flatRows.filter((r) => colCompanyFilter.includes(r.companyName));
+    return {
+      companies: countOptions(flatRows.map((r) => r.companyName).filter((v) => v !== "—")),
+      projects: countOptions(projectBase.map((r) => r.projectName).filter((v) => v !== "—")),
+      suppliers: countOptions(flatRows.map((r) => r.q.supplier_name).filter(Boolean)),
+      workTypes: countOptions(flatRows.map((r) => (r.q.work_type ?? "").trim() || "غير محدد")),
+      itemTypes: countOptions(flatRows.map((r) => r.itemTypeLabel).filter(Boolean)),
+      scopes: countOptions(flatRows.map((r) => r.scopeLabel).filter(Boolean)),
+      statuses: countOptions(flatRows.map((r) => r.statusLabel).filter(Boolean)),
+    };
   }, [flatRows, colCompanyFilter]);
 
   const filteredFlatRows = useMemo(() => {
-    const supNeedle = colSupplierFilter.trim().toLowerCase();
     const descNeedle = colDescFilter.trim().toLowerCase();
     return flatRows.filter((r) => {
-      if (colCompanyFilter !== "all" && r.companyName !== colCompanyFilter) return false;
-      if (colProjectFilter !== "all" && r.projectName !== colProjectFilter) return false;
-      if (colWorkTypeFilter !== "all" && (r.q.work_type ?? "").trim() !== colWorkTypeFilter) return false;
-      if (colItemTypeFilter !== "all" && r.itemTypeLabel !== colItemTypeFilter) return false;
-      if (colScopeFilter !== "all" && r.scopeLabel !== colScopeFilter) return false;
-      if (supNeedle && !`${r.q.supplier_name} ${r.q.quote_no ?? ""}`.toLowerCase().includes(supNeedle)) return false;
-      if (descNeedle && !r.it.specification.toLowerCase().includes(descNeedle)) return false;
+      if (colCompanyFilter.length > 0 && !colCompanyFilter.includes(r.companyName)) return false;
+      if (colProjectFilter.length > 0 && !colProjectFilter.includes(r.projectName)) return false;
+      if (colSupplierFilter.length > 0 && !colSupplierFilter.includes(r.q.supplier_name)) return false;
+      const wt = (r.q.work_type ?? "").trim() || "غير محدد";
+      if (colWorkTypeFilter.length > 0 && !colWorkTypeFilter.includes(wt)) return false;
+      if (colItemTypeFilter.length > 0 && !colItemTypeFilter.includes(r.itemTypeLabel)) return false;
+      if (colScopeFilter.length > 0 && !colScopeFilter.includes(r.scopeLabel)) return false;
+      if (colStatusFilter.length > 0 && !colStatusFilter.includes(r.statusLabel)) return false;
+      if (
+        descNeedle &&
+        !`${r.it.specification} ${r.q.supplier_name} ${r.q.quote_no ?? ""}`.toLowerCase().includes(descNeedle)
+      ) {
+        return false;
+      }
       return true;
     });
   }, [
     flatRows,
     colCompanyFilter,
     colProjectFilter,
+    colSupplierFilter,
     colWorkTypeFilter,
     colItemTypeFilter,
     colScopeFilter,
-    colSupplierFilter,
+    colStatusFilter,
     colDescFilter,
   ]);
 
@@ -900,13 +927,14 @@ export function SupplierQuotesPanel({
                 variant="ghost"
                 className="h-6 px-2 text-[11px]"
                 onClick={() => {
-                  setColCompanyFilter("all");
-                  setColProjectFilter("all");
-                  setColSupplierFilter("");
-                  setColWorkTypeFilter("all");
-                  setColItemTypeFilter("all");
+                  setColCompanyFilter([]);
+                  setColProjectFilter([]);
+                  setColSupplierFilter([]);
+                  setColWorkTypeFilter([]);
+                  setColItemTypeFilter([]);
                   setColDescFilter("");
-                  setColScopeFilter("all");
+                  setColScopeFilter([]);
+                  setColStatusFilter([]);
                 }}
               >
                 مسح الفلاتر
@@ -927,98 +955,99 @@ export function SupplierQuotesPanel({
           <table className="w-full text-xs">
             <thead className="bg-muted/40 text-[11px] font-semibold">
               <tr>
-                <th className="p-2 text-start whitespace-nowrap">الشركة</th>
-                <th className="p-2 text-start whitespace-nowrap">المشروع</th>
-                <th className="p-2 text-start whitespace-nowrap">المورد / رقم العرض</th>
-                <th className="p-2 text-start whitespace-nowrap">نوع الأعمال</th>
-                <th className="p-2 text-start whitespace-nowrap">نوع الصنف</th>
-                <th className="p-2 text-start min-w-[260px]">المواصفة / الوصف</th>
-                <th className="p-2 text-center whitespace-nowrap">النطاق</th>
+                <th className="p-2 text-start whitespace-nowrap">
+                  <div className="flex items-center justify-between gap-1">
+                    <span>الشركة</span>
+                    <ExcelColumnFilter
+                      label="الشركة"
+                      options={filterOptions.companies}
+                      selected={colCompanyFilter}
+                      onChange={(next) => {
+                        setColCompanyFilter(next);
+                        setColProjectFilter([]);
+                      }}
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-start whitespace-nowrap">
+                  <div className="flex items-center justify-between gap-1">
+                    <span>المشروع</span>
+                    <ExcelColumnFilter
+                      label="المشروع"
+                      options={filterOptions.projects}
+                      selected={colProjectFilter}
+                      onChange={setColProjectFilter}
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-start whitespace-nowrap">
+                  <div className="flex items-center justify-between gap-1">
+                    <span>المورد / رقم العرض</span>
+                    <ExcelColumnFilter
+                      label="المورد"
+                      options={filterOptions.suppliers}
+                      selected={colSupplierFilter}
+                      onChange={setColSupplierFilter}
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-start whitespace-nowrap">
+                  <div className="flex items-center justify-between gap-1">
+                    <span>نوع الأعمال</span>
+                    <ExcelColumnFilter
+                      label="نوع الأعمال"
+                      options={filterOptions.workTypes}
+                      selected={colWorkTypeFilter}
+                      onChange={setColWorkTypeFilter}
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-start whitespace-nowrap">
+                  <div className="flex items-center justify-between gap-1">
+                    <span>نوع الصنف</span>
+                    <ExcelColumnFilter
+                      label="نوع الصنف"
+                      options={filterOptions.itemTypes}
+                      selected={colItemTypeFilter}
+                      onChange={setColItemTypeFilter}
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-start min-w-[260px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>المواصفة / الوصف</span>
+                    <Input
+                      value={colDescFilter}
+                      onChange={(e) => setColDescFilter(e.target.value)}
+                      placeholder="بحث نصي..."
+                      className="h-6 max-w-[160px] text-[10px] font-normal bg-background"
+                    />
+                  </div>
+                </th>
+                <th className="p-2 text-center whitespace-nowrap">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>النطاق</span>
+                    <ExcelColumnFilter
+                      label="النطاق"
+                      options={filterOptions.scopes}
+                      selected={colScopeFilter}
+                      onChange={setColScopeFilter}
+                    />
+                  </div>
+                </th>
                 <th className="p-2 text-center whitespace-nowrap">الوحدة</th>
                 <th className="p-2 text-center whitespace-nowrap">سعر الوحدة</th>
-                <th className="p-2 text-center whitespace-nowrap">الحالة</th>
-              </tr>
-              <tr className="bg-muted/20 border-t border-border font-normal">
-                <th className="p-1.5">
-                  <select
-                    value={colCompanyFilter}
-                    onChange={(e) => {
-                      setColCompanyFilter(e.target.value);
-                      setColProjectFilter("all");
-                    }}
-                    className="h-7 w-full min-w-[120px] rounded border border-input bg-background px-1.5 text-[11px]"
-                  >
-                    <option value="all">الكل</option>
-                    {filterOptions.companies.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
+                <th className="p-2 text-center whitespace-nowrap">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>الحالة</span>
+                    <ExcelColumnFilter
+                      label="الحالة"
+                      options={filterOptions.statuses}
+                      selected={colStatusFilter}
+                      onChange={setColStatusFilter}
+                    />
+                  </div>
                 </th>
-                <th className="p-1.5">
-                  <select
-                    value={colProjectFilter}
-                    onChange={(e) => setColProjectFilter(e.target.value)}
-                    className="h-7 w-full min-w-[130px] rounded border border-input bg-background px-1.5 text-[11px]"
-                  >
-                    <option value="all">الكل</option>
-                    {filterOptions.projects.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <Input
-                    value={colSupplierFilter}
-                    onChange={(e) => setColSupplierFilter(e.target.value)}
-                    placeholder="فلتر المورد..."
-                    className="h-7 min-w-[110px] text-[11px]"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={colWorkTypeFilter}
-                    onChange={(e) => setColWorkTypeFilter(e.target.value)}
-                    className="h-7 w-full min-w-[120px] rounded border border-input bg-background px-1.5 text-[11px]"
-                  >
-                    <option value="all">الكل</option>
-                    {filterOptions.workTypes.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={colItemTypeFilter}
-                    onChange={(e) => setColItemTypeFilter(e.target.value)}
-                    className="h-7 w-full min-w-[100px] rounded border border-input bg-background px-1.5 text-[11px]"
-                  >
-                    <option value="all">الكل</option>
-                    {filterOptions.itemTypes.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="p-1.5">
-                  <Input
-                    value={colDescFilter}
-                    onChange={(e) => setColDescFilter(e.target.value)}
-                    placeholder="ابحث داخل الوصف..."
-                    className="h-7 min-w-[180px] text-[11px]"
-                  />
-                </th>
-                <th className="p-1.5">
-                  <select
-                    value={colScopeFilter}
-                    onChange={(e) => setColScopeFilter(e.target.value)}
-                    className="h-7 w-full min-w-[95px] rounded border border-input bg-background px-1.5 text-[11px]"
-                  >
-                    <option value="all">الكل</option>
-                    {filterOptions.scopes.map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="p-1.5" colSpan={3} />
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
