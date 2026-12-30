@@ -14,6 +14,8 @@ const RESOURCE_TYPE_SHORT_AR: Record<string, string> = {
 const KEYWORD_RULES: Array<[RegExp, string]> = [
   [/فينوليك|phenolic|\bhpl\b|compact\s*laminate/i, "HPL & فينوليك"],
   [/نقل\s*ومبيت|أجور\s*النقل|mobiliz|transport/i, "نقل ومبيت"],
+  [/installation\s*fees.*joint|تركيب\s*فواصل\s*تمدد/i, "تركيب فواصل تمدد"],
+  [/expansion\s*joint|expanison\s*joint|فواصل\s*تمدد|فاصل\s*تمدد/i, "فواصل تمدد"],
   [/تيرازو|terrazzo/i, "تيرازو"],
   [/خرسان[ةه]|concrete|\bsrc\b|\bopc\b/i, "خرسانة جاهزة"],
   [/حديد\s*تسليح|rebar|deformed\s*bar|steel\s*bar/i, "حديد تسليح"],
