@@ -895,7 +895,15 @@ export function SupplierQuotesPanel({
                             <td className="p-2 font-medium">{it.specification}</td>
                             <td className="p-2 text-center">
                               <Badge variant="outline" className="text-[10px]">
-                                {SCOPE_LABELS_AR[(it.scope_tag as AssemblyScopeTag) ?? "general"] ?? it.scope_tag ?? "عام"}
+                                {it.delivery_scope === "supply_and_install"
+                                  ? "توريد وتركيب"
+                                  : it.delivery_scope === "install_only"
+                                    ? "تركيب فقط"
+                                    : it.scope_tag === "subcontract_package"
+                                      ? "حزمة مقاول باطن"
+                                      : it.delivery_scope === "supply_only"
+                                        ? "توريد فقط"
+                                        : (SCOPE_LABELS_AR[(it.scope_tag as AssemblyScopeTag) ?? "general"] ?? it.scope_tag ?? "عام")}
                               </Badge>
                             </td>
                             <td className="p-2 text-center">{it.pack_size} {it.pricing_unit}</td>
