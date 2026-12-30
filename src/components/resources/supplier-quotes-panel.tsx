@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare } from "lucide-react";
+import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare, Columns3 } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -100,6 +102,118 @@ export function SupplierQuotesPanel({
   const [colDescFilter, setColDescFilter] = useState<string>("");
   const [colScopeFilter, setColScopeFilter] = useState<string[]>([]);
   const [colStatusFilter, setColStatusFilter] = useState<string[]>([]);
+  const [colQuoteDateFilter, setColQuoteDateFilter] = useState<string[]>([]);
+
+  const GRID_COLS = useMemo(
+    () =>
+      [
+        { key: "company", label: "الشركة", defaultWidth: 160 },
+        { key: "project", label: "المشروع", defaultWidth: 185 },
+        { key: "supplier", label: "المورد / رقم العرض", defaultWidth: 180 },
+        { key: "quoteDate", label: "تاريخ العرض", defaultWidth: 115 },
+        { key: "workType", label: "نوع الأعمال", defaultWidth: 165 },
+        { key: "itemType", label: "نوع الصنف", defaultWidth: 120 },
+        { key: "description", label: "المواصفة / الوصف", defaultWidth: 320 },
+        { key: "scope", label: "النطاق", defaultWidth: 115 },
+        { key: "unit", label: "الوحدة", defaultWidth: 85 },
+        { key: "unitPrice", label: "سعر الوحدة", defaultWidth: 110 },
+        { key: "status", label: "الحالة", defaultWidth: 105 },
+      ] as const,
+    [],
+  );
+
+  const [hiddenCols, setHiddenCols] = useState<string[]>(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("taqdiri_quotes_hidden_cols_v1") : null;
+      return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [colWidths, setColWidths] = useState<Record<string, number>>(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("taqdiri_quotes_col_widths_v1") : null;
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [rowHeight, setRowHeight] = useState<number>(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.localStorage.getItem("taqdiri_quotes_row_height_v1") : null;
+      const num = raw ? Number(raw) : 44;
+      return Number.isFinite(num) && num >= 28 && num <= 140 ? num : 44;
+    } catch {
+      return 44;
+    }
+  });
+
+  function toggleColVisibility(key: string) {
+    setHiddenCols((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      try {
+        window.localStorage.setItem("taqdiri_quotes_hidden_cols_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  function showAllCols() {
+    setHiddenCols([]);
+    try {
+      window.localStorage.setItem("taqdiri_quotes_hidden_cols_v1", "[]");
+    } catch {
+      // ignore
+    }
+  }
+
+  function updateRowHeight(next: number) {
+    const clamped = Math.max(28, Math.min(140, next));
+    setRowHeight(clamped);
+    try {
+      window.localStorage.setItem("taqdiri_quotes_row_height_v1", String(clamped));
+    } catch {
+      // ignore
+    }
+  }
+
+  function startColResize(key: string, defaultWidth: number, e: React.MouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = colWidths[key] ?? defaultWidth;
+    const isRtl = typeof document !== "undefined" && document.documentElement.dir === "rtl";
+
+    const onMove = (ev: MouseEvent) => {
+      const delta = isRtl ? startX - ev.clientX : ev.clientX - startX;
+      const nextW = Math.max(70, Math.min(720, Math.round(startW + delta)));
+      setColWidths((prev) => {
+        const updated = { ...prev, [key]: nextW };
+        try {
+          window.localStorage.setItem("taqdiri_quotes_col_widths_v1", JSON.stringify(updated));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  const isColVisible = (key: string) => !hiddenCols.includes(key);
+  const colWidthStyle = (key: string, defaultWidth: number) => ({
+    width: `${colWidths[key] ?? defaultWidth}px`,
+    minWidth: `${Math.min(colWidths[key] ?? defaultWidth, 720)}px`,
+  });
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
   const [importLines, setImportLines] = useState(true);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
@@ -345,6 +459,7 @@ export function SupplierQuotesPanel({
       companies: countOptions(flatRows.map((r) => r.companyName).filter((v) => v !== "—")),
       projects: countOptions(projectBase.map((r) => r.projectName).filter((v) => v !== "—")),
       suppliers: countOptions(flatRows.map((r) => r.q.supplier_name).filter(Boolean)),
+      quoteDates: countOptions(flatRows.map((r) => (r.q.quote_date ?? "").trim() || "غير محدد")),
       workTypes: countOptions(flatRows.map((r) => (r.q.work_type ?? "").trim() || "غير محدد")),
       itemTypes: countOptions(flatRows.map((r) => r.itemTypeLabel).filter(Boolean)),
       scopes: countOptions(flatRows.map((r) => r.scopeLabel).filter(Boolean)),
@@ -358,6 +473,8 @@ export function SupplierQuotesPanel({
       if (colCompanyFilter.length > 0 && !colCompanyFilter.includes(r.companyName)) return false;
       if (colProjectFilter.length > 0 && !colProjectFilter.includes(r.projectName)) return false;
       if (colSupplierFilter.length > 0 && !colSupplierFilter.includes(r.q.supplier_name)) return false;
+      const qd = (r.q.quote_date ?? "").trim() || "غير محدد";
+      if (colQuoteDateFilter.length > 0 && !colQuoteDateFilter.includes(qd)) return false;
       const wt = (r.q.work_type ?? "").trim() || "غير محدد";
       if (colWorkTypeFilter.length > 0 && !colWorkTypeFilter.includes(wt)) return false;
       if (colItemTypeFilter.length > 0 && !colItemTypeFilter.includes(r.itemTypeLabel)) return false;
@@ -376,6 +493,7 @@ export function SupplierQuotesPanel({
     colCompanyFilter,
     colProjectFilter,
     colSupplierFilter,
+    colQuoteDateFilter,
     colWorkTypeFilter,
     colItemTypeFilter,
     colScopeFilter,
@@ -931,8 +1049,79 @@ export function SupplierQuotesPanel({
             </Button>
           </div>
           {viewScope === "all" && (
-            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
               <span>النتائج: {filteredFlatRows.length} من {flatRows.length} بند</span>
+
+              {/* Row height controls */}
+              <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5">
+                <span className="text-[10px]">ارتفاع الصف:</span>
+                {[
+                  { label: "مضغوط", h: 32 },
+                  { label: "عادي", h: 44 },
+                  { label: "مريح", h: 64 },
+                  { label: "واسع", h: 88 },
+                ].map((p) => (
+                  <button
+                    key={p.h}
+                    type="button"
+                    onClick={() => updateRowHeight(p.h)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] ${
+                      rowHeight === p.h ? "bg-primary text-primary-foreground" : "hover:bg-muted"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Hide / Unhide columns */}
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button type="button" variant="outline" size="sm" className="h-6 gap-1 px-2 text-[11px]">
+                    <Columns3 className="h-3 w-3" />
+                    <span>الأعمدة{hiddenCols.length > 0 ? ` (${GRID_COLS.length - hiddenCols.length}/${GRID_COLS.length})` : ""}</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent dir="rtl" align="end" className="w-56 p-2.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span>إظهار / إخفاء الأعمدة</span>
+                    {hiddenCols.length > 0 && (
+                      <button type="button" onClick={showAllCols} className="text-[10px] text-primary hover:underline">
+                        إظهار الكل
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto space-y-1">
+                    {GRID_COLS.map((c) => (
+                      <label
+                        key={c.key}
+                        className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/50 text-[11px]"
+                      >
+                        <Checkbox
+                          checked={isColVisible(c.key)}
+                          onCheckedChange={() => toggleColVisibility(c.key)}
+                        />
+                        <span>{c.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColWidths({});
+                      try {
+                        window.localStorage.removeItem("taqdiri_quotes_col_widths_v1");
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="w-full rounded border border-border py-1 text-[10px] text-muted-foreground hover:bg-muted"
+                  >
+                    إعادة ضبط عرض الأعمدة
+                  </button>
+                </PopoverContent>
+              </Popover>
+
               <Button
                 type="button"
                 size="sm"
@@ -942,6 +1131,7 @@ export function SupplierQuotesPanel({
                   setColCompanyFilter([]);
                   setColProjectFilter([]);
                   setColSupplierFilter([]);
+                  setColQuoteDateFilter([]);
                   setColWorkTypeFilter([]);
                   setColItemTypeFilter([]);
                   setColDescFilter("");
@@ -964,151 +1154,257 @@ export function SupplierQuotesPanel({
         </div>
       ) : viewScope === "all" ? (
         <div className="overflow-x-auto rounded-lg border border-border bg-card">
-          <table className="w-full text-xs">
+          <table className="w-full table-fixed text-xs">
             <thead className="bg-muted/40 text-[11px] font-semibold">
               <tr>
-                <th className="p-2 text-start whitespace-nowrap">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>الشركة</span>
-                    <ExcelColumnFilter
-                      label="الشركة"
-                      options={filterOptions.companies}
-                      selected={colCompanyFilter}
-                      onChange={(next) => {
-                        setColCompanyFilter(next);
-                        setColProjectFilter([]);
-                      }}
+                {isColVisible("company") && (
+                  <th style={colWidthStyle("company", 160)} className="relative p-2 text-start whitespace-nowrap select-none">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate">الشركة</span>
+                      <ExcelColumnFilter
+                        label="الشركة"
+                        options={filterOptions.companies}
+                        selected={colCompanyFilter}
+                        onChange={(next) => {
+                          setColCompanyFilter(next);
+                          setColProjectFilter([]);
+                        }}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("company", 160, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-start whitespace-nowrap">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>المشروع</span>
-                    <ExcelColumnFilter
-                      label="المشروع"
-                      options={filterOptions.projects}
-                      selected={colProjectFilter}
-                      onChange={setColProjectFilter}
+                  </th>
+                )}
+                {isColVisible("project") && (
+                  <th style={colWidthStyle("project", 185)} className="relative p-2 text-start whitespace-nowrap select-none">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate">المشروع</span>
+                      <ExcelColumnFilter
+                        label="المشروع"
+                        options={filterOptions.projects}
+                        selected={colProjectFilter}
+                        onChange={setColProjectFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("project", 185, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-start whitespace-nowrap">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>المورد / رقم العرض</span>
-                    <ExcelColumnFilter
-                      label="المورد"
-                      options={filterOptions.suppliers}
-                      selected={colSupplierFilter}
-                      onChange={setColSupplierFilter}
+                  </th>
+                )}
+                {isColVisible("supplier") && (
+                  <th style={colWidthStyle("supplier", 180)} className="relative p-2 text-start whitespace-nowrap select-none">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate">المورد / رقم العرض</span>
+                      <ExcelColumnFilter
+                        label="المورد"
+                        options={filterOptions.suppliers}
+                        selected={colSupplierFilter}
+                        onChange={setColSupplierFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("supplier", 180, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-start whitespace-nowrap">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>نوع الأعمال</span>
-                    <ExcelColumnFilter
-                      label="نوع الأعمال"
-                      options={filterOptions.workTypes}
-                      selected={colWorkTypeFilter}
-                      onChange={setColWorkTypeFilter}
+                  </th>
+                )}
+                {isColVisible("quoteDate") && (
+                  <th style={colWidthStyle("quoteDate", 115)} className="relative p-2 text-center whitespace-nowrap select-none">
+                    <div className="flex items-center justify-center gap-1">
+                      <span className="truncate">تاريخ العرض</span>
+                      <ExcelColumnFilter
+                        label="تاريخ العرض"
+                        options={filterOptions.quoteDates}
+                        selected={colQuoteDateFilter}
+                        onChange={setColQuoteDateFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("quoteDate", 115, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-start whitespace-nowrap">
-                  <div className="flex items-center justify-between gap-1">
-                    <span>نوع الصنف</span>
-                    <ExcelColumnFilter
-                      label="نوع الصنف"
-                      options={filterOptions.itemTypes}
-                      selected={colItemTypeFilter}
-                      onChange={setColItemTypeFilter}
+                  </th>
+                )}
+                {isColVisible("workType") && (
+                  <th style={colWidthStyle("workType", 165)} className="relative p-2 text-start whitespace-nowrap select-none">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate">نوع الأعمال</span>
+                      <ExcelColumnFilter
+                        label="نوع الأعمال"
+                        options={filterOptions.workTypes}
+                        selected={colWorkTypeFilter}
+                        onChange={setColWorkTypeFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("workType", 165, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-start min-w-[260px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span>المواصفة / الوصف</span>
-                    <Input
-                      value={colDescFilter}
-                      onChange={(e) => setColDescFilter(e.target.value)}
-                      placeholder="بحث نصي..."
-                      className="h-6 max-w-[160px] text-[10px] font-normal bg-background"
+                  </th>
+                )}
+                {isColVisible("itemType") && (
+                  <th style={colWidthStyle("itemType", 120)} className="relative p-2 text-start whitespace-nowrap select-none">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate">نوع الصنف</span>
+                      <ExcelColumnFilter
+                        label="نوع الصنف"
+                        options={filterOptions.itemTypes}
+                        selected={colItemTypeFilter}
+                        onChange={setColItemTypeFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("itemType", 120, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-center whitespace-nowrap">
-                  <div className="flex items-center justify-center gap-1">
-                    <span>النطاق</span>
-                    <ExcelColumnFilter
-                      label="النطاق"
-                      options={filterOptions.scopes}
-                      selected={colScopeFilter}
-                      onChange={setColScopeFilter}
+                  </th>
+                )}
+                {isColVisible("description") && (
+                  <th style={colWidthStyle("description", 320)} className="relative p-2 text-start select-none">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate">المواصفة / الوصف</span>
+                      <Input
+                        value={colDescFilter}
+                        onChange={(e) => setColDescFilter(e.target.value)}
+                        placeholder="بحث نصي..."
+                        className="h-6 max-w-[140px] text-[10px] font-normal bg-background"
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("description", 320, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
-                <th className="p-2 text-center whitespace-nowrap">الوحدة</th>
-                <th className="p-2 text-center whitespace-nowrap">سعر الوحدة</th>
-                <th className="p-2 text-center whitespace-nowrap">
-                  <div className="flex items-center justify-center gap-1">
-                    <span>الحالة</span>
-                    <ExcelColumnFilter
-                      label="الحالة"
-                      options={filterOptions.statuses}
-                      selected={colStatusFilter}
-                      onChange={setColStatusFilter}
+                  </th>
+                )}
+                {isColVisible("scope") && (
+                  <th style={colWidthStyle("scope", 115)} className="relative p-2 text-center whitespace-nowrap select-none">
+                    <div className="flex items-center justify-center gap-1">
+                      <span className="truncate">النطاق</span>
+                      <ExcelColumnFilter
+                        label="النطاق"
+                        options={filterOptions.scopes}
+                        selected={colScopeFilter}
+                        onChange={setColScopeFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("scope", 115, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
                     />
-                  </div>
-                </th>
+                  </th>
+                )}
+                {isColVisible("unit") && (
+                  <th style={colWidthStyle("unit", 85)} className="relative p-2 text-center whitespace-nowrap select-none">
+                    الوحدة
+                    <div
+                      onMouseDown={(e) => startColResize("unit", 85, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
+                    />
+                  </th>
+                )}
+                {isColVisible("unitPrice") && (
+                  <th style={colWidthStyle("unitPrice", 110)} className="relative p-2 text-center whitespace-nowrap select-none">
+                    سعر الوحدة
+                    <div
+                      onMouseDown={(e) => startColResize("unitPrice", 110, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
+                    />
+                  </th>
+                )}
+                {isColVisible("status") && (
+                  <th style={colWidthStyle("status", 105)} className="relative p-2 text-center whitespace-nowrap select-none">
+                    <div className="flex items-center justify-center gap-1">
+                      <span className="truncate">الحالة</span>
+                      <ExcelColumnFilter
+                        label="الحالة"
+                        options={filterOptions.statuses}
+                        selected={colStatusFilter}
+                        onChange={setColStatusFilter}
+                      />
+                    </div>
+                    <div
+                      onMouseDown={(e) => startColResize("status", 105, e)}
+                      className="absolute inset-y-0 end-0 w-1.5 cursor-col-resize hover:bg-primary/40"
+                    />
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {filteredFlatRows.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-8 text-center text-muted-foreground">
+                  <td colSpan={Math.max(1, GRID_COLS.length - hiddenCols.length)} className="p-8 text-center text-muted-foreground">
                     لا توجد بنود مطابقة للفلاتر المختارة.
                   </td>
                 </tr>
               ) : (
                 filteredFlatRows.map(({ it, q, companyName, projectName, itemTypeLabel, scopeLabel }) => (
-                  <tr key={it.id} className="hover:bg-muted/20">
-                    <td className="p-2 whitespace-nowrap font-medium">{companyName}</td>
-                    <td className="p-2 whitespace-nowrap">{projectName}</td>
-                    <td className="p-2 whitespace-nowrap">
-                      <div className="font-medium">{q.supplier_name}</div>
-                      <div className="text-[10px] font-mono text-muted-foreground">{q.quote_no ?? "—"}</div>
-                    </td>
-                    <td className="p-2 whitespace-nowrap">
-                      {q.work_type ? (
-                        <Badge variant="outline" className="text-[10px] whitespace-nowrap">{q.work_type}</Badge>
-                      ) : "—"}
-                    </td>
-                    <td className="p-2 whitespace-nowrap">
-                      <Badge variant="secondary" className="text-[10px] whitespace-nowrap font-medium">{itemTypeLabel}</Badge>
-                    </td>
-                    <td className="p-2 font-medium">{it.specification}</td>
-                    <td className="p-2 text-center whitespace-nowrap">
-                      <Badge variant="outline" className="text-[10px] whitespace-nowrap">{scopeLabel}</Badge>
-                    </td>
-                    <td className="p-2 text-center whitespace-nowrap">{it.pack_size} {it.pricing_unit}</td>
-                    <td className="p-2 text-center font-bold text-primary whitespace-nowrap">{fmtSAR(it.unit_price)}</td>
-                    <td className="p-2 text-center whitespace-nowrap">
-                      {q.status === "quoted" && (
-                        <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] whitespace-nowrap">
-                          عرض معتمد
-                        </Badge>
-                      )}
-                      {q.status === "reference" && (
-                        <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px] whitespace-nowrap">
-                          مرجعي
-                        </Badge>
-                      )}
-                      {q.status === "expired" && (
-                        <Badge variant="destructive" className="text-[10px] whitespace-nowrap">
-                          منتهي
-                        </Badge>
-                      )}
-                    </td>
+                  <tr key={it.id} style={{ height: `${rowHeight}px` }} className="hover:bg-muted/20">
+                    {isColVisible("company") && (
+                      <td className="p-2 truncate font-medium" title={companyName}>{companyName}</td>
+                    )}
+                    {isColVisible("project") && (
+                      <td className="p-2 truncate" title={projectName}>{projectName}</td>
+                    )}
+                    {isColVisible("supplier") && (
+                      <td className="p-2 truncate" title={q.supplier_name}>
+                        <div className="truncate font-medium">{q.supplier_name}</div>
+                        <div className="truncate text-[10px] font-mono text-muted-foreground">{q.quote_no ?? "—"}</div>
+                      </td>
+                    )}
+                    {isColVisible("quoteDate") && (
+                      <td className="p-2 text-center font-mono text-[11px] whitespace-nowrap text-muted-foreground">
+                        {q.quote_date ?? "—"}
+                      </td>
+                    )}
+                    {isColVisible("workType") && (
+                      <td className="p-2 truncate">
+                        {q.work_type ? (
+                          <Badge variant="outline" className="max-w-full truncate text-[10px]">{q.work_type}</Badge>
+                        ) : "—"}
+                      </td>
+                    )}
+                    {isColVisible("itemType") && (
+                      <td className="p-2 whitespace-nowrap">
+                        <Badge variant="secondary" className="text-[10px] whitespace-nowrap font-medium">{itemTypeLabel}</Badge>
+                      </td>
+                    )}
+                    {isColVisible("description") && (
+                      <td className="p-2 font-medium align-middle" title={it.specification}>{it.specification}</td>
+                    )}
+                    {isColVisible("scope") && (
+                      <td className="p-2 text-center whitespace-nowrap">
+                        <Badge variant="outline" className="text-[10px] whitespace-nowrap">{scopeLabel}</Badge>
+                      </td>
+                    )}
+                    {isColVisible("unit") && (
+                      <td className="p-2 text-center whitespace-nowrap">{it.pack_size} {it.pricing_unit}</td>
+                    )}
+                    {isColVisible("unitPrice") && (
+                      <td className="p-2 text-center font-bold text-primary whitespace-nowrap">{fmtSAR(it.unit_price)}</td>
+                    )}
+                    {isColVisible("status") && (
+                      <td className="p-2 text-center whitespace-nowrap">
+                        {q.status === "quoted" && (
+                          <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] whitespace-nowrap">
+                            عرض معتمد
+                          </Badge>
+                        )}
+                        {q.status === "reference" && (
+                          <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px] whitespace-nowrap">
+                            مرجعي
+                          </Badge>
+                        )}
+                        {q.status === "expired" && (
+                          <Badge variant="destructive" className="text-[10px] whitespace-nowrap">
+                            منتهي
+                          </Badge>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
