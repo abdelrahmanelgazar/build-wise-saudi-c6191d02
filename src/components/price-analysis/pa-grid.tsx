@@ -1734,6 +1734,11 @@ export function PaGrid({
                         onDeleteRow={(id) => deleteMut.mutate(id)}
                         onOpenDetail={openRowDetail}
                         onQuickAdd={() => addMut.mutate({ type: "material", materialCategory: "primary" })}
+                        onOpenQuotePicker={(row?: PaItem) => {
+                          setQuoteDialogType("material");
+                          setQuoteTargetRow(row ? { id: row.id, label: row.description_ar } : null);
+                          setQuoteDialogOpen(true);
+                        }}
                         onStartRowResize={(e) => startRowHeightResize("row", e)}
                         onKeyRowResize={(e) => handleRowResizeKey("row", e)}
                       />
