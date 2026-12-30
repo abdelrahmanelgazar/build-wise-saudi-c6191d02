@@ -284,11 +284,9 @@ export function SupplierQuotesPanel({
         const isBank = detectAndRedactBankAccount(l.description, { hasProductCodeAndPriceColumns: true }).isBankLine;
         if (isBank) {
           nextDecisions[l.id] = "excluded";
-        } else if (l.needsReview || l.isOutlier || l.rawUnitPrice === null) {
-          nextDecisions[l.id] = "needs_review";
         } else {
-          // Non-ambiguous priced items extracted by the user are approved explicitly only if valid
-          nextDecisions[l.id] = "approved";
+          // Never auto-approve extracted prices; require explicit engineer review & approval.
+          nextDecisions[l.id] = "needs_review";
         }
       }
       setLineResourceTypes(nextTypes);

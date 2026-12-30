@@ -306,6 +306,7 @@ export function PaGrid({
 
   const [quoteDialogOpen, setQuoteDialogOpen] = useState(false);
   const [quoteDialogType, setQuoteDialogType] = useState<ResourceType>("material");
+  const [quoteTargetRow, setQuoteTargetRow] = useState<{ id: string; label: string } | null>(null);
   const [saveTemplateDialogOpen, setSaveTemplateDialogOpen] = useState(false);
   const [publishPriceDialogOpen, setPublishPriceDialogOpen] = useState(false);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
@@ -1383,6 +1384,7 @@ export function PaGrid({
                 className="h-8 gap-1.5 text-xs"
                 onClick={() => {
                   setQuoteDialogType("material");
+                  setQuoteTargetRow(null);
                   setQuoteDialogOpen(true);
                 }}
               >
@@ -1777,8 +1779,9 @@ export function PaGrid({
                         onDeleteRow={(id) => deleteMut.mutate(id)}
                         onOpenDetail={openRowDetail}
                         onQuickAdd={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}
-                        onOpenQuotePicker={() => {
+                        onOpenQuotePicker={(row?: PaItem) => {
                           setQuoteDialogType("material");
+                          setQuoteTargetRow(row ? { id: row.id, label: row.description_ar } : null);
                           setQuoteDialogOpen(true);
                         }}
                         onStartRowResize={(e) => startRowHeightResize("row", e)}
@@ -1864,8 +1867,9 @@ export function PaGrid({
                       onDeleteRow={(id) => deleteMut.mutate(id)}
                       onOpenDetail={openRowDetail}
                       onQuickAdd={() => addMut.mutate(grp.addOpts)}
-                      onOpenQuotePicker={() => {
+                      onOpenQuotePicker={(row?: PaItem) => {
                         setQuoteDialogType(grp.addOpts.type);
+                        setQuoteTargetRow(row ? { id: row.id, label: row.description_ar } : null);
                         setQuoteDialogOpen(true);
                       }}
                       onStartRowResize={(e) => startRowHeightResize("row", e)}
@@ -1940,12 +1944,17 @@ export function PaGrid({
       </div>
 
       {/* Dialogs */}
-      <SelectQuoteDialog
+                      <SelectQuoteDialog
         open={quoteDialogOpen}
-        onOpenChange={setQuoteDialogOpen}
+        onOpenChange={(o) => {
+          setQuoteDialogOpen(o);
+          if (!o) setQuoteTargetRow(null);
+        }}
         boqItemId={boqItem.id}
         projectId={activeProjectId}
         defaultType={quoteDialogType}
+        targetRowId={quoteTargetRow?.id ?? null}
+        targetRowLabel={quoteTargetRow?.label ?? null}
       />
 
       <SaveAnalysisTemplateDialog
@@ -2216,7 +2225,7 @@ function GroupRowsFragment({
   onDeleteRow: (id: string) => void;
   onOpenDetail: (row: PaItem) => void;
   onQuickAdd: () => void;
-  onOpenQuotePicker?: () => void;
+  onOpenQuotePicker?: (targetRow?: PaItem) => void;
   onStartRowResize: (e: React.MouseEvent) => void;
   onKeyRowResize: (e: React.KeyboardEvent) => void;
 }) {
@@ -2357,7 +2366,7 @@ function GroupRowsFragment({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onOpenQuotePicker();
+                            onOpenQuotePicker(row);
                           }}
                           title={isEn ? "Pick from Quote Database (keeps unit & price)" : "استدعاء من مكتبة عروض الأسعار (بالسعر والوحدة)"}
                           aria-label={isEn ? "Pick from Quote Database" : "استدعاء من مكتبة عروض الأسعار"}

@@ -52,6 +52,8 @@ interface SelectQuoteDialogProps {
   boqItemId: string;
   projectId: string | null;
   defaultType?: ResourceType;
+  targetRowId?: string | null;
+  targetRowLabel?: string | null;
 }
 
 type CandidateEntry =
@@ -110,6 +112,8 @@ export function SelectQuoteDialog({
   boqItemId,
   projectId,
   defaultType = "material",
+  targetRowId = null,
+  targetRowLabel = null,
 }: SelectQuoteDialogProps) {
   const qc = useQueryClient();
   const activeCompanyId = useActiveCompanyId();
@@ -117,12 +121,19 @@ export function SelectQuoteDialog({
   const [selectedType, setSelectedType] = useState<ResourceType>(defaultType);
   const [search, setSearch] = useState("");
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntry | null>(null);
+  const [actionMode, setActionMode] = useState<"update" | "insert">(targetRowId ? "update" : "insert");
+  const [showAllCompanies, setShowAllCompanies] = useState(false);
+  const [allowExpiredOverride, setAllowExpiredOverride] = useState(false);
+  const [expiredOverrideReason, setExpiredOverrideReason] = useState("");
 
   useEffect(() => {
     if (open) {
       setSelectedType(defaultType);
+      setActionMode(targetRowId ? "update" : "insert");
+      setAllowExpiredOverride(false);
+      setExpiredOverrideReason("");
     }
-  }, [open, defaultType]);
+  }, [open, defaultType, targetRowId]);
 
   const { data: projectScope } = useQuery({
     queryKey: ["select_quote_project_scope", projectId],
@@ -191,17 +202,24 @@ export function SelectQuoteDialog({
   });
 
   const { data: supplierQuotes = [], isLoading: loadingQuotes } = useQuery({
-    queryKey: ["supplier_quotes_dialog", "all_accessible", projectId ?? "none"],
+    queryKey: ["supplier_quotes_dialog", projectId ?? "none", effectiveCompanyId ?? "all", showAllCompanies ? "global" : "company"],
     enabled: open,
     queryFn: async () => {
-      // RLS strictly enforces workspace/company ownership; allow picking from any accessible quote in the Quote Database.
+      // Strictly isolate to the project's company (or explicit global_reference) by default.
       const { data, error } = await estimationClient
         .from("supplier_quotes")
         .select("*")
         .order("created_at", { ascending: false });
       if (error) return [];
-      return (((data as unknown) as Array<SupplierQuote & { archived_at?: string | null }> | null) ?? []).filter(
+      const rows = (((data as unknown) as Array<SupplierQuote & { archived_at?: string | null; visibility_scope?: string | null }> | null) ?? []).filter(
         (q) => !q.archived_at,
+      );
+      if (showAllCompanies || !effectiveCompanyId) return rows;
+      return rows.filter(
+        (q) =>
+          q.company_id === effectiveCompanyId ||
+          q.project_id === projectId ||
+          q.visibility_scope === "global_reference",
       );
     },
   });
@@ -349,6 +367,10 @@ export function SelectQuoteDialog({
   const insertMut = useMutation({
     mutationFn: async () => {
       if (!selectedCandidate) throw new Error("اختر عرض سعر أو مورداً أولاً");
+      const isExpired = selectedCandidate.sourceKind === "supplier_quote" && selectedCandidate.quoteStatus === "expired";
+      if (isExpired && (!allowExpiredOverride || !expiredOverrideReason.trim())) {
+        throw new Error("هذا العرض منتهي الصلاحية — فعّل الإقرار واكتب مبرر الاستخدام كمرجع تاريخي قبل الإدراج.");
+      }
       const { data: u } = await estimationClient.auth.getUser();
       const userId = u.user?.id;
       if (!userId) throw new Error("غير مسجل دخول");
@@ -377,16 +399,16 @@ export function SelectQuoteDialog({
         is_split_pour: isSplitPour || undefined,
         allocated_qty: isSplitPour && allocatedQty > 0 ? allocatedQty : undefined,
         note: note.trim() || undefined,
+        ...(selectedCandidate.quoteStatus === "expired"
+          ? { expired_override_reason: expiredOverrideReason.trim(), expired_override_at: new Date().toISOString() }
+          : {}),
       };
 
       const desc = selectedCandidate.supplierName
         ? `${selectedCandidate.title} (${selectedCandidate.supplierName})`
         : selectedCandidate.title;
 
-      const { error } = await estimationClient.from("price_analysis_items").insert({
-        boq_item_id: boqItemId,
-        user_id: userId,
-        project_id: projectId,
+      const payload = {
         resource_id: selectedCandidate.resourceId,
         supplier_quote_id: selectedCandidate.supplierQuoteId,
         quote_item_id: selectedCandidate.quoteItemId,
@@ -405,11 +427,26 @@ export function SelectQuoteDialog({
         quantity: conversion.netConsumptionQty,
         unit_price: roundTo(conversion.effectiveUnitPriceWithMinCharge, 2),
         line_note: note.trim() || null,
-        sort_order: maxSort + 1,
         cell_styles: cell_styles as any,
-      });
+      };
 
-      if (error) throw error;
+      if (actionMode === "update" && targetRowId) {
+        const { error } = await estimationClient
+          .from("price_analysis_items")
+          .update(payload)
+          .eq("id", targetRowId);
+        if (error) throw error;
+      } else {
+        const { error } = await estimationClient.from("price_analysis_items").insert({
+          boq_item_id: boqItemId,
+          user_id: userId,
+          project_id: projectId,
+          sort_order: maxSort + 1,
+          ...payload,
+        });
+        if (error) throw error;
+      }
+
       await syncBoqItemBreakdownFromPa(boqItemId);
       await syncCoverageRecordFromAnalysis({
         projectId,
@@ -417,7 +454,10 @@ export function SelectQuoteDialog({
         userId,
         assemblyId: selectedCandidate.supplierQuoteId ? "supplier-quote-pa" : "resource-pa",
         assemblyCode: selectedCandidate.code ?? "QUOTE-PA",
-        coverageStatus: selectedCandidate.quoteStatus === "reference" ? "reference_only" : "matched",
+        coverageStatus:
+          selectedCandidate.quoteStatus === "reference" || selectedCandidate.quoteStatus === "expired"
+            ? "reference_only"
+            : "matched",
         includedScopes: [scopeTag],
       });
     },
@@ -445,6 +485,71 @@ export function SelectQuoteDialog({
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          {/* Update vs Insert banner when launched from a specific row */}
+          {targetRowId && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/40 bg-primary/5 px-3 py-2 text-xs">
+              <span className="truncate font-medium">
+                الصف المستهدف: {targetRowLabel || targetRowId}
+              </span>
+              <div className="inline-flex rounded border border-border bg-background p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setActionMode("update")}
+                  className={`rounded px-2 py-0.5 ${actionMode === "update" ? "bg-primary text-primary-foreground font-semibold" : "text-muted-foreground"}`}
+                >
+                  تحديث الصف الحالي
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActionMode("insert")}
+                  className={`rounded px-2 py-0.5 ${actionMode === "insert" ? "bg-primary text-primary-foreground font-semibold" : "text-muted-foreground"}`}
+                >
+                  إضافة صف جديد
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Company isolation guard */}
+          <label className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={showAllCompanies}
+              onChange={(e) => setShowAllCompanies(e.target.checked)}
+            />
+            <span>إظهار عروض الشركات الأخرى المصرح لي بها (الافتراضي: شركة المشروع الحالي + المراجع العامة فقط)</span>
+          </label>
+
+          {/* Resource type mismatch alert */}
+          {selectedCandidate && selectedCandidate.resourceType !== defaultType && (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+              تنبيه تصنيف: البند المختار نوعه الأصلي <strong>{selectedCandidate.resourceType}</strong> ومختلف عن مجموعة الفتح ({defaultType}). سيتم حفظه بتصنيفه الأصلي لمنع خلط التكلفة.
+            </div>
+          )}
+
+          {/* Expired quote explicit override guard */}
+          {selectedCandidate && selectedCandidate.sourceKind === "supplier_quote" && selectedCandidate.quoteStatus === "expired" && (
+            <div className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive">
+              <label className="flex items-start gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={allowExpiredOverride}
+                  onChange={(e) => setAllowExpiredOverride(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>أقر بأن هذا العرض <strong>منتهي الصلاحية</strong> وأستخدمه كمرجع تاريخي فقط (سيُسجّل بحالة <code>reference_only</code> ولن يُحتسب كمطابق معتمد).</span>
+              </label>
+              {allowExpiredOverride && (
+                <Input
+                  value={expiredOverrideReason}
+                  onChange={(e) => setExpiredOverrideReason(e.target.value)}
+                  placeholder="مبرر الاستخدام الموثق (إلزامي)..."
+                  className="h-7 bg-background text-[11px] text-foreground"
+                />
+              )}
+            </div>
+          )}
+
           {/* Source Toggle & Filters */}
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-md border border-border p-0.5 text-xs">
