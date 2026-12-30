@@ -56,6 +56,13 @@ import { cn } from "@/lib/utils";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   useActiveCompanyId,
   useActiveProjectId,
   setActiveProjectId,
@@ -525,7 +532,32 @@ function AppShellInner({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const searchStr = useRouterState({ select: (s) => s.location.searchStr || "" });
   const [email, setEmail] = useState<string>("");
-  const { t, direction } = useLanguage();
+  const { t, direction: langDirection } = useLanguage();
+  const [dirOverride, setDirOverride] = useState<"auto" | "rtl" | "ltr">("auto");
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("taqdiri_dir_override_v1");
+      if (saved === "rtl" || saved === "ltr" || saved === "auto") {
+        setDirOverride(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const direction: "rtl" | "ltr" = dirOverride === "auto" ? langDirection : dirOverride;
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dir = direction;
+    }
+  }, [direction]);
+  const handleDirOverrideChange = (next: "auto" | "rtl" | "ltr") => {
+    setDirOverride(next);
+    try {
+      window.localStorage.setItem("taqdiri_dir_override_v1", next);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const { theme, toggleTheme } = useTheme();
   const localDevelopment = isLocalDevelopment();
   const actions = useWorkspaceActions();
@@ -1363,6 +1395,20 @@ function AppShellInner({ children }: { children: ReactNode }) {
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               <span className="hidden sm:inline">{theme === "dark" ? "فاتح" : "داكن"}</span>
             </Button>
+            <Select value={dirOverride} onValueChange={(v) => handleDirOverrideChange(v as "auto" | "rtl" | "ltr")}>
+              <SelectTrigger
+                className="h-8 w-[108px] text-[11px] bg-background"
+                title="اتجاه العرض العام للمنصة"
+                aria-label="اتجاه العرض العام للمنصة"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">تلقائي</SelectItem>
+                <SelectItem value="rtl">عربي RTL</SelectItem>
+                <SelectItem value="ltr">LTR English</SelectItem>
+              </SelectContent>
+            </Select>
             <LanguageSwitcher />
           </div>
         </header>
