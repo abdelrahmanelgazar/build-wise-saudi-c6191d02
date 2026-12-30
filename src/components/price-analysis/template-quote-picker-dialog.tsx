@@ -29,6 +29,7 @@ export interface PickedQuoteForTemplate {
   resourceType: string;
   descriptionAr: string;
   unit: string;
+  quantity: number;
   unitPrice: number;
   expiredOverrideReason?: string;
 }
@@ -53,6 +54,8 @@ export function TemplateQuotePickerDialog({
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [allowExpired, setAllowExpired] = useState(false);
   const [expiredReason, setExpiredReason] = useState("");
+  const [customUnit, setCustomUnit] = useState("");
+  const [customQty, setCustomQty] = useState<number>(1);
 
   const { data: quotes = [], isLoading: loadingQ } = useQuery({
     queryKey: ["template_picker_quotes"],
@@ -149,13 +152,16 @@ export function TemplateQuotePickerDialog({
       quoteStatus: selectedRow.q.status,
       resourceType: selectedRow.it.resource_type,
       descriptionAr: `${selectedRow.it.specification} (${selectedRow.q.supplier_name})`,
-      unit: selectedRow.it.pricing_unit || "وحدة",
+      unit: customUnit.trim() || selectedRow.it.pricing_unit || "وحدة",
+      quantity: Number.isFinite(customQty) && customQty > 0 ? customQty : 1,
       unitPrice: Number(selectedRow.it.unit_price ?? 0),
       ...(isExpired ? { expiredOverrideReason: expiredReason.trim() } : {}),
     });
     setSelectedKey(null);
     setAllowExpired(false);
     setExpiredReason("");
+    setCustomUnit("");
+    setCustomQty(1);
     onOpenChange(false);
   }
 
@@ -255,6 +261,8 @@ export function TemplateQuotePickerDialog({
                         key={it.id}
                         onClick={() => {
                           setSelectedKey(it.id);
+                          setCustomUnit(it.pricing_unit || "وحدة");
+                          setCustomQty(1);
                           setAllowExpired(false);
                           setExpiredReason("");
                         }}
@@ -286,6 +294,34 @@ export function TemplateQuotePickerDialog({
             </table>
           )}
         </div>
+
+        {selectedRow && (
+          <div className="flex flex-wrap items-center gap-3 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+            <span className="font-semibold text-primary">تعديل الكمية والوحدة قبل الاستيراد:</span>
+            <label className="flex items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">وحدة القياس:</span>
+              <Input
+                value={customUnit}
+                onChange={(e) => setCustomUnit(e.target.value)}
+                className="h-7 w-24 bg-background text-center text-xs"
+              />
+            </label>
+            <label className="flex items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">الكمية (لكل 1 وحدة بند):</span>
+              <Input
+                type="number"
+                step="any"
+                min="0"
+                value={customQty}
+                onChange={(e) => setCustomQty(Number(e.target.value) || 0)}
+                className="h-7 w-24 bg-background text-center text-xs font-mono"
+              />
+            </label>
+            <span className="text-[11px] text-muted-foreground">
+              السعر المستورد: <strong className="text-foreground">{fmtSAR(selectedRow.it.unit_price)}</strong> / {selectedRow.it.pricing_unit}
+            </span>
+          </div>
+        )}
 
         <DialogFooter className="gap-2">
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>

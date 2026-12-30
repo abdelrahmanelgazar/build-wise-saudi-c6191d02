@@ -114,6 +114,9 @@ function LibraryTemplateEditorPage() {
     label: string;
     resourceType: string;
   } | null>(null);
+  const [displayScope, setDisplayScope] = useState<"per_unit" | "boq_total">("per_unit");
+  const [boqSampleQty, setBoqSampleQty] = useState<number>(100);
+  const scopeMultiplier = displayScope === "boq_total" ? (boqSampleQty > 0 ? boqSampleQty : 1) : 1;
   const rowRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Ordered resource row index (1-based, excluding category headers per §5.1)
@@ -552,6 +555,48 @@ function LibraryTemplateEditorPage() {
               }}
             />
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border/50 bg-muted/20 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground text-[11px]">أساس عرض التحليل:</span>
+              <Button
+                type="button"
+                size="sm"
+                variant={displayScope === "per_unit" ? "default" : "outline"}
+                className="h-6 px-2.5 text-[11px]"
+                onClick={() => setDisplayScope("per_unit")}
+              >
+                لكل وحدة واحدة (1 {draft.unit || "وحدة"})
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={displayScope === "boq_total" ? "default" : "outline"}
+                className="h-6 px-2.5 text-[11px]"
+                onClick={() => setDisplayScope("boq_total")}
+              >
+                إجمالي كمية المقايسة
+              </Button>
+              {displayScope === "boq_total" && (
+                <label className="flex items-center gap-1 ms-1 text-[11px]">
+                  <span className="text-muted-foreground">كمية المقايسة:</span>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={boqSampleQty}
+                    onChange={(e) => setBoqSampleQty(Number(e.target.value) || 0)}
+                    className="h-6 w-20 bg-background text-center text-[11px] font-mono"
+                  />
+                  <span className="text-muted-foreground">{draft.unit || "وحدة"}</span>
+                </label>
+              )}
+            </div>
+            <div className="text-[11px] text-muted-foreground">
+              {displayScope === "boq_total"
+                ? `يُعرض الإجمالي مضروبًا في ${scopeMultiplier} (ويُحفظ النموذج أساسًا لكل 1 وحدة)`
+                : "تحليل السعر الأساسي محفوظ لكل 1 وحدة"}
+            </div>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead className="bg-muted/50 border-b border-border sticky top-0">
@@ -704,6 +749,11 @@ function LibraryTemplateEditorPage() {
                                   }
                                   onError={(msg) => toast.error(msg)}
                                 />
+                                {displayScope === "boq_total" && (
+                                  <div className="mt-0.5 text-center text-[10px] font-mono text-primary">
+                                    الإجمالي: {fmtNumber(Number(line.quantity ?? 0) * scopeMultiplier)} {line.unit}
+                                  </div>
+                                )}
                               </td>
                               <td className="p-1.5">
                                 <FormulaInput
@@ -792,7 +842,9 @@ function LibraryTemplateEditorPage() {
                                   onError={(msg) => toast.error(msg)}
                                 />
                               </td>
-                              <td className="p-1.5 text-center font-semibold">{fmtNumber(lineCost)}</td>
+                              <td className="p-1.5 text-center font-semibold">
+                                {fmtNumber(lineCost * scopeMultiplier)}
+                              </td>
                               <td className="p-1.5 text-center">
                                 <div className="inline-flex items-center gap-1">
                                   <Button
@@ -1023,6 +1075,7 @@ function LibraryTemplateEditorPage() {
                     ...x,
                     description_ar: picked.descriptionAr,
                     unit: picked.unit,
+                    quantity: picked.quantity,
                     unit_price: picked.unitPrice,
                     priceSource: {
                       sourceKind: "supplier_quote",
