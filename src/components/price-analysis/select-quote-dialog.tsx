@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { estimationClient } from "@/lib/estimation-client";
 import {
@@ -118,6 +118,12 @@ export function SelectQuoteDialog({
   const [search, setSearch] = useState("");
   const [selectedCandidate, setSelectedCandidate] = useState<CandidateEntry | null>(null);
 
+  useEffect(() => {
+    if (open) {
+      setSelectedType(defaultType);
+    }
+  }, [open, defaultType]);
+
   const { data: projectScope } = useQuery({
     queryKey: ["select_quote_project_scope", projectId],
     enabled: open && !!projectId,
@@ -185,18 +191,14 @@ export function SelectQuoteDialog({
   });
 
   const { data: supplierQuotes = [], isLoading: loadingQuotes } = useQuery({
-    queryKey: ["supplier_quotes_dialog", projectId, effectiveCompanyId ?? "all"],
-    enabled: open && !!projectId,
+    queryKey: ["supplier_quotes_dialog", "all_accessible", projectId ?? "none"],
+    enabled: open,
     queryFn: async () => {
-      let query = estimationClient
+      // RLS strictly enforces workspace/company ownership; allow picking from any accessible quote in the Quote Database.
+      const { data, error } = await estimationClient
         .from("supplier_quotes")
         .select("*")
-        .eq("project_id", projectId!)
         .order("created_at", { ascending: false });
-      if (effectiveCompanyId) {
-        query = query.eq("company_id", effectiveCompanyId);
-      }
-      const { data, error } = await query;
       if (error) return [];
       return (((data as unknown) as Array<SupplierQuote & { archived_at?: string | null }> | null) ?? []).filter(
         (q) => !q.archived_at,

@@ -1621,7 +1621,14 @@ export function PaGrid({
                   {/* 1. Materials Root */}
                   <tr
                     style={{ height: sheetDims.groupHeight }}
-                    className="bg-muted/75 border-y border-border text-foreground"
+                    onDoubleClick={() => {
+                      if (!revisionFrozen) {
+                        setQuoteDialogType("material");
+                        setQuoteDialogOpen(true);
+                      }
+                    }}
+                    title={isEn ? "Double-click to pick from Quote Database" : "انقر مرتين لفتح مكتبة عروض الأسعار واستيراد البند بوحدته"}
+                    className="bg-muted/75 border-y border-border text-foreground cursor-pointer"
                   >
                     <td colSpan={sheetDims.colOrder.length - 1} className="px-3 py-1">
                       <button
