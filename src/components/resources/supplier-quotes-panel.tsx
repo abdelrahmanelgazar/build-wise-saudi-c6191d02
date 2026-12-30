@@ -893,8 +893,8 @@ export function SupplierQuotesPanel({
                               </Badge>
                             </td>
                             <td className="p-2 font-medium">{it.specification}</td>
-                            <td className="p-2 text-center">
-                              <Badge variant="outline" className="text-[10px]">
+                            <td className="p-2 text-center whitespace-nowrap">
+                              <Badge variant="outline" className="text-[10px] whitespace-nowrap">
                                 {it.delivery_scope === "supply_and_install"
                                   ? "توريد وتركيب"
                                   : it.delivery_scope === "install_only"
@@ -906,8 +906,8 @@ export function SupplierQuotesPanel({
                                         : (SCOPE_LABELS_AR[(it.scope_tag as AssemblyScopeTag) ?? "general"] ?? it.scope_tag ?? "عام")}
                               </Badge>
                             </td>
-                            <td className="p-2 text-center">{it.pack_size} {it.pricing_unit}</td>
-                            <td className="p-2 text-center font-bold text-primary">{fmtSAR(it.unit_price)}</td>
+                            <td className="p-2 text-center whitespace-nowrap">{it.pack_size} {it.pricing_unit}</td>
+                            <td className="p-2 text-center font-bold text-primary whitespace-nowrap">{fmtSAR(it.unit_price)}</td>
                             <td className="p-2 text-center">{it.waste_pct}%</td>
                             <td className="p-2 text-center text-muted-foreground">
                               {it.min_order_charge > 0 ? `${fmtSAR(it.min_order_charge)}` : "—"} / {it.shift_hours} س

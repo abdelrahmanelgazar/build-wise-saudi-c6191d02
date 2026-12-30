@@ -444,7 +444,12 @@ function ResourcesPage() {
         }
       />
 
-      <Tabs value={tab} onValueChange={handleCategoryChange} className="space-y-4">
+      <Tabs
+        value={tab}
+        onValueChange={handleCategoryChange}
+        dir={language === "ar" ? "rtl" : "ltr"}
+        className="space-y-4"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
             <div className="flex items-center gap-2 bg-card border border-border rounded-md px-2.5 py-1 w-full sm:w-auto min-w-0">
