@@ -88,6 +88,14 @@ export function SupplierQuotesPanel({
   const [deliveryTerms, setDeliveryTerms] = useState("تسليم موقع المشروع");
   const [workType, setWorkType] = useState("");
   const [workTypeFilter, setWorkTypeFilter] = useState<string>("all");
+  const [viewScope, setViewScope] = useState<"project" | "all">("all");
+  const [colCompanyFilter, setColCompanyFilter] = useState<string>("all");
+  const [colProjectFilter, setColProjectFilter] = useState<string>("all");
+  const [colSupplierFilter, setColSupplierFilter] = useState<string>("");
+  const [colWorkTypeFilter, setColWorkTypeFilter] = useState<string>("all");
+  const [colItemTypeFilter, setColItemTypeFilter] = useState<string>("all");
+  const [colDescFilter, setColDescFilter] = useState<string>("");
+  const [colScopeFilter, setColScopeFilter] = useState<string>("all");
   const [quoteAttachmentFile, setQuoteAttachmentFile] = useState<File | null>(null);
   const [importLines, setImportLines] = useState(true);
   const [extractedDraft, setExtractedDraft] = useState<ExtractedQuoteDraft | null>(null);
@@ -196,17 +204,58 @@ export function SupplierQuotesPanel({
   const [revisedPackPrice, setRevisedPackPrice] = useState<number>(0);
   const [applyToDraftPa, setApplyToDraftPa] = useState<boolean>(true);
 
+  const { data: allCompanies = [] } = useQuery({
+    queryKey: ["supplier_quotes_companies_lookup"],
+    enabled: showRegister,
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("companies")
+        .select("id, name")
+        .order("name", { ascending: true });
+      if (error) return [] as Array<{ id: string; name: string }>;
+      return (data as Array<{ id: string; name: string }>) ?? [];
+    },
+  });
+
+  const { data: allProjects = [] } = useQuery({
+    queryKey: ["supplier_quotes_projects_lookup"],
+    enabled: showRegister,
+    queryFn: async () => {
+      const { data, error } = await estimationClient
+        .from("projects")
+        .select("id, name, company_id")
+        .order("name", { ascending: true });
+      if (error) return [] as Array<{ id: string; name: string; company_id: string | null }>;
+      return (data as Array<{ id: string; name: string; company_id: string | null }>) ?? [];
+    },
+  });
+
+  const companyNameById = useMemo(
+    () => new Map(allCompanies.map((c) => [c.id, c.name])),
+    [allCompanies],
+  );
+  const projectNameById = useMemo(
+    () => new Map(allProjects.map((p) => [p.id, p.name])),
+    [allProjects],
+  );
+
   const { data: quotes = [], isLoading } = useQuery({
-    queryKey: ["supplier_quotes_project", projectId, effectiveCompanyId ?? "all"],
-    enabled: !!projectId && showRegister,
+    queryKey: [
+      "supplier_quotes_project",
+      viewScope === "all" ? "__all__" : projectId,
+      viewScope === "all" ? "__all__" : (effectiveCompanyId ?? "all"),
+    ],
+    enabled: showRegister && (viewScope === "all" || !!projectId),
     queryFn: async () => {
       let query = estimationClient
         .from("supplier_quotes")
         .select("*")
-        .eq("project_id", projectId)
         .order("created_at", { ascending: false });
-      if (effectiveCompanyId) {
-        query = query.eq("company_id", effectiveCompanyId);
+      if (viewScope === "project") {
+        query = query.eq("project_id", projectId);
+        if (effectiveCompanyId) {
+          query = query.eq("company_id", effectiveCompanyId);
+        }
       }
       const { data, error } = await query;
       if (error) throw error;
@@ -217,7 +266,7 @@ export function SupplierQuotesPanel({
   });
 
   const { data: quoteItems = [] } = useQuery({
-    queryKey: ["supplier_quote_items_project", projectId, quotes.map((q) => q.id).join(",")],
+    queryKey: ["supplier_quote_items_project", viewScope === "all" ? "__all__" : projectId, quotes.map((q) => q.id).join(",")],
     enabled: showRegister && quotes.length > 0,
     queryFn: async () => {
       const ids = new Set(quotes.map((q) => q.id));
@@ -226,6 +275,74 @@ export function SupplierQuotesPanel({
       return ((data as SupplierQuoteItem[]) ?? []).filter((it) => ids.has(it.quote_id));
     },
   });
+
+  const flatRows = useMemo(() => {
+    const qMap = new Map(quotes.map((q) => [q.id, q]));
+    return quoteItems
+      .map((it) => {
+        const q = qMap.get(it.quote_id);
+        if (!q) return null;
+        const companyName = (q.company_id && companyNameById.get(q.company_id)) || "—";
+        const projectName = (q.project_id && projectNameById.get(q.project_id)) || "—";
+        const itemTypeLabel = getShortItemTypeLabel({
+          text: it.specification,
+          workType: q.work_type,
+          resourceType: it.resource_type,
+        });
+        const scopeLabel =
+          it.delivery_scope === "supply_and_install"
+            ? "توريد وتركيب"
+            : it.delivery_scope === "install_only"
+              ? "تركيب فقط"
+              : it.scope_tag === "subcontract_package"
+                ? "حزمة مقاول باطن"
+                : it.delivery_scope === "supply_only"
+                  ? "توريد فقط"
+                  : (SCOPE_LABELS_AR[(it.scope_tag as AssemblyScopeTag) ?? "general"] ?? it.scope_tag ?? "عام");
+        return { it, q, companyName, projectName, itemTypeLabel, scopeLabel };
+      })
+      .filter((r): r is NonNullable<typeof r> => r !== null);
+  }, [quotes, quoteItems, companyNameById, projectNameById]);
+
+  const filterOptions = useMemo(() => {
+    const companies = Array.from(new Set(flatRows.map((r) => r.companyName).filter((v) => v !== "—"))).sort();
+    const projects = Array.from(
+      new Set(
+        flatRows
+          .filter((r) => colCompanyFilter === "all" || r.companyName === colCompanyFilter)
+          .map((r) => r.projectName)
+          .filter((v) => v !== "—"),
+      ),
+    ).sort();
+    const workTypes = Array.from(new Set(flatRows.map((r) => (r.q.work_type ?? "").trim()).filter(Boolean))).sort();
+    const itemTypes = Array.from(new Set(flatRows.map((r) => r.itemTypeLabel).filter(Boolean))).sort();
+    const scopes = Array.from(new Set(flatRows.map((r) => r.scopeLabel).filter(Boolean))).sort();
+    return { companies, projects, workTypes, itemTypes, scopes };
+  }, [flatRows, colCompanyFilter]);
+
+  const filteredFlatRows = useMemo(() => {
+    const supNeedle = colSupplierFilter.trim().toLowerCase();
+    const descNeedle = colDescFilter.trim().toLowerCase();
+    return flatRows.filter((r) => {
+      if (colCompanyFilter !== "all" && r.companyName !== colCompanyFilter) return false;
+      if (colProjectFilter !== "all" && r.projectName !== colProjectFilter) return false;
+      if (colWorkTypeFilter !== "all" && (r.q.work_type ?? "").trim() !== colWorkTypeFilter) return false;
+      if (colItemTypeFilter !== "all" && r.itemTypeLabel !== colItemTypeFilter) return false;
+      if (colScopeFilter !== "all" && r.scopeLabel !== colScopeFilter) return false;
+      if (supNeedle && !`${r.q.supplier_name} ${r.q.quote_no ?? ""}`.toLowerCase().includes(supNeedle)) return false;
+      if (descNeedle && !r.it.specification.toLowerCase().includes(descNeedle)) return false;
+      return true;
+    });
+  }, [
+    flatRows,
+    colCompanyFilter,
+    colProjectFilter,
+    colWorkTypeFilter,
+    colItemTypeFilter,
+    colScopeFilter,
+    colSupplierFilter,
+    colDescFilter,
+  ]);
 
   const createQuoteMut = useMutation({
     mutationFn: async () => {
@@ -751,11 +868,211 @@ export function SupplierQuotesPanel({
         </Dialog>
       </div>
 
+      {showRegister && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-muted-foreground me-1">نطاق العرض:</span>
+            <Button
+              type="button"
+              size="sm"
+              variant={viewScope === "all" ? "default" : "outline"}
+              className="h-7 px-2.5 text-[11px]"
+              onClick={() => setViewScope("all")}
+            >
+              كل الشركات والمشاريع ({quotes.length && viewScope === "all" ? `${quotes.length} عروض` : "قاعدة البيانات"})
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={viewScope === "project" ? "default" : "outline"}
+              className="h-7 px-2.5 text-[11px]"
+              onClick={() => setViewScope("project")}
+            >
+              المشروع الحالي فقط
+            </Button>
+          </div>
+          {viewScope === "all" && (
+            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span>النتائج: {filteredFlatRows.length} من {flatRows.length} بند</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => {
+                  setColCompanyFilter("all");
+                  setColProjectFilter("all");
+                  setColSupplierFilter("");
+                  setColWorkTypeFilter("all");
+                  setColItemTypeFilter("all");
+                  setColDescFilter("");
+                  setColScopeFilter("all");
+                }}
+              >
+                مسح الفلاتر
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {showRegister && (isLoading ? (
         <div className="p-8 text-center text-xs text-muted-foreground">جاري تحميل عروض الموردين…</div>
       ) : quotes.length === 0 ? (
         <div className="rounded-lg border border-dashed border-border p-10 text-center text-xs text-muted-foreground">
-          لا توجد عروض موردين مسجلة لهذا المشروع بعد. اضغط «إضافة عرض مورد موثّق» للبدء.
+          لا توجد عروض موردين مسجلة في هذا النطاق بعد. اضغط «إضافة عرض مورد موثّق» للبدء.
+        </div>
+      ) : viewScope === "all" ? (
+        <div className="overflow-x-auto rounded-lg border border-border bg-card">
+          <table className="w-full text-xs">
+            <thead className="bg-muted/40 text-[11px] font-semibold">
+              <tr>
+                <th className="p-2 text-start whitespace-nowrap">الشركة</th>
+                <th className="p-2 text-start whitespace-nowrap">المشروع</th>
+                <th className="p-2 text-start whitespace-nowrap">المورد / رقم العرض</th>
+                <th className="p-2 text-start whitespace-nowrap">نوع الأعمال</th>
+                <th className="p-2 text-start whitespace-nowrap">نوع الصنف</th>
+                <th className="p-2 text-start min-w-[260px]">المواصفة / الوصف</th>
+                <th className="p-2 text-center whitespace-nowrap">النطاق</th>
+                <th className="p-2 text-center whitespace-nowrap">الوحدة</th>
+                <th className="p-2 text-center whitespace-nowrap">سعر الوحدة</th>
+                <th className="p-2 text-center whitespace-nowrap">الحالة</th>
+              </tr>
+              <tr className="bg-muted/20 border-t border-border font-normal">
+                <th className="p-1.5">
+                  <select
+                    value={colCompanyFilter}
+                    onChange={(e) => {
+                      setColCompanyFilter(e.target.value);
+                      setColProjectFilter("all");
+                    }}
+                    className="h-7 w-full min-w-[120px] rounded border border-input bg-background px-1.5 text-[11px]"
+                  >
+                    <option value="all">الكل</option>
+                    {filterOptions.companies.map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                </th>
+                <th className="p-1.5">
+                  <select
+                    value={colProjectFilter}
+                    onChange={(e) => setColProjectFilter(e.target.value)}
+                    className="h-7 w-full min-w-[130px] rounded border border-input bg-background px-1.5 text-[11px]"
+                  >
+                    <option value="all">الكل</option>
+                    {filterOptions.projects.map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                </th>
+                <th className="p-1.5">
+                  <Input
+                    value={colSupplierFilter}
+                    onChange={(e) => setColSupplierFilter(e.target.value)}
+                    placeholder="فلتر المورد..."
+                    className="h-7 min-w-[110px] text-[11px]"
+                  />
+                </th>
+                <th className="p-1.5">
+                  <select
+                    value={colWorkTypeFilter}
+                    onChange={(e) => setColWorkTypeFilter(e.target.value)}
+                    className="h-7 w-full min-w-[120px] rounded border border-input bg-background px-1.5 text-[11px]"
+                  >
+                    <option value="all">الكل</option>
+                    {filterOptions.workTypes.map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                </th>
+                <th className="p-1.5">
+                  <select
+                    value={colItemTypeFilter}
+                    onChange={(e) => setColItemTypeFilter(e.target.value)}
+                    className="h-7 w-full min-w-[100px] rounded border border-input bg-background px-1.5 text-[11px]"
+                  >
+                    <option value="all">الكل</option>
+                    {filterOptions.itemTypes.map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                </th>
+                <th className="p-1.5">
+                  <Input
+                    value={colDescFilter}
+                    onChange={(e) => setColDescFilter(e.target.value)}
+                    placeholder="ابحث داخل الوصف..."
+                    className="h-7 min-w-[180px] text-[11px]"
+                  />
+                </th>
+                <th className="p-1.5">
+                  <select
+                    value={colScopeFilter}
+                    onChange={(e) => setColScopeFilter(e.target.value)}
+                    className="h-7 w-full min-w-[95px] rounded border border-input bg-background px-1.5 text-[11px]"
+                  >
+                    <option value="all">الكل</option>
+                    {filterOptions.scopes.map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                </th>
+                <th className="p-1.5" colSpan={3} />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {filteredFlatRows.length === 0 ? (
+                <tr>
+                  <td colSpan={10} className="p-8 text-center text-muted-foreground">
+                    لا توجد بنود مطابقة للفلاتر المختارة.
+                  </td>
+                </tr>
+              ) : (
+                filteredFlatRows.map(({ it, q, companyName, projectName, itemTypeLabel, scopeLabel }) => (
+                  <tr key={it.id} className="hover:bg-muted/20">
+                    <td className="p-2 whitespace-nowrap font-medium">{companyName}</td>
+                    <td className="p-2 whitespace-nowrap">{projectName}</td>
+                    <td className="p-2 whitespace-nowrap">
+                      <div className="font-medium">{q.supplier_name}</div>
+                      <div className="text-[10px] font-mono text-muted-foreground">{q.quote_no ?? "—"}</div>
+                    </td>
+                    <td className="p-2 whitespace-nowrap">
+                      {q.work_type ? (
+                        <Badge variant="outline" className="text-[10px] whitespace-nowrap">{q.work_type}</Badge>
+                      ) : "—"}
+                    </td>
+                    <td className="p-2 whitespace-nowrap">
+                      <Badge variant="secondary" className="text-[10px] whitespace-nowrap font-medium">{itemTypeLabel}</Badge>
+                    </td>
+                    <td className="p-2 font-medium">{it.specification}</td>
+                    <td className="p-2 text-center whitespace-nowrap">
+                      <Badge variant="outline" className="text-[10px] whitespace-nowrap">{scopeLabel}</Badge>
+                    </td>
+                    <td className="p-2 text-center whitespace-nowrap">{it.pack_size} {it.pricing_unit}</td>
+                    <td className="p-2 text-center font-bold text-primary whitespace-nowrap">{fmtSAR(it.unit_price)}</td>
+                    <td className="p-2 text-center whitespace-nowrap">
+                      {q.status === "quoted" && (
+                        <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[10px] whitespace-nowrap">
+                          عرض معتمد
+                        </Badge>
+                      )}
+                      {q.status === "reference" && (
+                        <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30 text-[10px] whitespace-nowrap">
+                          مرجعي
+                        </Badge>
+                      )}
+                      {q.status === "expired" && (
+                        <Badge variant="destructive" className="text-[10px] whitespace-nowrap">
+                          منتهي
+                        </Badge>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="space-y-3">
