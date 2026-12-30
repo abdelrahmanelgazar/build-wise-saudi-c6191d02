@@ -533,7 +533,24 @@ function ResourcesPage() {
           companyId={effectiveCompanyId}
           workspaceId={effectiveWorkspaceId}
           resources={resources}
-          showRegister={tab === "supplier_quotes" || tab === "by_project"}
+          showRegister={
+            tab === "supplier_quotes" ||
+            tab === "by_project" ||
+            tab === "material" ||
+            tab === "labor" ||
+            tab === "equipment" ||
+            tab === "subcontractor" ||
+            tab === "general_requirements"
+          }
+          filterResourceType={
+            tab === "material" ||
+            tab === "labor" ||
+            tab === "equipment" ||
+            tab === "subcontractor" ||
+            tab === "general_requirements"
+              ? tab
+              : null
+          }
           attachmentLabel={language === "en" ? "Supplier quotation document (PDF / Excel / image)" : "مرفق مستند عرض المورد (PDF / Excel / صورة)"}
         />
 

@@ -65,6 +65,7 @@ export function SupplierQuotesPanel({
   workspaceId: propWorkspaceId,
   resources,
   showRegister = true,
+  filterResourceType = null,
   attachmentLabel = "مرفق مستند عرض المورد (PDF / Excel / صورة)",
 }: {
   projectId: string;
@@ -72,6 +73,7 @@ export function SupplierQuotesPanel({
   workspaceId?: string | null;
   resources: ResourceRow[];
   showRegister?: boolean;
+  filterResourceType?: string | null;
   attachmentLabel?: string;
 }) {
   const activeCompanyId = useActiveCompanyId();
@@ -311,8 +313,18 @@ export function SupplierQuotesPanel({
                 : q.status;
         return { it, q, companyName, projectName, itemTypeLabel, scopeLabel, statusLabel };
       })
-      .filter((r): r is NonNullable<typeof r> => r !== null);
-  }, [quotes, quoteItems, companyNameById, projectNameById]);
+      .filter((r): r is NonNullable<typeof r> => r !== null)
+      .filter((r) => {
+        if (!filterResourceType) return true;
+        const isGeneralItem =
+          r.itemTypeLabel === "نقل ومبيت" ||
+          r.itemTypeLabel === "تسوير وتجهيز" ||
+          r.it.resource_type === "quality_control";
+        if (filterResourceType === "general_requirements") return isGeneralItem;
+        if (filterResourceType === "subcontractor") return r.it.resource_type === "subcontractor" && !isGeneralItem;
+        return r.it.resource_type === filterResourceType;
+      });
+  }, [quotes, quoteItems, companyNameById, projectNameById, filterResourceType]);
 
   const countOptions = (values: string[]): ExcelFilterOption[] => {
     const map = new Map<string, number>();
