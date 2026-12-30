@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare, Columns3 } from "lucide-react";
+import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare, Columns3, Pencil, Paperclip, ExternalLink, Image as ImageIcon, Upload } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
@@ -36,7 +36,8 @@ import {
   type QuoteStatus,
 } from "@/lib/csi-assemblies-engine";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
-import { uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
+import { readLocalArtifactBytes, uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
+import { supabase } from "@/integrations/supabase/client";
 import {
   detectAndRedactBankAccount,
   extractQuoteDraftFromFile,
@@ -49,6 +50,7 @@ import {
   inspectLegacyQuoteAttachment,
   readRolloutFeatureGates,
   saveUnifiedResourceAndQuote,
+  uploadAndRegisterQuoteDocument,
   type ResourceType,
 } from "@/lib/quote-document-service";
 import { translateQuoteLinesServer } from "@/lib/ai-estimation-fn";
@@ -319,6 +321,68 @@ export function SupplierQuotesPanel({
   const [reviseTarget, setReviseTarget] = useState<{ quote: SupplierQuote; item: SupplierQuoteItem } | null>(null);
   const [revisedPackPrice, setRevisedPackPrice] = useState<number>(0);
   const [applyToDraftPa, setApplyToDraftPa] = useState<boolean>(true);
+
+  // Edit existing quote header state
+  const [editingQuote, setEditingQuote] = useState<SupplierQuote | null>(null);
+  const [editSupplierName, setEditSupplierName] = useState("");
+  const [editQuoteNo, setEditQuoteNo] = useState("");
+  const [editWorkType, setEditWorkType] = useState("");
+  const [editCity, setEditCity] = useState("");
+  const [editQuoteDate, setEditQuoteDate] = useState("");
+  const [editValidityDate, setEditValidityDate] = useState("");
+  const [editStatus, setEditStatus] = useState<QuoteStatus>("quoted");
+  const [editDeliveryTerms, setEditDeliveryTerms] = useState("");
+  const [editTransportIncluded, setEditTransportIncluded] = useState(false);
+  const [editVatIncluded, setEditVatIncluded] = useState(false);
+
+  // Edit existing quote item state
+  const [editingItem, setEditingItem] = useState<{ quote: SupplierQuote; item: SupplierQuoteItem } | null>(null);
+  const [editItemSpec, setEditItemSpec] = useState("");
+  const [editItemScopeTag, setEditItemScopeTag] = useState("");
+  const [editItemResourceType, setEditItemResourceType] = useState<ResourceType>("material");
+  const [editItemDeliveryScope, setEditItemDeliveryScope] = useState<"supply_only" | "install_only" | "supply_and_install">("supply_only");
+  const [editItemUnit, setEditItemUnit] = useState("");
+  const [editItemPrice, setEditItemPrice] = useState<number>(0);
+  const [editItemWaste, setEditItemWaste] = useState<number>(0);
+  const [editItemMinCharge, setEditItemMinCharge] = useState<number>(0);
+  const [editItemShiftHours, setEditItemShiftHours] = useState<number>(8);
+  const [editItemTerms, setEditItemTerms] = useState("");
+
+  // Attachments / Images viewer & uploader state
+  const [attachmentsQuote, setAttachmentsQuote] = useState<SupplierQuote | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ url: string; name: string; mime: string } | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+
+  function openEditQuoteModal(q: SupplierQuote) {
+    setEditingQuote(q);
+    setEditSupplierName(q.supplier_name ?? "");
+    setEditQuoteNo(q.quote_no ?? "");
+    setEditWorkType(q.work_type ?? "");
+    setEditCity(q.city ?? "");
+    setEditQuoteDate(q.quote_date ?? "");
+    setEditValidityDate(q.validity_date ?? "");
+    setEditStatus((q.status as QuoteStatus) || "quoted");
+    setEditDeliveryTerms(q.delivery_terms ?? "");
+    setEditTransportIncluded(Boolean(q.transport_included));
+    setEditVatIncluded(Boolean(q.vat_included));
+  }
+
+  function openEditItemModal(q: SupplierQuote, it: SupplierQuoteItem) {
+    setEditingItem({ quote: q, item: it });
+    setEditItemSpec(it.specification ?? "");
+    setEditItemScopeTag(it.scope_tag ?? "");
+    setEditItemResourceType((it.resource_type as ResourceType) || "material");
+    const ds = it.delivery_scope;
+    setEditItemDeliveryScope(
+      ds === "install_only" || ds === "supply_and_install" ? ds : "supply_only",
+    );
+    setEditItemUnit(it.pricing_unit ?? "");
+    setEditItemPrice(Number(it.unit_price) || 0);
+    setEditItemWaste(Number(it.waste_pct) || 0);
+    setEditItemMinCharge(Number(it.min_order_charge) || 0);
+    setEditItemShiftHours(Number(it.shift_hours) || 8);
+    setEditItemTerms(it.terms ?? "");
+  }
 
   const { data: allCompanies = [] } = useQuery({
     queryKey: ["supplier_quotes_companies_lookup"],
@@ -643,6 +707,156 @@ export function SupplierQuotesPanel({
     },
     onError: (e: Error) => toast.error(e.message),
   });
+
+  const updateQuoteHeaderMut = useMutation({
+    mutationFn: async () => {
+      if (!editingQuote) return;
+      if (!editSupplierName.trim()) throw new Error("يرجى إدخال اسم المورد");
+      const { error } = await estimationClient
+        .from("supplier_quotes")
+        .update({
+          supplier_name: editSupplierName.trim(),
+          quote_no: editQuoteNo.trim() || null,
+          work_type: editWorkType.trim() || null,
+          city: editCity.trim() || null,
+          quote_date: editQuoteDate || null,
+          validity_date: editValidityDate || null,
+          status: editStatus,
+          delivery_terms: editDeliveryTerms.trim() || null,
+          transport_included: editTransportIncluded,
+          vat_included: editVatIncluded,
+        })
+        .eq("id", editingQuote.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("تم حفظ تعديلات عرض السعر");
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog", projectId] });
+      setEditingQuote(null);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const updateQuoteItemMut = useMutation({
+    mutationFn: async () => {
+      if (!editingItem) return;
+      if (!editItemSpec.trim()) throw new Error("يرجى إدخال المواصفة");
+      const unitPrice = Number(editItemPrice) || 0;
+      const packSizeNow = Number(editingItem.item.pack_size) > 0 ? Number(editingItem.item.pack_size) : 1;
+      const { error } = await estimationClient
+        .from("supplier_quote_items")
+        .update({
+          specification: editItemSpec.trim(),
+          scope_tag: editItemScopeTag.trim() || null,
+          resource_type: editItemResourceType,
+          delivery_scope: editItemDeliveryScope,
+          pricing_unit: editItemUnit.trim() || editingItem.item.pricing_unit,
+          base_unit: editItemUnit.trim() || editingItem.item.base_unit,
+          unit_price: unitPrice,
+          pack_price: unitPrice * packSizeNow,
+          waste_pct: Number(editItemWaste) || 0,
+          min_order_charge: Number(editItemMinCharge) || 0,
+          shift_hours: Number(editItemShiftHours) || 8,
+          terms: editItemTerms.trim() || null,
+        })
+        .eq("id", editingItem.item.id);
+      if (error) throw error;
+    },
+    onSuccess: () => {
+      toast.success("تم تحديث بند عرض السعر");
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_dialog"] });
+      setEditingItem(null);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
+
+  const { data: attachedDocs = [], isLoading: loadingAttachedDocs } = useQuery({
+    queryKey: ["supplier_quote_docs", attachmentsQuote?.id],
+    enabled: !!attachmentsQuote,
+    queryFn: async () => {
+      if (!attachmentsQuote) return [];
+      const { data, error } = await estimationClient
+        .from("supplier_quote_documents")
+        .select("id, original_file_name, mime_type, object_key, file_sha256, file_role, upload_status, created_at")
+        .eq("quote_id", attachmentsQuote.id)
+        .order("created_at", { ascending: false });
+      if (error) return [];
+      return (data as Array<{
+        id: string;
+        original_file_name: string;
+        mime_type: string | null;
+        object_key: string;
+        file_sha256: string;
+        file_role: string;
+        upload_status: string;
+        created_at: string;
+      }>) ?? [];
+    },
+  });
+
+  async function handlePreviewAttachedDoc(doc: {
+    object_key: string;
+    original_file_name: string;
+    mime_type: string | null;
+  }) {
+    const mime = doc.mime_type || "application/octet-stream";
+    try {
+      if (doc.object_key.startsWith("local://")) {
+        const local = readLocalArtifactBytes(doc.object_key);
+        if (!local) {
+          toast.error("الملف المحلي غير متوفر في هذه الجلسة.");
+          return;
+        }
+        const copy = new Uint8Array(local.bytes.byteLength);
+        copy.set(local.bytes);
+        const blob = new Blob([copy], { type: mime });
+        const url = URL.createObjectURL(blob);
+        setPreviewDoc({ url, name: doc.original_file_name, mime });
+        return;
+      }
+      const { data, error } = await supabase.storage
+        .from("tender-documents")
+        .createSignedUrl(doc.object_key, 300);
+      if (error || !data?.signedUrl) {
+        toast.error(error?.message || "تعذر إنشاء رابط معاينة للمرفق.");
+        return;
+      }
+      setPreviewDoc({ url: data.signedUrl, name: doc.original_file_name, mime });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "تعذر فتح المرفق");
+    }
+  }
+
+  async function handleUploadDocToExistingQuote(file: File | null) {
+    if (!file || !attachmentsQuote) return;
+    setUploadingAttachment(true);
+    try {
+      const ctx = await resolveActiveWorkspaceContext();
+      const wsId = propWorkspaceId || attachmentsQuote.workspace_id || ctx.workspaceId;
+      const projId = attachmentsQuote.project_id || projectId;
+      const { data: userRes } = await supabase.auth.getUser();
+      const uid = userRes.user?.id;
+      if (!uid) {
+        throw new Error("يرجى تسجيل الدخول لرفع المرفقات.");
+      }
+      await uploadAndRegisterQuoteDocument({
+        workspaceId: wsId,
+        projectId: projId,
+        quoteId: attachmentsQuote.id,
+        userId: uid,
+        file,
+        fileRole: file.type.startsWith("image/") ? "supporting_evidence" : "primary_quote",
+      });
+      toast.success(`تم إرفاق الملف: ${file.name}`);
+      qc.invalidateQueries({ queryKey: ["supplier_quote_docs", attachmentsQuote.id] });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "تعذر رفع المرفق");
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
 
   const deleteQuoteMut = useMutation({
     mutationFn: async (id: string) => {
@@ -1499,6 +1713,25 @@ export function SupplierQuotesPanel({
                         <SelectItem value="expired">منتهي</SelectItem>
                       </SelectContent>
                     </Select>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px] gap-1"
+                      onClick={() => {
+                        setAttachmentsQuote(q);
+                        setPreviewDoc(null);
+                      }}
+                    >
+                      <Paperclip className="h-3 w-3" /> المرفقات
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px] gap-1"
+                      onClick={() => openEditQuoteModal(q)}
+                    >
+                      <Pencil className="h-3 w-3" /> تعديل
+                    </Button>
                     <Button size="sm" variant="outline" className="h-7 text-[11px] gap-1" onClick={() => setAddItemForQuoteId(q.id)}>
                       <Plus className="h-3 w-3" /> سطر عرض
                     </Button>
@@ -1564,19 +1797,30 @@ export function SupplierQuotesPanel({
                             <td className="p-2 text-center text-muted-foreground">
                               {it.min_order_charge > 0 ? `${fmtSAR(it.min_order_charge)}` : "—"} / {it.shift_hours} س
                             </td>
-                            <td className="p-2 text-center">
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 text-[10px] gap-1 text-primary"
-                                onClick={() => {
-                                  setReviseTarget({ quote: q, item: it });
-                                  setRevisedPackPrice(Number(it.pack_price) > 0 ? Number(it.pack_price) : Number(it.unit_price));
-                                }}
-                              >
-                                <GitCompare className="h-3 w-3" />
-                                مراجعة وأثر
-                              </Button>
+                            <td className="p-2 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  size="icon"
+                                  variant="ghost"
+                                  className="h-6 w-6 text-muted-foreground hover:text-primary"
+                                  title="تعديل البند"
+                                  onClick={() => openEditItemModal(q, it)}
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-6 text-[10px] gap-1 text-primary"
+                                  onClick={() => {
+                                    setReviseTarget({ quote: q, item: it });
+                                    setRevisedPackPrice(Number(it.pack_price) > 0 ? Number(it.pack_price) : Number(it.unit_price));
+                                  }}
+                                >
+                                  <GitCompare className="h-3 w-3" />
+                                  مراجعة وأثر
+                                </Button>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1738,6 +1982,262 @@ export function SupplierQuotesPanel({
             <Button size="sm" disabled={createRevisionMut.isPending} onClick={() => createRevisionMut.mutate()}>
               {createRevisionMut.isPending ? "جاري الإصدار…" : "إصدار النسخة الجديدة"}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Existing Quote Header Modal */}
+      <Dialog open={!!editingQuote} onOpenChange={(o) => { if (!o) setEditingQuote(null); }}>
+        <DialogContent dir="rtl" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Pencil className="h-4 w-4 text-primary" />
+              تعديل بيانات عرض السعر
+            </DialogTitle>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3 text-xs py-2">
+            <div className="col-span-2">
+              <Label>اسم المورد</Label>
+              <Input value={editSupplierName} onChange={(e) => setEditSupplierName(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>رقم العرض</Label>
+              <Input value={editQuoteNo} onChange={(e) => setEditQuoteNo(e.target.value)} className="mt-1 h-8 text-xs font-mono" />
+            </div>
+            <div>
+              <Label>المدينة</Label>
+              <Input value={editCity} onChange={(e) => setEditCity(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div className="col-span-2">
+              <Label>نوع الأعمال</Label>
+              <Input value={editWorkType} onChange={(e) => setEditWorkType(e.target.value)} className="mt-1 h-8 text-xs" placeholder="مثال: قواطع وأبواب فينوليك HPL" />
+            </div>
+            <div>
+              <Label>تاريخ العرض</Label>
+              <Input type="date" value={editQuoteDate} onChange={(e) => setEditQuoteDate(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>تاريخ انتهاء الصلاحية</Label>
+              <Input type="date" value={editValidityDate} onChange={(e) => setEditValidityDate(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div className="col-span-2">
+              <Label>حالة العرض</Label>
+              <Select value={editStatus} onValueChange={(v) => setEditStatus(v as QuoteStatus)}>
+                <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="quoted">عرض معتمد</SelectItem>
+                  <SelectItem value="reference">مرجعي</SelectItem>
+                  <SelectItem value="expired">منتهي الصلاحية</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-2">
+              <Label>الشروط والملاحظات</Label>
+              <Input value={editDeliveryTerms} onChange={(e) => setEditDeliveryTerms(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox checked={editTransportIncluded} onCheckedChange={(c) => setEditTransportIncluded(Boolean(c))} />
+              <span>شامل النقل</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox checked={editVatIncluded} onCheckedChange={(c) => setEditVatIncluded(Boolean(c))} />
+              <span>شامل ضريبة القيمة المضافة</span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setEditingQuote(null)}>إلغاء</Button>
+            <Button size="sm" disabled={updateQuoteHeaderMut.isPending} onClick={() => updateQuoteHeaderMut.mutate()}>
+              {updateQuoteHeaderMut.isPending ? "جاري الحفظ…" : "حفظ التعديلات"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Existing Quote Item Modal */}
+      <Dialog open={!!editingItem} onOpenChange={(o) => { if (!o) setEditingItem(null); }}>
+        <DialogContent dir="rtl" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Pencil className="h-4 w-4 text-primary" />
+              تعديل بند عرض السعر
+            </DialogTitle>
+          </DialogHeader>
+          <div className="grid grid-cols-2 gap-3 text-xs py-2">
+            <div className="col-span-2">
+              <Label>المواصفة / الوصف</Label>
+              <Input value={editItemSpec} onChange={(e) => setEditItemSpec(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>التصنيف / نوع المورد</Label>
+              <Select value={editItemResourceType} onValueChange={(v) => setEditItemResourceType(v as ResourceType)}>
+                <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="material">مواد</SelectItem>
+                  <SelectItem value="labor">عمالة</SelectItem>
+                  <SelectItem value="equipment">معدات</SelectItem>
+                  <SelectItem value="subcontractor">مقاول باطن</SelectItem>
+                  <SelectItem value="general_requirements">متطلبات عامة</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>نطاق التوريد والتركيب</Label>
+              <Select value={editItemDeliveryScope} onValueChange={(v) => setEditItemDeliveryScope(v as "supply_only" | "install_only" | "supply_and_install")}>
+                <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="supply_only">توريد فقط</SelectItem>
+                  <SelectItem value="install_only">تركيب فقط</SelectItem>
+                  <SelectItem value="supply_and_install">توريد وتركيب</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label>وحدة القياس</Label>
+              <Input value={editItemUnit} onChange={(e) => setEditItemUnit(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>سعر الوحدة (ر.س)</Label>
+              <Input type="number" step="0.01" value={editItemPrice} onChange={(e) => setEditItemPrice(Number(e.target.value) || 0)} className="mt-1 h-8 text-xs font-mono" />
+            </div>
+            <div>
+              <Label>وسم النطاق (اختياري)</Label>
+              <Input value={editItemScopeTag} onChange={(e) => setEditItemScopeTag(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>الهالك %</Label>
+              <Input type="number" step="0.5" value={editItemWaste} onChange={(e) => setEditItemWaste(Number(e.target.value) || 0)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>الحد الأدنى للطلب (ر.س)</Label>
+              <Input type="number" step="1" value={editItemMinCharge} onChange={(e) => setEditItemMinCharge(Number(e.target.value) || 0)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div>
+              <Label>ساعات الوردية</Label>
+              <Input type="number" step="1" value={editItemShiftHours} onChange={(e) => setEditItemShiftHours(Number(e.target.value) || 8)} className="mt-1 h-8 text-xs" />
+            </div>
+            <div className="col-span-2">
+              <Label>ملاحظات البند</Label>
+              <Input value={editItemTerms} onChange={(e) => setEditItemTerms(e.target.value)} className="mt-1 h-8 text-xs" />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setEditingItem(null)}>إلغاء</Button>
+            <Button size="sm" disabled={updateQuoteItemMut.isPending} onClick={() => updateQuoteItemMut.mutate()}>
+              {updateQuoteItemMut.isPending ? "جاري الحفظ…" : "حفظ البند"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Attachments & Images Viewer / Uploader Modal */}
+      <Dialog open={!!attachmentsQuote} onOpenChange={(o) => { if (!o) { setAttachmentsQuote(null); setPreviewDoc(null); } }}>
+        <DialogContent dir="rtl" className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Paperclip className="h-4 w-4 text-primary" />
+              المرفقات والصور — {attachmentsQuote?.supplier_name}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 text-xs py-2">
+            <div className="rounded-md border border-dashed p-3 bg-muted/20 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">إرفاق صورة أو PDF أو Excel لهذا العرض</div>
+                <div className="text-[11px] text-muted-foreground">
+                  يدعم صور PNG / JPG / WEBP وملفات PDF وExcel مع التحقق من البصمة الرقمية SHA-256.
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-1.5 rounded-md border bg-primary text-primary-foreground px-3 py-1.5 text-xs font-medium cursor-pointer hover:opacity-90">
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingAttachment ? "جاري الرفع…" : "اختيار ملف / صورة"}
+                <input
+                  type="file"
+                  accept="image/*,.pdf,.xlsx,.xls,.csv,.docx"
+                  className="sr-only"
+                  disabled={uploadingAttachment}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    void handleUploadDocToExistingQuote(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+            </div>
+
+            {loadingAttachedDocs ? (
+              <div className="text-center text-muted-foreground py-4">جاري تحميل المرفقات…</div>
+            ) : attachedDocs.length === 0 ? (
+              <div className="rounded border p-4 text-center text-muted-foreground">
+                لا توجد صور أو ملفات مرفوعة لهذا العرض بعد. يمكنك رفع أصل العرض أو صوره من الزر أعلاه.
+                {attachmentsQuote?.source_sha256 && (
+                  <div className="mt-2 font-mono text-[10px]">
+                    SHA-256 المسجّل: {attachmentsQuote.source_sha256.slice(0, 16)}…
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y rounded border">
+                {attachedDocs.map((doc) => {
+                  const isImg = (doc.mime_type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(doc.original_file_name);
+                  return (
+                    <div key={doc.id} className="p-2.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isImg ? (
+                          <ImageIcon className="h-4 w-4 text-primary shrink-0" />
+                        ) : (
+                          <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{doc.original_file_name}</div>
+                          <div className="text-[10px] text-muted-foreground font-mono">
+                            {doc.file_sha256.slice(0, 12)}… · {doc.upload_status}
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] gap-1 shrink-0"
+                        onClick={() => void handlePreviewAttachedDoc(doc)}
+                      >
+                        <ExternalLink className="h-3 w-3" /> معاينة
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {previewDoc && (
+              <div className="rounded border p-2 bg-muted/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium truncate">{previewDoc.name}</span>
+                  <a
+                    href={previewDoc.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline shrink-0"
+                  >
+                    <ExternalLink className="h-3 w-3" /> فتح في تبويب جديد
+                  </a>
+                </div>
+                {previewDoc.mime.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(previewDoc.name) ? (
+                  <img
+                    src={previewDoc.url}
+                    alt={previewDoc.name}
+                    className="max-h-[420px] w-full object-contain rounded border bg-background"
+                  />
+                ) : (
+                  <iframe
+                    src={previewDoc.url}
+                    title={previewDoc.name}
+                    className="w-full h-[420px] rounded border bg-background"
+                  />
+                )}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => { setAttachmentsQuote(null); setPreviewDoc(null); }}>إغلاق</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
