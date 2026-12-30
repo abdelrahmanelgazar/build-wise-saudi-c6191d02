@@ -1752,6 +1752,10 @@ export function PaGrid({
                         onDeleteRow={(id) => deleteMut.mutate(id)}
                         onOpenDetail={openRowDetail}
                         onQuickAdd={() => addMut.mutate({ type: "material", materialCategory: "accessory" })}
+                        onOpenQuotePicker={() => {
+                          setQuoteDialogType("material");
+                          setQuoteDialogOpen(true);
+                        }}
                         onStartRowResize={(e) => startRowHeightResize("row", e)}
                         onKeyRowResize={(e) => handleRowResizeKey("row", e)}
                       />
@@ -1835,6 +1839,10 @@ export function PaGrid({
                       onDeleteRow={(id) => deleteMut.mutate(id)}
                       onOpenDetail={openRowDetail}
                       onQuickAdd={() => addMut.mutate(grp.addOpts)}
+                      onOpenQuotePicker={() => {
+                        setQuoteDialogType(grp.addOpts.type);
+                        setQuoteDialogOpen(true);
+                      }}
                       onStartRowResize={(e) => startRowHeightResize("row", e)}
                       onKeyRowResize={(e) => handleRowResizeKey("row", e)}
                     />
@@ -2151,6 +2159,7 @@ function GroupRowsFragment({
   onDeleteRow,
   onOpenDetail,
   onQuickAdd,
+  onOpenQuotePicker,
   onStartRowResize,
   onKeyRowResize,
 }: {
@@ -2182,6 +2191,7 @@ function GroupRowsFragment({
   onDeleteRow: (id: string) => void;
   onOpenDetail: (row: PaItem) => void;
   onQuickAdd: () => void;
+  onOpenQuotePicker?: () => void;
   onStartRowResize: (e: React.MouseEvent) => void;
   onKeyRowResize: (e: React.KeyboardEvent) => void;
 }) {
@@ -2189,7 +2199,11 @@ function GroupRowsFragment({
     <>
       <tr
         style={{ height: groupHeight }}
-        className={cn("border-y border-border/70", isSubGroup ? "bg-muted/40" : "bg-muted/60")}
+        onDoubleClick={() => {
+          if (!isFrozen && onOpenQuotePicker) onOpenQuotePicker();
+        }}
+        title={isEn ? "Double-click to pick from Quote Database" : "انقر مرتين لفتح مكتبة عروض الأسعار واستيراد البند بوحدته"}
+        className={cn("border-y border-border/70 cursor-pointer", isSubGroup ? "bg-muted/40" : "bg-muted/60")}
       >
         <td colSpan={colOrder.length - 1} className={cn("py-1", isSubGroup ? "ps-7 pe-3" : "px-3")}>
           <button
