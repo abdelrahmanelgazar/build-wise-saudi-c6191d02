@@ -2352,6 +2352,20 @@ function GroupRowsFragment({
                         onCommit={(val) => onUpdateRow(row.id, { description_ar: val || "—" })}
                         className="font-medium text-foreground flex-1"
                       />
+                      {!isFrozen && onOpenQuotePicker && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenQuotePicker();
+                          }}
+                          title={isEn ? "Pick from Quote Database (keeps unit & price)" : "استدعاء من مكتبة عروض الأسعار (بالسعر والوحدة)"}
+                          aria-label={isEn ? "Pick from Quote Database" : "استدعاء من مكتبة عروض الأسعار"}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors"
+                        >
+                          <ShoppingBag className="h-3 w-3" />
+                        </button>
+                      )}
                       {formulaExpr && (
                         <Badge
                           variant="outline"
