@@ -1631,23 +1631,48 @@ export function PaGrid({
                     className="bg-muted/75 border-y border-border text-foreground cursor-pointer"
                   >
                     <td colSpan={sheetDims.colOrder.length - 1} className="px-3 py-1">
-                      <button
-                        type="button"
-                        onClick={() => toggleGroup("materials_root")}
-                        aria-expanded={!collapsedGroups.has("materials_root")}
-                        className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
-                      >
-                        {collapsedGroups.has("materials_root") ? (
-                          <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
+                      <div className="flex items-center justify-between gap-2 w-full">
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup("materials_root")}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (!revisionFrozen) {
+                              setQuoteDialogType("material");
+                              setQuoteDialogOpen(true);
+                            }
+                          }}
+                          aria-expanded={!collapsedGroups.has("materials_root")}
+                          className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 text-start"
+                        >
+                          {collapsedGroups.has("materials_root") ? (
+                            <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
+                          )}
+                          <Box className="h-4 w-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
+                          <span>{isEn ? "Materials" : "المواد"}</span>
+                          <span className="text-[11px] font-normal text-muted-foreground">
+                            ({groupedItems.material_primary.length + groupedItems.material_accessory.length}) · {basisNote}
+                          </span>
+                        </button>
+                        {!revisionFrozen && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-6 gap-1 px-2 text-[10px] whitespace-nowrap"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setQuoteDialogType("material");
+                              setQuoteDialogOpen(true);
+                            }}
+                          >
+                            <ShoppingBag className="h-3 w-3" />
+                            <span>{isEn ? "From Quotes" : "من عروض الأسعار"}</span>
+                          </Button>
                         )}
-                        <Box className="h-4 w-4 text-emerald-700 dark:text-emerald-300 shrink-0" />
-                        <span>{isEn ? "Materials" : "المواد"}</span>
-                        <span className="text-[11px] font-normal text-muted-foreground">
-                          ({groupedItems.material_primary.length + groupedItems.material_accessory.length}) · {basisNote}
-                        </span>
-                      </button>
+                      </div>
                     </td>
                     <td className="px-2 py-1 text-center font-mono font-bold text-emerald-700 dark:text-emerald-300">
                       {fmtNumber(allMaterialsTotal, 2)}
@@ -2206,23 +2231,44 @@ function GroupRowsFragment({
         className={cn("border-y border-border/70 cursor-pointer", isSubGroup ? "bg-muted/40" : "bg-muted/60")}
       >
         <td colSpan={colOrder.length - 1} className={cn("py-1", isSubGroup ? "ps-7 pe-3" : "px-3")}>
-          <button
-            type="button"
-            onClick={onToggle}
-            aria-expanded={!isCollapsed}
-            className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 w-full text-start"
-          >
-            {isCollapsed ? (
-              <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
+          <div className="flex items-center justify-between gap-2 w-full">
+            <button
+              type="button"
+              onClick={onToggle}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (!isFrozen && onOpenQuotePicker) onOpenQuotePicker();
+              }}
+              aria-expanded={!isCollapsed}
+              className="flex items-center gap-2 font-bold text-foreground hover:text-primary dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary rounded px-1 py-0.5 text-start"
+            >
+              {isCollapsed ? (
+                <CollapseChevron className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-primary dark:text-blue-400 shrink-0" />
+              )}
+              {group.icon}
+              <span>{isEn ? group.labelEn : group.labelAr}</span>
+              <span className="text-[11px] font-normal text-muted-foreground">
+                ({rows.length}) · {basisNote}
+              </span>
+            </button>
+            {!isFrozen && onOpenQuotePicker && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 gap-1 px-2 text-[10px] whitespace-nowrap"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenQuotePicker();
+                }}
+              >
+                <ShoppingBag className="h-3 w-3" />
+                <span>{isEn ? "From Quotes" : "من عروض الأسعار"}</span>
+              </Button>
             )}
-            {group.icon}
-            <span>{isEn ? group.labelEn : group.labelAr}</span>
-            <span className="text-[11px] font-normal text-muted-foreground">
-              ({rows.length}) · {basisNote}
-            </span>
-          </button>
+          </div>
         </td>
         <td className="px-2 py-1 text-center font-mono font-bold text-foreground">
           {fmtNumber(groupTotal, 2)}
