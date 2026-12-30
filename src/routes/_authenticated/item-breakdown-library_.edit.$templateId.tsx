@@ -57,6 +57,8 @@ import {
 import { useLanguage } from "@/lib/i18n";
 import { fmtNumber, fmtSAR } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { ShoppingBag } from "lucide-react";
+import { TemplateQuotePickerDialog } from "@/components/price-analysis/template-quote-picker-dialog";
 
 const searchSchema = z.object({
   mode: z.enum(["edit", "duplicate", "new"]).optional(),
@@ -106,6 +108,11 @@ function LibraryTemplateEditorPage() {
     draft: string;
     unitLabel?: string | undefined;
     preview: FormulaEvalResult | null;
+  } | null>(null);
+  const [quotePickerTarget, setQuotePickerTarget] = useState<{
+    lineId: string;
+    label: string;
+    resourceType: string;
   } | null>(null);
   const rowRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -609,22 +616,39 @@ function LibraryTemplateEditorPage() {
                               )}
                             >
                               <td className="p-1.5 min-w-56">
-                                <Input
-                                  ref={(el) => {
-                                    rowRefs.current[line.resourceLineId] = el;
-                                  }}
-                                  value={line.description_ar}
-                                  onChange={(e) =>
-                                    mutateLines((prev) =>
-                                      prev.map((x) =>
-                                        x.resourceLineId === line.resourceLineId
-                                          ? { ...x, description_ar: e.target.value }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="h-7 text-xs"
-                                />
+                                <div className="flex items-center gap-1.5">
+                                  <Input
+                                    ref={(el) => {
+                                      rowRefs.current[line.resourceLineId] = el;
+                                    }}
+                                    value={line.description_ar}
+                                    onChange={(e) =>
+                                      mutateLines((prev) =>
+                                        prev.map((x) =>
+                                          x.resourceLineId === line.resourceLineId
+                                            ? { ...x, description_ar: e.target.value }
+                                            : x,
+                                        ),
+                                      )
+                                    }
+                                    className="h-7 text-xs flex-1"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setQuotePickerTarget({
+                                        lineId: line.resourceLineId,
+                                        label: line.description_ar,
+                                        resourceType: line.resource_type,
+                                      })
+                                    }
+                                    title="استدعاء من مكتبة عروض الأسعار (تحديث السعر والوحدة)"
+                                    aria-label="استدعاء من مكتبة عروض الأسعار"
+                                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors"
+                                  >
+                                    <ShoppingBag className="h-3 w-3" />
+                                  </button>
+                                </div>
                               </td>
                               <td className="p-1.5 text-center">
                                 {line.resource_type === "material" ? (
@@ -981,6 +1005,39 @@ function LibraryTemplateEditorPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <TemplateQuotePickerDialog
+        open={!!quotePickerTarget}
+        onOpenChange={(o) => {
+          if (!o) setQuotePickerTarget(null);
+        }}
+        targetLabel={quotePickerTarget?.label ?? null}
+        defaultResourceType={quotePickerTarget?.resourceType ?? null}
+        onSelect={(picked) => {
+          if (!quotePickerTarget) return;
+          const targetId = quotePickerTarget.lineId;
+          mutateLines((prev) =>
+            prev.map((x) =>
+              x.resourceLineId === targetId
+                ? {
+                    ...x,
+                    description_ar: picked.descriptionAr,
+                    unit: picked.unit,
+                    unit_price: picked.unitPrice,
+                    priceSource: {
+                      sourceKind: "supplier_quote",
+                      supplierQuoteId: picked.supplierQuoteId,
+                      supplierName: picked.supplierName,
+                      ...(picked.quoteNo ? { quoteNo: picked.quoteNo } : {}),
+                    } as any,
+                  }
+                : x,
+            ),
+          );
+          toast.success(`تم تحديث السعر (${picked.unitPrice} ر.س / ${picked.unit}) من ${picked.supplierName}`);
+          setQuotePickerTarget(null);
+        }}
+      />
     </div>
   );
 }
