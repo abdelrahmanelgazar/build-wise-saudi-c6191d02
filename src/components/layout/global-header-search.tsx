@@ -48,18 +48,52 @@ export function GlobalHeaderSearch({
   }, []);
 
   const { data: activeSearchData } = useQuery({
-    queryKey: ["global_search_scope", activeProjectId],
-    enabled: Boolean(activeProjectId && open && query.trim().length > 0),
+    queryKey: ["global_search_scope", activeProjectId ?? "__all__"],
+    enabled: Boolean(open && query.trim().length > 0),
+    staleTime: 30_000,
     queryFn: async () => {
-      const [boqRes, resRes, quoteRes] = await Promise.all([
-        estimationClient.from("boq_items").select("id, project_id, item_no, description_ar, description_en, sheet_name").eq("project_id", activeProjectId!),
-        estimationClient.from("resources").select("id, project_id, code, name_ar, name_en, type").eq("project_id", activeProjectId!),
-        estimationClient.from("supplier_quotes").select("id, project_id, quote_no, supplier_name").eq("project_id", activeProjectId!),
+      const [boqRes, resRes, quoteRes, quoteItemsRes] = await Promise.all([
+        activeProjectId
+          ? estimationClient
+              .from("boq_items")
+              .select("id, project_id, item_no, description_ar, description_en, sheet_name")
+              .eq("project_id", activeProjectId)
+          : Promise.resolve({ data: [] as any[] }),
+        activeProjectId
+          ? estimationClient
+              .from("resources")
+              .select("id, project_id, code, name_ar, name_en, type")
+              .eq("project_id", activeProjectId)
+          : Promise.resolve({ data: [] as any[] }),
+        estimationClient
+          .from("supplier_quotes")
+          .select("id, project_id, quote_no, supplier_name, work_type"),
+        estimationClient
+          .from("supplier_quote_items")
+          .select("id, quote_id, specification, scope_tag, pricing_unit, unit_price")
+          .limit(500),
       ]);
+      const quotes = ((quoteRes.data as any[]) ?? []);
+      const qMap = new Map(quotes.map((q: any) => [q.id, q]));
+      const quoteItems = (((quoteItemsRes.data as any[]) ?? [])).map((it: any) => {
+        const q = qMap.get(it.quote_id);
+        return {
+          id: it.id,
+          quote_id: it.quote_id,
+          project_id: q?.project_id ?? null,
+          supplier_name: q?.supplier_name ?? null,
+          quote_no: q?.quote_no ?? null,
+          specification: it.specification,
+          scope_tag: it.scope_tag ?? null,
+          pricing_unit: it.pricing_unit ?? null,
+          unit_price: it.unit_price != null ? Number(it.unit_price) : null,
+        };
+      });
       return {
         boqItems: (boqRes.data as any[]) ?? [],
         resources: (resRes.data as any[]) ?? [],
-        quotes: (quoteRes.data as any[]) ?? [],
+        quotes,
+        quoteItems,
       };
     },
   });
@@ -74,6 +108,7 @@ export function GlobalHeaderSearch({
       boqItems: activeSearchData?.boqItems ?? [],
       resources: activeSearchData?.resources ?? [],
       quotes: activeSearchData?.quotes ?? [],
+      quoteItems: activeSearchData?.quoteItems ?? [],
       templates: getAllBreakdownTemplates().map((tpl) => ({
         id: tpl.id,
         code: tpl.code,
@@ -81,7 +116,7 @@ export function GlobalHeaderSearch({
         title_en: tpl.title_en,
         source_project_id: tpl.source_project_id ?? null,
       })),
-      limit: 12,
+      limit: 20,
     });
   }, [query, projects, activeSearchData]);
 

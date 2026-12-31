@@ -533,6 +533,7 @@ function ResourcesPage() {
           companyId={effectiveCompanyId}
           workspaceId={effectiveWorkspaceId}
           resources={resources}
+          searchQuery={search}
           showRegister={
             tab === "supplier_quotes" ||
             tab === "by_project" ||

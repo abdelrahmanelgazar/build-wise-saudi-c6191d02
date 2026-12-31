@@ -59,7 +59,8 @@ export function executeUnifiedSearch(params: {
   tenders?: Array<{ id: string; project_id: string; tender_no: string; title: string }>;
   boqItems?: Array<{ id: string; project_id: string; item_no: string; description_ar: string; description_en?: string | null; sheet_name?: string | null }>;
   resources?: Array<{ id: string; project_id: string; code?: string | null; name_ar: string; name_en?: string | null; type?: string }>;
-  quotes?: Array<{ id: string; project_id: string; quote_no?: string | null; supplier_name: string }>;
+  quotes?: Array<{ id: string; project_id: string | null; quote_no?: string | null; supplier_name: string; work_type?: string | null }>;
+  quoteItems?: Array<{ id: string; quote_id: string; project_id?: string | null; supplier_name?: string | null; quote_no?: string | null; specification: string; scope_tag?: string | null; pricing_unit?: string | null; unit_price?: number | null }>;
   templates?: Array<{ id: string; code: string; title_ar: string; title_en?: string | null; source_project_id?: string | null }>;
   attachments?: Array<{ id: string; project_id: string; file_name: string; sheet_or_page?: string | null; extracted_text: string }>;
   limit?: number;
@@ -139,18 +140,35 @@ export function executeUnifiedSearch(params: {
   }
 
   for (const q of params.quotes ?? []) {
-    if (!auth.has(q.project_id)) continue;
-    const score = scoreMatch(qNorm, q.quote_no ?? "", [q.supplier_name]);
+    if (q.project_id && !auth.has(q.project_id)) continue;
+    const score = scoreMatch(qNorm, q.quote_no ?? "", [q.supplier_name, q.work_type ?? ""]);
     if (score > 0) {
       results.push({
         id: `qt-${q.id}`,
         kind: "quote",
         code: q.quote_no ?? "QT",
         title: q.supplier_name,
-        subtitle: `عرض سعر مورد · ${q.quote_no || ""}`,
+        subtitle: `عرض سعر مورد${q.work_type ? ` · ${q.work_type}` : ""}${q.quote_no ? ` · ${q.quote_no}` : ""}`,
         projectId: q.project_id,
         route: `/resources?tab=supplier_quotes`,
         score,
+      });
+    }
+  }
+
+  for (const qi of params.quoteItems ?? []) {
+    if (qi.project_id && !auth.has(qi.project_id)) continue;
+    const score = scoreMatch(qNorm, qi.quote_no ?? "", [qi.specification, qi.scope_tag ?? "", qi.supplier_name ?? ""]);
+    if (score > 0) {
+      results.push({
+        id: `qti-${qi.id}`,
+        kind: "quote",
+        code: qi.unit_price != null ? `${qi.unit_price} SAR` : (qi.quote_no ?? "QT"),
+        title: qi.specification,
+        subtitle: `بند عرض سعر · ${qi.supplier_name ?? "مورد"}${qi.pricing_unit ? ` (${qi.pricing_unit})` : ""}`,
+        projectId: qi.project_id ?? null,
+        route: `/resources?tab=supplier_quotes`,
+        score: score + 10,
       });
     }
   }

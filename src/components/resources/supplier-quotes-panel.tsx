@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare, Columns3, Pencil, Paperclip, ExternalLink, Image as ImageIcon, Upload, Download, LayoutList, LayoutGrid } from "lucide-react";
+import { Plus, FileText, Trash2, CheckCircle2, AlertTriangle, Clock, GitCompare, Columns3, Pencil, Paperclip, ExternalLink, Image as ImageIcon, Upload, Download, LayoutList, LayoutGrid, BarChart3, FolderUp } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
@@ -36,7 +36,9 @@ import {
   type QuoteStatus,
 } from "@/lib/csi-assemblies-engine";
 import { syncBoqItemBreakdownFromPa } from "@/lib/pa-sync";
-import { readLocalArtifactBytes, uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
+import { computeSha256Hex, readLocalArtifactBytes, uploadQuoteDocumentAttachment } from "@/lib/submission-storage";
+import { normalizeSearchText } from "@/lib/unified-search";
+import { SupplierPriceIntelligencePanel } from "@/components/resources/supplier-price-intelligence-panel";
 import { supabase } from "@/integrations/supabase/client";
 import {
   detectAndRedactBankAccount,
@@ -68,6 +70,7 @@ export function SupplierQuotesPanel({
   companyId: propCompanyId,
   workspaceId: propWorkspaceId,
   resources,
+  searchQuery = "",
   showRegister = true,
   filterResourceType = null,
   attachmentLabel = "مرفق مستند عرض المورد (PDF / Excel / صورة)",
@@ -76,6 +79,7 @@ export function SupplierQuotesPanel({
   companyId?: string | null;
   workspaceId?: string | null;
   resources: ResourceRow[];
+  searchQuery?: string;
   showRegister?: boolean;
   filterResourceType?: string | null;
   attachmentLabel?: string;
@@ -96,7 +100,8 @@ export function SupplierQuotesPanel({
   const [workType, setWorkType] = useState("");
   const [workTypeFilter, setWorkTypeFilter] = useState<string>("all");
   const [viewScope, setViewScope] = useState<"project" | "all">("all");
-  const [displayMode, setDisplayMode] = useState<"table" | "cards">("table");
+  const [displayMode, setDisplayMode] = useState<"table" | "cards" | "intelligence">("table");
+  const [batchUploading, setBatchUploading] = useState(false);
   const [colCompanyFilter, setColCompanyFilter] = useState<string[]>([]);
   const [colProjectFilter, setColProjectFilter] = useState<string[]>([]);
   const [colSupplierFilter, setColSupplierFilter] = useState<string[]>([]);
@@ -532,6 +537,7 @@ export function SupplierQuotesPanel({
 
   const filteredFlatRows = useMemo(() => {
     const descNeedle = colDescFilter.trim().toLowerCase();
+    const globalNeedle = normalizeSearchText(searchQuery);
     return flatRows.filter((r) => {
       if (colCompanyFilter.length > 0 && !colCompanyFilter.includes(r.companyName)) return false;
       if (colProjectFilter.length > 0 && !colProjectFilter.includes(r.projectName)) return false;
@@ -549,10 +555,17 @@ export function SupplierQuotesPanel({
       ) {
         return false;
       }
+      if (globalNeedle) {
+        const hay = normalizeSearchText(
+          `${r.companyName} ${r.projectName} ${r.q.supplier_name} ${r.q.quote_no ?? ""} ${r.q.work_type ?? ""} ${r.q.city ?? ""} ${r.itemTypeLabel} ${r.it.specification} ${r.scopeLabel} ${r.it.pricing_unit}`,
+        );
+        if (!hay.includes(globalNeedle)) return false;
+      }
       return true;
     });
   }, [
     flatRows,
+    searchQuery,
     colCompanyFilter,
     colProjectFilter,
     colSupplierFilter,
@@ -805,6 +818,59 @@ export function SupplierQuotesPanel({
       }>) ?? [];
     },
   });
+
+  async function handleBatchAttachBySha256(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setBatchUploading(true);
+    try {
+      const { data: userRes } = await supabase.auth.getUser();
+      const uid = userRes.user?.id;
+      if (!uid) throw new Error("يرجى تسجيل الدخول لرفع المرفقات.");
+      const ctx = await resolveActiveWorkspaceContext();
+      const shaMap = new Map<string, SupplierQuote>();
+      for (const q of quotes) {
+        if (q.source_sha256) shaMap.set(q.source_sha256.trim().toUpperCase(), q);
+      }
+      let attached = 0;
+      let unmatched = 0;
+      const failed: string[] = [];
+      for (const file of Array.from(fileList)) {
+        try {
+          const buf = await file.arrayBuffer();
+          const hash = (await computeSha256Hex(new Uint8Array(buf))).toUpperCase();
+          const match = shaMap.get(hash);
+          if (!match) {
+            unmatched += 1;
+            continue;
+          }
+          await uploadAndRegisterQuoteDocument({
+            workspaceId: propWorkspaceId || match.workspace_id || ctx.workspaceId,
+            projectId: match.project_id || projectId,
+            quoteId: match.id,
+            userId: uid,
+            file,
+            fileRole: file.type.startsWith("image/") ? "supporting_evidence" : "primary_quote",
+          });
+          attached += 1;
+        } catch (err) {
+          failed.push(`${file.name}: ${err instanceof Error ? err.message : "خطأ"}`);
+        }
+      }
+      if (attached > 0) {
+        toast.success(`تم إرفاق ${attached} ملف مطابق تلقائيًا ببصمة SHA-256${unmatched > 0 ? ` (${unmatched} غير مطابق)` : ""}`);
+        qc.invalidateQueries({ queryKey: ["supplier_quote_docs"] });
+      } else {
+        toast.info(`لم يتطابق أي ملف من ${fileList.length} مع بصمات SHA-256 المسجّلة.`);
+      }
+      if (failed.length > 0) {
+        toast.error(`تعذر رفع ${failed.length} ملف: ${failed[0]}`);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "تعذر الربط التلقائي للمرفقات");
+    } finally {
+      setBatchUploading(false);
+    }
+  }
 
   async function handleDownloadAttachedDoc(doc: {
     object_key: string;
@@ -1334,8 +1400,32 @@ export function SupplierQuotesPanel({
                 >
                   <LayoutGrid className="h-3 w-3" /> بطاقات
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={displayMode === "intelligence" ? "default" : "ghost"}
+                  className="h-6 px-2 text-[11px] gap-1"
+                  onClick={() => setDisplayMode("intelligence")}
+                >
+                  <BarChart3 className="h-3 w-3" /> ذكاء الأسعار
+                </Button>
               </div>
             )}
+            <label className="inline-flex h-7 cursor-pointer items-center gap-1 rounded border border-border bg-background px-2.5 text-[11px] font-medium hover:bg-muted/60">
+              <FolderUp className="h-3.5 w-3.5 text-primary" />
+              <span>{batchUploading ? "جاري الربط…" : "ربط المرفقات (SHA-256)"}</span>
+              <input
+                type="file"
+                multiple
+                accept=".pdf,.xlsx,.xls,.csv,.docx,image/*"
+                className="sr-only"
+                disabled={batchUploading}
+                onChange={(e) => {
+                  void handleBatchAttachBySha256(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </label>
           </div>
           {viewScope === "all" && displayMode === "table" && (
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
@@ -1441,6 +1531,18 @@ export function SupplierQuotesPanel({
         <div className="rounded-lg border border-dashed border-border p-10 text-center text-xs text-muted-foreground">
           لا توجد عروض موردين مسجلة في هذا النطاق بعد. اضغط «إضافة عرض مورد موثّق» للبدء.
         </div>
+      ) : viewScope === "all" && displayMode === "intelligence" ? (
+        <SupplierPriceIntelligencePanel
+          quotes={quotes}
+          quoteItems={quoteItems}
+          companyNameById={companyNameById}
+          projectNameById={projectNameById}
+          searchQuery={searchQuery}
+          onOpenAttachments={(q) => {
+            setAttachmentsQuote(q);
+            setPreviewDoc(null);
+          }}
+        />
       ) : viewScope === "all" && displayMode === "table" ? (
         <div className="overflow-x-auto rounded-lg border border-border bg-card">
           <table className="w-full table-fixed text-xs">
@@ -1779,6 +1881,19 @@ export function SupplierQuotesPanel({
           })()}
           {quotes
             .filter((q) => workTypeFilter === "all" || (q.work_type ?? "").trim() === workTypeFilter)
+            .filter((q) => {
+              const gNeedle = normalizeSearchText(searchQuery);
+              if (!gNeedle) return true;
+              const itemsText = quoteItems
+                .filter((it) => it.quote_id === q.id)
+                .map((it) => it.specification)
+                .join(" ");
+              const comp = q.company_id ? (companyNameById.get(q.company_id) ?? "") : "";
+              const proj = q.project_id ? (projectNameById.get(q.project_id) ?? "") : "";
+              return normalizeSearchText(
+                `${q.supplier_name} ${q.quote_no ?? ""} ${q.work_type ?? ""} ${q.city ?? ""} ${comp} ${proj} ${itemsText}`,
+              ).includes(gNeedle);
+            })
             .map((q) => {
             const items = quoteItems.filter((it) => it.quote_id === q.id);
             return (
