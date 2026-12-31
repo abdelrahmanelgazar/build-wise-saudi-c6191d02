@@ -63,8 +63,17 @@ export function compareCells(params: {
     leftCell?.cachedResultState === "missing" ||
     rightCell?.cachedResultState === "missing"
   ) {
-    formulaState = "formula_missing_cache";
-    formulaChanged = true;
+    const bothMissing =
+      leftCell?.cachedResultState === "missing" &&
+      rightCell?.cachedResultState === "missing";
+    const sameFormula = formulaMode === "r1c1" ? formulaEquivalentR1C1 : lLit === rLit;
+    if (bothMissing && sameFormula && !valueChanged) {
+      formulaState = "identical";
+      formulaChanged = false;
+    } else {
+      formulaState = "formula_missing_cache";
+      formulaChanged = true;
+    }
   } else if (lFormula && !rFormula) {
     formulaState = rightCell?.kind === "number" ? "formula_to_constant" : "formula_deleted";
     formulaChanged = true;

@@ -14,8 +14,18 @@ const HEADER_ALIASES: Record<CanonicalFieldRole, string[]> = {
   other: [],
 };
 
+function normalizeHeaderForRole(header: string): string {
+  const collapsed = header.trim().toLowerCase().replace(/\s+/g, " ");
+  // Handle spaced-out headers like "I T E M" -> "item", "D E S C R I P T I O N" -> "description"
+  const tokens = collapsed.split(" ");
+  if (tokens.length >= 3 && tokens.every((t) => t.length === 1 && /^[a-z0-9]$/.test(t))) {
+    return tokens.join("");
+  }
+  return collapsed;
+}
+
 export function inferCanonicalRole(header: string): CanonicalFieldRole {
-  const norm = header.trim().toLowerCase().replace(/\s+/g, " ");
+  const norm = normalizeHeaderForRole(header);
   if (!norm) return "other";
   // 1) Exact match pass first so "unit rate" never collides with "unit"
   for (const [role, aliases] of Object.entries(HEADER_ALIASES) as Array<[CanonicalFieldRole, string[]]>) {

@@ -320,6 +320,79 @@ export function runCompareEngine(params: {
     }
   });
 
+  // Tier 1c: Exact duplicate-key & keyless row matching by full row signature (same row index first, then FIFO).
+  // Prevents identical repeated rows (e.g. repeated "NEW", "A.1.1" across ENTRANCE A/C/D, or Sub Total rows)
+  // from falling into fuzzy matching and becoming false "ambiguous" / "deleted" / "added" diffs.
+  const activeMappingsForSig = config.onlyMappedColumns
+    ? mappings.filter((m) => m.leftColIndex !== null && m.rightColIndex !== null)
+    : mappings;
+
+  const rowContentSignature = (row: CanonicalRow, side: "left" | "right"): string =>
+    activeMappingsForSig
+      .map((m) => {
+        const ci = side === "left" ? m.leftColIndex : m.rightColIndex;
+        const c = ci !== null ? row.cells[ci] : undefined;
+        if (!c) return "__ABSENT__";
+        const raw = c.rawValue;
+        let valTok: string;
+        if (raw === null || raw === undefined || raw === "") {
+          valTok = "";
+        } else if (typeof raw === "number") {
+          valTok = `N:${Number(raw.toFixed(6))}`;
+        } else if (typeof raw === "boolean") {
+          valTok = `B:${raw}`;
+        } else {
+          let s = String(raw);
+          if (config.ignoreWhitespace) s = s.replace(/\s+/g, " ").trim();
+          if (config.ignoreCase) s = s.toLowerCase();
+          valTok = `S:${s}`;
+        }
+        const fTok = c.formula ? c.formula.trim().toUpperCase().replace(/\s+/g, "") : "";
+        return `${valTok}|F:${fTok}`;
+      })
+      .join("\u001f");
+
+  const rightExactBySig = new Map<string, Array<{ row: CanonicalRow; pos: number }>>();
+  rightSheet.rows.forEach((rr, ri) => {
+    if (usedRight.has(rr.sourceRowIndex)) return;
+    const sig = rowContentSignature(rr, "right");
+    const list = rightExactBySig.get(sig) ?? [];
+    list.push({ row: rr, pos: ri });
+    rightExactBySig.set(sig, list);
+  });
+
+  leftSheet.rows.forEach((lr, li) => {
+    if (usedLeft.has(lr.sourceRowIndex)) return;
+    const sig = rowContentSignature(lr, "left");
+    const bucket = rightExactBySig.get(sig);
+    if (!bucket || bucket.length === 0) return;
+    let pickIdx = bucket.findIndex(
+      (b) => !usedRight.has(b.row.sourceRowIndex) && b.row.sourceRowIndex === lr.sourceRowIndex,
+    );
+    if (pickIdx < 0) {
+      pickIdx = bucket.findIndex((b) => !usedRight.has(b.row.sourceRowIndex));
+    }
+    if (pickIdx < 0) return;
+    const picked = bucket[pickIdx]!;
+    bucket.splice(pickIdx, 1);
+    usedLeft.add(lr.sourceRowIndex);
+    usedRight.add(picked.row.sourceRowIndex);
+    const k = buildRowKey(lr, config.keyColIndicesLeft);
+    groups.push(
+      buildGroupFromPair({
+        id: `cmp-${seq++}`,
+        leftRow: lr,
+        rightRow: picked.row,
+        keyValue: k || `Row ${lr.sourceRowIndex + 1}`,
+        matchBasis: k ? "exact_key" : "lcs",
+        confidence: 1,
+        mappings,
+        config,
+        moved: li !== picked.pos,
+      }),
+    );
+  });
+
   // Tier 2: Context-aware fuzzy matching (only on remaining unmatched rows)
   const remLeft = leftSheet.rows.filter((r) => !usedLeft.has(r.sourceRowIndex));
   const remRightPool = () => rightSheet.rows.filter((r) => !usedRight.has(r.sourceRowIndex));

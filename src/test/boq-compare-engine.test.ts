@@ -166,4 +166,48 @@ describe("Unified BOQ Compare & Merge Center (W01–W10, D01–D02)", () => {
       expect(res.elapsedMs).toBeLessThan(4000);
     }
   });
+
+  it("Identical BOQ with duplicate keys (A.1.1 x3, NEW x3), spaced headers, and missing formula caches reports ZERO diffs", () => {
+    const tsv = [
+      "I T E M\tD E S C R I P T I O N\tU N I T\tQTY.\tU / RATE\tTOTAL SR.",
+      "A.1.1\tExcavation for foundations\tm3\t126\t0\t0",
+      "NEW\tDemolition steel RHS 300x200\tLm\t32.1\t0\t0",
+      "NEW\tDemolition steel RHS 400x200\tLm\t80.43\t0\t0",
+      "\tSub Total for the Above Scope of Works.\t\t\t\t0",
+      "A.1.1\tExcavation for foundations\tm3\t116.79\t0\t0",
+      "NEW\tDemolition steel RHS 300x200\tLm\t32.1\t0\t0",
+      "A.1.1\tExcavation for foundations\tm3\t264.6\t0\t0",
+      "\tSub Total for the Above Scope of Works.\t\t\t\t0",
+    ].join("\n");
+
+    const left = parsePastedTextToWorkbook({ text: tsv, label: "A_C_D_Left.xlsx" });
+    const right = parsePastedTextToWorkbook({ text: tsv, label: "A_C_D_Right.xlsx" });
+
+    // Attach identical formula with missing cached result on both sides
+    for (const wb of [left, right]) {
+      const row = wb.sheets[0]!.rows[0]!;
+      const cell = row.cells[5]!;
+      cell.formula = "=E2*D2";
+      cell.cachedResultState = "missing";
+    }
+
+    const mappings = autoMapColumns(left.sheets[0]!, right.sheets[0]!);
+    const res = runCompareEngine({
+      leftWorkbook: left,
+      rightWorkbook: right,
+      config: {
+        ...DEFAULT_COMPARE_CONFIG,
+        leftSheetName: left.sheets[0]!.name,
+        rightSheetName: right.sheets[0]!.name,
+        columnMappings: mappings,
+      },
+    });
+
+    expect(res.counters.modifiedRows).toBe(0);
+    expect(res.counters.addedRows).toBe(0);
+    expect(res.counters.deletedRows).toBe(0);
+    expect(res.counters.ambiguousRows).toBe(0);
+    expect(res.counters.formulaChangedRows).toBe(0);
+    expect(res.counters.unchangedRows).toBe(8);
+  });
 });
