@@ -30,6 +30,7 @@ const KEYWORD_RULES: Array<[RegExp, string]> = [
   [/ألمنيوم|المونيوم|زجاج|aluminum|aluminium|glass|curtain\s*wall/i, "ألمنيوم وزجاج"],
   [/رخام|جرانيت|marble|granite/i, "رخام وجرانيت"],
   [/سيراميك|بورسلان|بلاط|ceramic|porcelain|tile/i, "بلاط وسيراميك"],
+  [/كرافان|وحدة جاهزة|مباني جاهزة|portacabin|caravan/i, "كرافانات ومباني جاهزة"],
   [/بلوك|مباني|masonry|block/i, "مباني بلوك"],
   [/سباك[ةه]|مواسير|صحي[ةه]|plumb|pvc|upvc|ppr|pipe/i, "سباكة وصحي"],
   [/كهربا|كابل|إنار[ةه]|electric|cable|switchgear|lighting/i, "كهرباء"],

@@ -653,8 +653,8 @@ export function SupplierQuotesPanel({
           ? `تم اعتماد وحفظ العرض مع ${savedItemsCount} أصناف بنجاح`
           : "تم حفظ العرض للأرشفة بنجاح (0 أصناف)",
       );
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project"] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog"] });
       setNewQuoteOpen(false);
       setSupplierName("");
       setQuoteNo("");
@@ -684,7 +684,7 @@ export function SupplierQuotesPanel({
     },
     onSuccess: () => {
       toast.success("تم إضافة سطر عرض السعر وربطه بقاموس الموارد");
-      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project"] });
       qc.invalidateQueries({ queryKey: ["supplier_quote_items_dialog"] });
       setAddItemForQuoteId(null);
       setSpec("");
@@ -695,15 +695,20 @@ export function SupplierQuotesPanel({
 
   const updateQuoteStatusMut = useMutation({
     mutationFn: async ({ id, nextStatus }: { id: string; nextStatus: QuoteStatus }) => {
-      const { error } = await estimationClient
+      const { data, error } = await estimationClient
         .from("supplier_quotes")
         .update({ status: nextStatus })
-        .eq("id", id);
+        .eq("id", id)
+        .select("id, status");
       if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error("لم يتم تحديث حالة العرض (تحقق من صلاحية التعديل على الشركة أو المشروع).");
+      }
+      return data[0];
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project"] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog"] });
       toast.success("تم تحديث حالة صلاحية العرض");
     },
     onError: (e: Error) => toast.error(e.message),
@@ -713,7 +718,7 @@ export function SupplierQuotesPanel({
     mutationFn: async () => {
       if (!editingQuote) return;
       if (!editSupplierName.trim()) throw new Error("يرجى إدخال اسم المورد");
-      const { error } = await estimationClient
+      const { data, error } = await estimationClient
         .from("supplier_quotes")
         .update({
           supplier_name: editSupplierName.trim(),
@@ -727,13 +732,17 @@ export function SupplierQuotesPanel({
           transport_included: editTransportIncluded,
           vat_included: editVatIncluded,
         })
-        .eq("id", editingQuote.id);
+        .eq("id", editingQuote.id)
+        .select("id");
       if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error("لم يتم حفظ التعديلات (تحقق من صلاحية التعديل على الشركة أو المشروع).");
+      }
     },
     onSuccess: () => {
       toast.success("تم حفظ تعديلات عرض السعر");
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project"] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_dialog"] });
       setEditingQuote(null);
     },
     onError: (e: Error) => toast.error(e.message),
@@ -766,7 +775,7 @@ export function SupplierQuotesPanel({
     },
     onSuccess: () => {
       toast.success("تم تحديث بند عرض السعر");
-      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project"] });
       qc.invalidateQueries({ queryKey: ["supplier_quote_items_dialog"] });
       setEditingItem(null);
     },
@@ -910,7 +919,7 @@ export function SupplierQuotesPanel({
       if (error) throw error;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project"] });
       toast.success("تم حذف عرض المورد");
     },
     onError: (e: Error) => toast.error(e.message),
@@ -1026,8 +1035,8 @@ export function SupplierQuotesPanel({
     },
     onSuccess: () => {
       toast.success("تم إصدار نسخة العرض المنقحة ومعاينة/تحديث المسودة بنجاح (الإصدارات المقدمة السابقة محفوظة دون تغيير)");
-      qc.invalidateQueries({ queryKey: ["supplier_quotes_project", projectId] });
-      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project", projectId] });
+      qc.invalidateQueries({ queryKey: ["supplier_quotes_project"] });
+      qc.invalidateQueries({ queryKey: ["supplier_quote_items_project"] });
       qc.invalidateQueries({ queryKey: ["pa_items"] });
       qc.invalidateQueries({ queryKey: ["pa_items_project", projectId] });
       qc.invalidateQueries({ queryKey: ["boq_items"] });
