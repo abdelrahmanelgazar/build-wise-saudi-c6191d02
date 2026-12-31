@@ -1,3 +1,4 @@
+import { convertTextToNumbersSafely } from "../modules/boq-compare/engine/hygiene";
 import { describe, it, expect } from "vitest";
 import {
   DEFAULT_COMPARE_CONFIG,
@@ -209,5 +210,18 @@ describe("Unified BOQ Compare & Merge Center (W01–W10, D01–D02)", () => {
     expect(res.counters.ambiguousRows).toBe(0);
     expect(res.counters.formulaChangedRows).toBe(0);
     expect(res.counters.unchangedRows).toBe(8);
+  });
+
+  it("convertTextToNumbersSafely converts numeric strings without stripping leading zeros from BOQ codes", () => {
+    const wb = parsePastedTextToWorkbook({
+      text: "Code\tQty\tQuoteNo\n03.30.01\t1,250.50\t00001095\n01\t42\t007",
+      label: "Hygiene.xlsx",
+    });
+    const res = convertTextToNumbersSafely(wb.sheets[0]!);
+    expect(res.sheet.rows[0]!.cells[0]!.rawValue).toBe("03.30.01");
+    expect(res.sheet.rows[0]!.cells[2]!.rawValue).toBe("00001095");
+    expect(res.sheet.rows[1]!.cells[0]!.rawValue).toBe("01");
+    expect(res.sheet.rows[1]!.cells[2]!.rawValue).toBe("007");
+    expect(res.skippedLeadingZeroCells).toBeGreaterThanOrEqual(4);
   });
 });

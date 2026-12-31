@@ -66,6 +66,37 @@ function getStatusMeta(status: MultiWorkbookSlotStatus) {
   }
 }
 
+function tokenizeFormula(formula: string): string[] {
+  const re = /('[^']*'!)?\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_.]*(?=\s*\()|"[^"]*"|[+\-*/^&=<>(),:;]|\s+|./g;
+  return formula.match(re) ?? [formula];
+}
+
+function renderHighlightedFormula(formula: string, refFormula: string | null, isRefPane: boolean) {
+  const tokens = tokenizeFormula(formula);
+  if (isRefPane || !refFormula || refFormula === formula) {
+    return <span>{formula}</span>;
+  }
+  const refTokens = new Set(tokenizeFormula(refFormula).map((t) => t.trim().toUpperCase()).filter(Boolean));
+  return (
+    <>
+      {tokens.map((tok, idx) => {
+        const norm = tok.trim().toUpperCase();
+        const isDiff = norm.length > 0 && !refTokens.has(norm);
+        return isDiff ? (
+          <mark
+            key={idx}
+            className="rounded bg-amber-500/25 px-0.5 text-amber-900 dark:text-amber-200 font-semibold"
+          >
+            {tok}
+          </mark>
+        ) : (
+          <span key={idx}>{tok}</span>
+        );
+      })}
+    </>
+  );
+}
+
 function toFiniteNumber(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "string" && raw.trim() !== "") {
@@ -254,8 +285,8 @@ export const CellComparisonCard = React.memo(function CellComparisonCard({
               </div>
 
               {formula ? (
-                <div className="font-mono text-[10px] text-blue-700 dark:text-blue-300 truncate" dir="ltr">
-                  fx: {formula}
+                <div className="font-mono text-[10px] text-blue-700 dark:text-blue-300 break-all" dir="ltr">
+                  fx: {renderHighlightedFormula(formula, refCell?.formula ?? null, pIdx === refIdx)}
                 </div>
               ) : null}
 

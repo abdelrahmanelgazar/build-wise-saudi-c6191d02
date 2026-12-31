@@ -685,6 +685,17 @@ function AppShellInner({ children }: { children: ReactNode }) {
     [projects, activeCompanyId],
   );
 
+  const isStandaloneCompare =
+    pathname.startsWith("/boq-revision-compare") && searchParams.get("fullscreen") === "1";
+
+  if (isStandaloneCompare) {
+    return (
+      <div dir={direction} className="h-screen w-screen overflow-auto bg-background text-foreground">
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div dir={direction} className="flex min-h-screen w-full bg-background text-foreground">
       {/* Directional Hierarchical Sidebar (desktop) */}

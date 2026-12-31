@@ -117,6 +117,45 @@ export function sortSheetByColumn(
   return { ...sheet, rows };
 }
 
+/**
+ * Converts numeric strings (e.g. "1,250.50") to numbers while NEVER stripping leading zeros
+ * from BOQ item codes like "03.30.01", "00001095", or "01".
+ */
+export function convertTextToNumbersSafely(sheet: CanonicalSheet): {
+  sheet: CanonicalSheet;
+  convertedCells: number;
+  skippedLeadingZeroCells: number;
+} {
+  let convertedCells = 0;
+  let skippedLeadingZeroCells = 0;
+  const rows = sheet.rows.map((row) => {
+    const nextCells = { ...row.cells };
+    for (const [k, cell] of Object.entries(nextCells)) {
+      if (cell.kind !== "string" || typeof cell.rawValue !== "string") continue;
+      const trimmed = cell.rawValue.trim();
+      if (!trimmed) continue;
+      // Guard: preserve codes with leading zeros like "01", "00001095", "03.30.01"
+      if (/^0\d/.test(trimmed)) {
+        skippedLeadingZeroCells++;
+        continue;
+      }
+      const normalized = trimmed.replace(/,/g, "");
+      if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) continue;
+      const num = Number(normalized);
+      if (!Number.isFinite(num)) continue;
+      convertedCells++;
+      nextCells[Number(k)] = {
+        ...cell,
+        rawValue: num,
+        kind: "number",
+        displayText: trimmed,
+      };
+    }
+    return { ...row, cells: nextCells };
+  });
+  return { sheet: { ...sheet, rows }, convertedCells, skippedLeadingZeroCells };
+}
+
 export function sheetToTsv(sheet: CanonicalSheet): string {
   const lines: string[] = [];
   if (sheet.headers.length > 0) lines.push(sheet.headers.join("\t"));

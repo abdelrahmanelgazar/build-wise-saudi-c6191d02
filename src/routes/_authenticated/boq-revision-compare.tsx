@@ -14,6 +14,7 @@ import {
   GitCompare,
   Layers,
   Mail,
+  ExternalLink,
   Maximize2,
   Minimize2,
   Play,
@@ -236,6 +237,33 @@ function UnifiedCompareCenterPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [simpleMode, setSimpleMode] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("fullscreen") === "1") setFullscreen(true);
+  }, []);
+
+  const toggleFullscreen = () => {
+    setFullscreen((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        if (next) url.searchParams.set("fullscreen", "1");
+        else url.searchParams.delete("fullscreen");
+        window.history.replaceState({}, "", url.toString());
+      }
+      return next;
+    });
+  };
+
+  const openStandaloneCompareTab = () => {
+    if (typeof window === "undefined") return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("fullscreen", "1");
+    window.open(url.toString(), "_blank", "noopener,noreferrer");
+  };
   const [pasteTarget, setPasteTarget] = useState<"left" | "right" | null>(null);
   const [pasteText, setPasteText] = useState("");
   const [decisions, setDecisions] = useState<Record<string, MergeIdentityDecision>>({});
@@ -1031,32 +1059,64 @@ function UnifiedCompareCenterPage() {
   }, [mode, threeWayBaseWb, threeWayCompanyWb, threeWayOwnerWb]);
 
   return (
-    <div className={cn("space-y-4 p-4 md:p-6", fullscreen && "fixed inset-0 z-50 bg-background overflow-auto")}>
+    <div className={cn("space-y-4 p-4 md:p-6", fullscreen && "fixed inset-0 z-50 bg-background overflow-auto p-3 md:p-4 space-y-2.5")}>
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-xl font-bold flex items-center gap-2 text-foreground">
+          <h1 className={cn("font-bold flex items-center gap-2 text-foreground", fullscreen ? "text-base" : "text-xl")}>
             <GitCompare className="h-5 w-5 text-primary dark:text-blue-400" />
             مركز مقارنة الملفات | Compare &amp; Merge
           </h1>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            معالجة محلية بالكامل داخل المتصفح (Excel / XLSM / XLS / CSV / لصق) — لا تُرفع ملفاتك للخادم في وضع المقارنة المحلية.
-          </p>
+          {!simpleMode && !fullscreen && (
+            <p className="text-xs text-muted-foreground mt-0.5">
+              معالجة محلية بالكامل داخل المتصفح (Excel / XLSM / XLS / CSV / لصق) — لا تُرفع ملفاتك للخادم في وضع المقارنة المحلية.
+            </p>
+          )}
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Button variant="outline" size="sm" onClick={loadExplicitExample}>
-            <Sparkles className="h-3.5 w-3.5 ms-1" />
-            جرّب مثالاً
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <Button
+            variant={simpleMode ? "default" : "outline"}
+            size="sm"
+            className="h-8 text-xs"
+            onClick={() => setSimpleMode((v) => !v)}
+            title="تبديل بين العرض البسيط والعرض المتقدم"
+          >
+            {simpleMode ? "وضع بسيط" : "وضع متقدم"}
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => setFullscreen((v) => !v)}>
-            {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          {!simpleMode && (
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={loadExplicitExample}>
+              <Sparkles className="h-3.5 w-3.5 ms-1" />
+              جرّب مثالاً
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs gap-1"
+            onClick={openStandaloneCompareTab}
+            title="فتح المقارنة في تبويب مستقل بكامل مساحة الشاشة"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">صفحة مستقلة</span>
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link to="/boq-revisions">
-              <GitBranch className="h-3.5 w-3.5 ms-1" />
-              سجل الإصدارات
-            </Link>
+          <Button
+            variant={fullscreen ? "default" : "outline"}
+            size="sm"
+            className="h-8 text-xs gap-1"
+            onClick={toggleFullscreen}
+            title={fullscreen ? "العودة للوضع العادي داخل المنصة" : "ملء الشاشة"}
+          >
+            {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span>{fullscreen ? "العودة للمنصة" : "ملء الشاشة"}</span>
           </Button>
+          {!fullscreen && (
+            <Button asChild variant="outline" size="sm" className="h-8 text-xs">
+              <Link to="/boq-revisions">
+                <GitBranch className="h-3.5 w-3.5 ms-1" />
+                سجل الإصدارات
+              </Link>
+            </Button>
+          )}
         </div>
       </div>
 
